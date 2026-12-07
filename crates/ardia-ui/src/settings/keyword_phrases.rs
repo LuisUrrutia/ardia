@@ -274,6 +274,14 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "profiles.containers",
+        &["container", "isolated site data", "separate cookies", "sign-ins"],
+    ),
+    (
+        "profiles.containerIndicator",
+        &["tab indicator", "container indicator", "tint", "lines", "glossy"],
+    ),
+    (
         "profiles.themeColor",
         &[
             "theme",
