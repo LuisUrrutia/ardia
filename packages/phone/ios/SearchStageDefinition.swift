@@ -2,6 +2,32 @@ import ArdiaDesign
 import ExpoModulesCore
 import UIKit
 
+struct StageMorphLook {
+  var usesGlass = true
+  var frosted = false
+  var panelTint: UIColor = .clear
+  var panelStyle: UIUserInterfaceStyle = .unspecified
+  var classicPanel: UIColor = .secondarySystemBackground
+  var classicChrome = ClassicChrome()
+  var clarity = GlassClarity.standard
+}
+
+struct StageCardPlace {
+  var cardInset: CGFloat = BrowseLayout.panelInset
+  var cardGap: CGFloat = BrowseLayout.panelAboveKeyboard
+  var fieldInset: CGFloat = BrowseLayout.panelFieldInset
+  var fieldTop: CGFloat = BrowseLayout.panelFieldInset
+}
+
+struct StageCorners {
+  var anchor: CGFloat?
+  var panel: CGFloat = BrowseLayout.panelRadius
+  var field: CGFloat?
+
+  func anchor(height: CGFloat) -> CGFloat { min(anchor ?? height / 2, height / 2) }
+  func field(height: CGFloat) -> CGFloat { min(field ?? height / 2, height / 2) }
+}
+
 final class SearchStagePanelView: ExpoView {
   var takesTouches = true
   var onResize: (() -> Void)?
@@ -58,8 +84,14 @@ public final class SearchStageModule: Module {
       OnViewDidUpdateProps { (view: SearchStageView) in
         MainActor.assumeIsolated { view.propsDidUpdate() }
       }
-      AsyncFunction("present") { (view: SearchStageView, promise: Promise) in
-        MainActor.assumeIsolated { view.present { promise.resolve(nil) } }
+      AsyncFunction("present") { (view: SearchStageView, anchorId: String?, faceId: String?, promise: Promise) in
+        MainActor.assumeIsolated {
+          if let anchorId {
+            view.anchorNativeId = anchorId
+            view.faceNativeId = faceId
+          }
+          view.present { promise.resolve(nil) }
+        }
       }.runOnQueue(.main)
       AsyncFunction("holdLift") { (view: SearchStageView) in
         MainActor.assumeIsolated { view.holdLift() }

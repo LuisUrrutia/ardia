@@ -32,6 +32,7 @@ On iPhone, missing on Android:
 |---|---|
 | Sync with the Mac: synced tabs, Spaces, Send to Your Mac, the Mac's tabs widget (#5710) | built, but off in release builds (`SyncOffer.kt`, lab builds only) |
 | Search opening from the address bar morphs the bar's pill into the panel (#7240) | the panel springs up from 36pt below at 94% scale, like the unanchored open, without growing out of the pill |
+| Search opened with + grows out of the + button and folds back into it on every cancel, reopening from wherever the fold is | the same unanchored open; the + only lifts on touch-down. The shape can ship in Reanimated in `TrayLayer` (a childless glass backdrop springing `left`, `top`, `width`, `height` and `borderRadius` from the measured + to the panel), no Kotlin |
 
 On Android, missing on iPhone:
 

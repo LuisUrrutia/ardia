@@ -29,6 +29,7 @@ final class SearchStageView: ExpoView {
   private(set) var isStarted = false
   private var contentGaveUp = false
   private var pendingAnchor: StageAnchor?
+  private var resumedShape: StageMorph.Start?
   private var startWaiters: [() -> Void] = []
   var fieldCenter = BrowseLayout.stageFieldCenter(fieldHeight: BrowseLayout.searchFieldHeight)
   var commandTop: CGFloat?
@@ -120,6 +121,7 @@ final class SearchStageView: ExpoView {
   }
 
   private func tearDown() {
+    resumedShape = nil
     releaseStartWaiters()
     stopAnticipating()
     landingTask?.cancel()
@@ -161,7 +163,7 @@ final class SearchStageView: ExpoView {
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard isShown else { return nil }
-    if isClosing { return bounds.contains(point) ? self : nil }
+    if isClosing { return bounds.contains(point) && !anchorTakesTouch(at: point) ? self : nil }
     let hit = super.hitTest(point, with: event)
     return hit === self ? nil : hit
   }
@@ -181,10 +183,8 @@ final class SearchStageView: ExpoView {
 
   var keyboardUp: Bool { keyboardHeight > 0 }
   private var trayHeight: CGFloat { panel?.bounds.height ?? 0 }
-  private var isCommandBar: Bool { commandTop != nil }
   private var isUp: Bool { keyboardUp || (!isClosing && hasLanded) }
   private var offscreenDrop: CGFloat { trayHeight + BrowseLayout.sheetTopRadius }
-  private var safeBottom: CGFloat { window?.safeAreaInsets.bottom ?? 0 }
 
   private var liftState: StageLiftState {
     StageLiftState(keyboardHeight: keyboardHeight, safeBottom: safeBottom, anticipated: anticipatedLift, hasLanded: hasLanded, isShown: isShown, isClosing: isClosing, reduceMotion: reduceMotion)
@@ -249,11 +249,13 @@ final class SearchStageView: ExpoView {
     settleTask?.cancel()
     arrivalTask?.cancel()
     stopAnticipating()
+    resumedShape = isClosing ? morph?.shownShape : nil
     dropMorph()
     endEmergence()
     let anchor = resolveAnchor()
-    face = anchor.flatMap(renderFace(of:))
+    face = resumedShape == nil ? anchor.flatMap(renderFace(of:)) : nil
     pendingAnchor = anchor
+    if resumedShape == nil { startLead(from: anchor, face: face) }
     if PhoneTestBuild.isOn { NSLog("PAGELAB time stage present %.0f", Date().timeIntervalSince1970 * 1000) }
     move(.immediate) { [self] in
       isShown = true
@@ -276,8 +278,9 @@ final class SearchStageView: ExpoView {
     startIfLaidOut()
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
+      let resumes = self.resumedShape != nil
       self.startIfLaidOut()
-      if self.isShown, !self.isClosing, self.face == nil { self.face = self.resolveAnchor().flatMap(self.renderFace(of:)) }
+      if self.isShown, !self.isClosing, !resumes, self.face == nil { self.face = self.resolveAnchor().flatMap(self.renderFace(of:)) }
     }
   }
 
@@ -287,9 +290,12 @@ final class SearchStageView: ExpoView {
     holdReveals()
     if let anchor = pendingAnchor, !keyboardUp, !isCommandBar, !reduceMotion {
       revealsContents = false
-      emergence = StageEmergence(pill: convert(anchor.frame, from: nil), fieldCenter: fieldCenter, corners: corners, place: cardPlace, face: face?.makeView(), on: panel)
+      resumedShape = takeLeadShape() ?? resumedShape
+      let start = resumedShape ?? StageMorph.Start(frame: convert(anchor.frame, from: nil), radius: corners.anchor(height: anchor.frame.height))
+      emergence = StageEmergence(pill: start.frame, pillRadius: start.radius, fieldCenter: fieldCenter, corners: corners, place: cardPlace, face: resumedShape == nil ? face?.makeView() : nil, on: panel)
     }
     pendingAnchor = nil
+    resumedShape = nil
     if !hasLanded, focusNativeId != nil, !isCommandBar, let predicted = predictedKeyboardHeight {
       anticipatedLift = predicted
       anticipationTask = Task { [weak self] in
@@ -364,7 +370,7 @@ final class SearchStageView: ExpoView {
     foldDragIntoStage()
     releaseVelocity = velocity
     defer { releaseVelocity = 0 }
-    let shownSurface = emergence.flatMap { emergence in panel.map { emergence.shownSurface(of: $0, card: card, in: self) } }
+    let shownSurface = emergence.flatMap { emergence in panel.map { emergence.shownSurface(of: $0, card: card, in: self) } } ?? takeLeadShape()
     endEmergence()
     closingPath = exit.rawValue
     if exit == .morph, !reduceMotion, !isCommandBar {

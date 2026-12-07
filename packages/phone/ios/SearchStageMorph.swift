@@ -103,35 +103,10 @@ extension SearchStageView {
   }
 }
 
-struct StageMorphLook {
-  var usesGlass = true
-  var frosted = false
-  var panelTint: UIColor = .clear
-  var panelStyle: UIUserInterfaceStyle = .unspecified
-  var classicPanel: UIColor = .secondarySystemBackground
-  var classicChrome = ClassicChrome()
-  var clarity = GlassClarity.standard
-}
-
-struct StageCardPlace {
-  var cardInset: CGFloat = BrowseLayout.panelInset
-  var cardGap: CGFloat = BrowseLayout.panelAboveKeyboard
-  var fieldInset: CGFloat = BrowseLayout.panelFieldInset
-  var fieldTop: CGFloat = BrowseLayout.panelFieldInset
-}
-
-struct StageCorners {
-  var anchor: CGFloat?
-  var panel: CGFloat = BrowseLayout.panelRadius
-  var field: CGFloat?
-
-  func anchor(height: CGFloat) -> CGFloat { min(anchor ?? height / 2, height / 2) }
-  func field(height: CGFloat) -> CGFloat { min(field ?? height / 2, height / 2) }
-}
-
 @MainActor
 final class StageEmergence {
   private let pill: CGRect
+  private let pillRadius: CGFloat?
   private let corners: StageCorners
   private let place: StageCardPlace
   private let fieldCenter: CGFloat
@@ -140,6 +115,7 @@ final class StageEmergence {
   private let fieldLens = CALayer()
   private let shadowLens = CALayer()
   private let face: UIView?
+  private let glass: SystemGlassView?
   private var isOpening = false
   private var settling: Task<Void, Never>?
 
@@ -160,12 +136,14 @@ final class StageEmergence {
     return face.layer.opacity == 0 && (face.layer.animationKeys() ?? []).isEmpty
   }
 
-  init(pill: CGRect, fieldCenter: CGFloat, corners: StageCorners, place: StageCardPlace, face: UIView?, on tray: UIView) {
+  init(pill: CGRect, pillRadius: CGFloat? = nil, fieldCenter: CGFloat, corners: StageCorners, place: StageCardPlace, face: UIView?, on tray: UIView) {
     self.pill = pill
+    self.pillRadius = pillRadius
     self.corners = corners
     self.place = place
     self.fieldCenter = fieldCenter
     self.face = face
+    glass = tray.firstSystemGlass()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     for lens in [shadowLens, cardLens, fieldLens] {
@@ -193,15 +171,17 @@ final class StageEmergence {
     CATransaction.setDisableActions(true)
     mask.frame = tray.bounds
     cardLens.frame = cardWindow
-    cardLens.cornerRadius = isOpen ? corners.panel : corners.anchor(height: closed.height)
+    cardLens.cornerRadius = isOpen ? corners.panel : closedRadius(height: closed.height)
     fieldLens.frame = field
-    fieldLens.cornerRadius = isOpen ? corners.field(height: field.height) : corners.anchor(height: field.height)
+    fieldLens.cornerRadius = isOpen ? corners.field(height: field.height) : closedRadius(height: field.height)
     shadowLens.frame = card.insetBy(dx: -Self.shadowRoom, dy: -Self.shadowRoom)
     shadowLens.cornerRadius = corners.panel + Self.shadowRoom
     CATransaction.commit()
-    UIView.performWithoutAnimation { face?.center = CGPoint(x: card.midX, y: fieldCenter) }
+    UIView.performWithoutAnimation { face?.center = CGPoint(x: closed.midX, y: fieldCenter) }
+    if !isOpen, let glass { glass.hold(at: tray.convert(closed, to: glass), radius: closedRadius(height: closed.height)) }
     guard isOpen, !isOpening else { return }
     isOpening = true
+    glass?.emerge(on: Motion.stageDeepen)
     unfold(card: Span(from: before.card, to: cardWindow), field: Span(from: before.field, to: field), radius: Span(from: before.radius, to: cardLens.cornerRadius))
   }
 
@@ -238,6 +218,11 @@ final class StageEmergence {
       CATransaction.commit()
     }
     face?.removeFromSuperview()
+    glass?.release()
+  }
+
+  private func closedRadius(height: CGFloat) -> CGFloat {
+    min(pillRadius ?? corners.anchor(height: height), height / 2)
   }
 
   private func fieldFrame(in card: CGRect) -> CGRect {
@@ -252,17 +237,18 @@ final class StageEmergence {
 
   private func unfold(card: Span<CGRect>, field: Span<CGRect>, radius: Span<CGFloat>) {
     let needed = card.to.width > card.from.width ? (field.to.width - card.from.width) / (card.to.width - card.from.width) : 0
-    let deepenAt = min(Motion.stageOpenWiden.time(toReach: needed), 0.02)
+    let deepenAt = glass == nil ? min(Motion.stageOpenWiden.time(toReach: needed), 0.02) : 0
+    let widen = glass == nil ? Motion.stageOpenWiden : Motion.stageDeepen
     Self.group(on: fieldLens, [
       Self.spring("bounds.size.width", field.from.width, field.to.width, on: Motion.stageOpenWiden),
       Self.spring("position.x", field.from.midX, field.to.midX, on: Motion.stageOpenWiden),
       Self.spring("bounds.size.height", field.from.height, field.to.height, on: Motion.stageOpenWiden),
       Self.spring("position.y", field.from.midY, field.to.midY, on: Motion.stageOpenWiden),
-      Self.spring("cornerRadius", corners.anchor(height: field.from.height), corners.field(height: field.to.height), on: Motion.stageOpenWiden),
+      Self.spring("cornerRadius", closedRadius(height: field.from.height), corners.field(height: field.to.height), on: Motion.stageOpenWiden),
     ])
     Self.group(on: cardLens, [
-      Self.spring("bounds.size.width", card.from.width, card.to.width, on: Motion.stageOpenWiden),
-      Self.spring("position.x", card.from.midX, card.to.midX, on: Motion.stageOpenWiden),
+      Self.spring("bounds.size.width", card.from.width, card.to.width, on: widen),
+      Self.spring("position.x", card.from.midX, card.to.midX, on: widen),
       Self.spring("bounds.size.height", card.from.height, card.to.height, on: Motion.stageDeepen, after: deepenAt),
       Self.spring("position.y", card.from.midY, card.to.midY, on: Motion.stageDeepen, after: deepenAt),
       Self.deepeningRadius(heights: Span(from: card.from.height, to: card.to.height), radii: radius, on: Motion.stageDeepen, after: deepenAt),
@@ -334,6 +320,11 @@ final class StageMorph {
   private var fades: [UIViewPropertyAnimator] = []
 
   private static let landedTolerance: CGFloat = 0.17
+  private static let offCentreTolerance: CGFloat = 8
+
+  static func landsOffCentre(from start: CGRect, to target: CGRect) -> Bool {
+    abs(start.midX - target.midX) > offCentreTolerance
+  }
   private static let visiblyLandedWithin: CGFloat = 8
 
   struct Start {
@@ -343,6 +334,11 @@ final class StageMorph {
 
   var hasDestination: Bool { destination != nil }
   var isShown: Bool { !view.isHidden }
+
+  var shownShape: Start? {
+    guard isShown, view.alpha > 0, let shown = view.layer.presentation(), !shown.frame.isEmpty else { return nil }
+    return Start(frame: shown.frame, radius: min(view.shownRadius, shown.frame.height / 2))
+  }
 
   var isVisiblyLanded: Bool {
     guard let destination, let shown = view.layer.presentation()?.frame else { return false }
@@ -487,11 +483,8 @@ final class StageMorphView: UIView {
     self.cardSize = cardSize
     self.fieldCenter = fieldCenter
     if look.usesGlass {
-      let glass = LiquidGlassSurface()
-      glass.capsule = false
-      glass.followsPresentation = true
-      glass.label = "searchMorph"
-      glass.clarity = look.clarity
+      let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+      glass.overrideUserInterfaceStyle = look.panelStyle
       surface = glass
       classicFill = nil
     } else if look.frosted {
@@ -518,13 +511,10 @@ final class StageMorphView: UIView {
     contents.layer.cornerCurve = .continuous
     faceSlot.alpha = 0
     surface.overrideUserInterfaceStyle = look.panelStyle
-    tint.backgroundColor = look.panelTint
+    tint.backgroundColor = look.usesGlass ? .clear : look.panelTint
     tint.overrideUserInterfaceStyle = look.panelStyle
     tint.layer.cornerCurve = .continuous
     tint.clipsToBounds = true
-    if let glass = surface as? LiquidGlassSurface {
-      glass.presentedRadius = { [weak tint] in tint.map { $0.layer.presentation()?.cornerRadius ?? $0.layer.cornerRadius } }
-    }
     let layers = look.usesGlass ? [tint, surface, contents, faceSlot] : [surface, tint, contents, faceSlot]
     layers.forEach(addSubview)
     if let snapshot {
@@ -545,13 +535,20 @@ final class StageMorphView: UIView {
     return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
   }
 
-  func carry(_ face: UIView) {
+  var shownRadius: CGFloat {
+    tint.layer.presentation()?.cornerRadius ?? radius
+  }
+
+  func carry(_ face: UIView, shown: Bool = false) {
+    faceSlot.alpha = shown ? 1 : faceSlot.alpha
     faceSlot.subviews.forEach { $0.removeFromSuperview() }
     faceSlot.bounds = CGRect(origin: .zero, size: face.bounds.size)
     faceSlot.center = CGPoint(x: bounds.midX, y: bounds.midY)
     face.frame.origin = .zero
     faceSlot.addSubview(face)
   }
+
+  func hideFace() { faceSlot.alpha = 0 }
 
   func shape(to frame: CGRect, radius: CGFloat) {
     self.radius = radius
@@ -560,8 +557,8 @@ final class StageMorphView: UIView {
     for piece in [surface, tint, contents] {
       piece.frame = bounds
     }
-    if let glass = surface as? LiquidGlassSurface {
-      glass.cornerRadius = radius
+    if let glass = surface as? UIVisualEffectView, glass.effect is UIGlassEffect {
+      glass.cornerConfiguration = .uniformCorners(radius: .fixed(Double(radius)))
     } else {
       surface.layer.cornerRadius = radius
     }

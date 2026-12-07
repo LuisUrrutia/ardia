@@ -17,8 +17,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { activateRow, cancelSearch, pageCovered, submitSearch, toggleTrayIncognito } from "../../state/browse/store";
 import { copyLink, menuOpenedHaptic, trayRowActions, trayRowHoldAction, type RowAction } from "../../state/browse/tabMenus";
 import { rowMenuItems, useRowConfirm } from "./rowConfirm";
-import { useSearchEditsPage, useSearchFieldVersion, useSearchInitialText, useSearchOpen, useSearchOrigin, useSearchRows, useSearchSession, useSearchText, useSearchToneCoverage } from "../../state/search/hooks";
-import { SEARCH_ANCHOR_ID, SEARCH_FACE_ID, SEARCH_FIELD_ID, SEARCH_REVEAL_ID, SEARCH_ROWS_REVEAL_ID, setStageMorphs, stageExit, stageOpened, stagePresented, stageSettled, useStageBar } from "../../state/search/stageBar";
+import { useSearchEditsPage, useSearchFieldVersion, useSearchFrom, useSearchInitialText, useSearchOpen, useSearchOrigin, useSearchRows, useSearchSession, useSearchText, useSearchToneCoverage } from "../../state/search/hooks";
+import { dimPressIn, dimPressUp, SEARCH_FIELD_ID, SEARCH_REVEAL_ID, SEARCH_ROWS_REVEAL_ID, setStageMorphs, stageAnchorIds, stageExit, stageOpened, stagePresented, stageSettled, useStageBar } from "../../state/search/stageBar";
+import { SystemGlass, systemGlassIsNative } from "../../platform/systemGlass";
 import { SearchStage, SearchStagePanel, searchStageIsNative, type SearchStageHandle, type SearchStageLift } from "../../platform/searchStage";
 import { useScreenLayout } from "../../state/app/screenLayout";
 import { isOpenDuo } from "../../lib/bottomBarSpan";
@@ -35,7 +36,7 @@ import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { FaviconLoading } from "../ui/Favicon";
-import { preparedIdleKey, preparedIdleRows, searchPresented, subscribeIdleRows, searchState, setSearchClearsPagePrefill, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
+import { preparedIdleKey, preparedIdleRows, searchPresented, subscribeIdleRows, searchState, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
 import { useBrowse } from "../../state/browse/store";
 import { pageUi } from "../../state/page/store";
 import { useGlassClarity } from "../../state/settings/appearance";
@@ -98,11 +99,12 @@ export const searchPanelMorphLook = (incognito: boolean, dark: boolean, material
 
 export const searchPanelSolidFace = (incognito: boolean, dark: boolean) => ({ backgroundColor: panelFill(incognito, dark, true), borderWidth: chromeLayout.edge, borderColor: (searchPanelDark(incognito, dark) ? chromeInk.dark : chromeInk.light).edge });
 
-function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = false, frostHeight }: { incognito: boolean; dark: boolean; panelRadius: number; corners: SearchPanelCorners; waiting?: boolean; frostHeight?: number }) {
+function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = false, frostHeight, systemGlass = false }: { incognito: boolean; dark: boolean; panelRadius: number; corners: SearchPanelCorners; waiting?: boolean; frostHeight?: number; systemGlass?: boolean }) {
   const solid = plateMaterial(SEARCH_PANEL_FACE, useSolidChrome(), usesGlass()) === "solid";
   const fill = panelFill(incognito, dark, solid);
   const place = [StyleSheet.absoluteFill, panelCornerStyle(panelRadius, corners)];
   if (solid || waiting) return <View testID="searchPanelFace" pointerEvents="none" style={[place, searchPanelSolidFace(incognito, dark)]} />;
+  if (systemGlass) return <SystemGlass testID="searchPanelFace" style={StyleSheet.absoluteFill} radius={panelRadius} squareBottom={corners === "top"} incognito={incognito} />;
   const frosted = frostHeight === undefined ? StyleSheet.absoluteFill : [styles.faceTop, { height: frostHeight }];
   return (
     <View testID="searchPanelFace" pointerEvents="none" style={[place, styles.clip]}>
@@ -114,11 +116,6 @@ function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = fals
 }
 
 const stagedContentLaidOut = () => markSearchPhase("laidOut");
-
-const clearPagePrefill = () => {
-  const now = searchState();
-  if (now.open && now.editsPage && now.initialText && now.text === now.initialText && now.fieldVersion === 0) setSearchText("");
-};
 
 const TrayContentContext = createContext<(height: number) => void>(() => undefined);
 
@@ -134,9 +131,6 @@ function useTrayTheme() {
 
 export function SearchTray() {
   const design = useDesign();
-  useLayoutEffect(() => {
-    if (design === "material") setSearchClearsPagePrefill(false);
-  }, [design]);
   if (design === "material") return <MaterialSearchTray />;
   if (!searchStageIsNative()) return <SheetTray />;
   return (
@@ -429,12 +423,6 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const corners = place.corners;
   const [rowsHeight, setRowsHeight] = useState(ROWS_FALLBACK * browseLayout.suggestionPitch * window.fontScale);
   const measuredRows = useCallback((height: number) => setRowsHeight((was) => (Math.abs(was - height) < 1 ? was : height)), []);
-  useLayoutEffect(() => {
-    if (arcPanel && !closing && !standby) clearPagePrefill();
-  }, [standby]);
-  useLayoutEffect(() => {
-    if (!standby) setSearchClearsPagePrefill(arcPanel);
-  }, [arcPanel, standby]);
   const baseTrayHeight = searchTrayHeight({ commandBarMaxHeight: command?.maxHeight ?? null, placement, place, fieldHeight, fontScale: window.fontScale, rowsHeight, windowHeight: window.height, safeTop: insets.top, resting });
   const pinsBlock = usePanelPins({ closing, standby, room: arcPanel && furnished ? pinsRoom(window.height, insets.top, place, resting, baseTrayHeight) : 0 });
   const liveTrayHeight = baseTrayHeight + pinsBlock.height;
@@ -837,6 +825,8 @@ function StagedTray() {
   const open = useSearchOpen();
   const session = useSearchSession();
   const origin = useSearchOrigin();
+  const from = useSearchFrom();
+  const stageIds = stageAnchorIds(from);
   const theme = useTrayTheme();
   const incognito = useIncognito();
   const insets = useSafeAreaInsets();
@@ -857,7 +847,7 @@ function StagedTray() {
   const [lift, setLift] = useState<SearchStageLift>({ lift: knownLift, up: false });
   const [fieldHeight, setFieldHeight] = useState(knownFieldHeight || searchFieldHeight(window.fontScale));
   const [rowsHeight, setRowsHeight] = useState(knownRowsHeight || ROWS_FALLBACK * browseLayout.suggestionPitch * window.fontScale);
-  const live = useRef<{ mounted: number | null; closing: boolean; revealed: boolean; velocity: number; morphs: boolean; presentation: number }>({ mounted: null, closing: false, revealed: false, velocity: 0, morphs: false, presentation: 0 });
+  const live = useRef<{ mounted: number | null; closing: boolean; revealed: boolean; velocity: number; dragged: boolean; morphs: boolean; presentation: number }>({ mounted: null, closing: false, revealed: false, velocity: 0, dragged: false, morphs: false, presentation: 0 });
   const heldRelease = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drag = useSharedValue(0);
   const grabbed = useSharedValue(0);
@@ -902,7 +892,7 @@ function StagedTray() {
     if (!editsPage && searchPanelShown(phoneLayout, command !== null) && !useTabs.getState().incognito) countUsage("new_tab_search_opened");
     setPresented(false);
     const launch = searchState().arrival === "atRest";
-    void stage.current?.present().then(() => {
+    void stage.current?.present(morphs ? stageAnchorIds(searchState().from) : null).then(() => {
       if (live.current.presentation !== presentation || live.current.closing) return;
       if (launch) launchTrayUp();
       markSearchPresented();
@@ -911,8 +901,6 @@ function StagedTray() {
       searchPresented(searchState().session);
     });
   };
-  const clearsPrefill = searchPanelShown(phoneLayout, command !== null);
-  useLayoutEffect(() => setSearchClearsPagePrefill(clearsPrefill), [clearsPrefill]);
   useEffect(() => {
     const keyboardRises = Keyboard.addListener("keyboardWillShow", () => markSearchPhase("keyboard"));
     return () => keyboardRises.remove();
@@ -928,13 +916,13 @@ function StagedTray() {
       now.closing = false;
       now.revealed = false;
       now.velocity = 0;
+      now.dragged = false;
       liftHeld.current = false;
-      if (searchPanelShown(phoneLayout, command !== null)) clearPagePrefill();
       setMounted(session);
       setClosing(false);
       setHoldsScroll(true);
       drag.value = 0;
-      stageOpened();
+      stageOpened(searchState().from);
       setStageMorphs(now.morphs);
       setStageShown(true);
       if (presents) presentStage(now.presentation + 1);
@@ -972,6 +960,7 @@ function StagedTray() {
     now.closing = false;
     now.mounted = null;
     markSearchClosePhase(`${landed ? "landed" : "settled"} ${path ?? "unknown"}`);
+    if (landed && now.dragged) haptics.tabLanded();
     endSearchTiming();
     liftHeld.current = false;
     clearHeldRelease();
@@ -1027,20 +1016,19 @@ function StagedTray() {
     voiceWasUp.current = voice;
   }, [voice, closing]);
 
-  const closedOnPressIn = useRef(false);
+  const dimHeld = useRef(false);
   const closeFromTouch = () => {
     if (searchState().open && searchState().session === live.current.mounted) cancelSearch();
   };
   const closeOnPressIn = () => {
-    closedOnPressIn.current = true;
-    closeFromTouch();
+    const press = dimPressIn(live.current.revealed);
+    dimHeld.current = press.held;
+    if (press.closes) closeFromTouch();
   };
   const closeOnPress = () => {
-    if (closedOnPressIn.current) {
-      closedOnPressIn.current = false;
-      return;
-    }
-    closeFromTouch();
+    const press = dimPressUp(dimHeld.current, live.current.revealed);
+    dimHeld.current = press.held;
+    if (press.closes) closeFromTouch();
   };
 
   const liftHeld = useRef(false);
@@ -1068,6 +1056,7 @@ function StagedTray() {
   const dismissByDrag = (velocity: number) => {
     liftHeld.current = false;
     live.current.velocity = velocity;
+    live.current.dragged = true;
     closeFromTouch();
   };
   const handlers = useRef({ letKeyboardGoHeld, settleHeld, dismissByDrag, clearHeldRelease });
@@ -1165,8 +1154,8 @@ function StagedTray() {
       testID="trayStage"
       style={StyleSheet.absoluteFill}
       shown={stageShown}
-      anchorNativeId={morphs ? SEARCH_ANCHOR_ID : null}
-      faceNativeId={morphs ? SEARCH_FACE_ID : null}
+      anchorNativeId={morphs ? stageIds.anchor : null}
+      faceNativeId={morphs ? stageIds.face : null}
       focusNativeId={SEARCH_FIELD_ID}
       revealNativeId={SEARCH_REVEAL_ID}
       rowsRevealNativeId={SEARCH_ROWS_REVEAL_ID}
@@ -1198,7 +1187,7 @@ function StagedTray() {
         onPress={closeOnPress}
         style={[StyleSheet.absoluteFill, { backgroundColor: overPage ? theme.trayDim : ink.clear }, dimStyle]}
       >
-        {overPage && !solid ? <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={theme.trayDim} dark={incognito || theme.dark} style={StyleSheet.absoluteFill} /> : null}
+        {overPage && !solid && !(usesGlass() && systemGlassIsNative()) ? <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={theme.trayDim} dark={incognito || theme.dark} style={StyleSheet.absoluteFill} /> : null}
         {arcPanel && !overPage && !incognito ? <DeckLookBackdrop /> : null}
       </AnimatedPressable>
       <SearchStagePanel testID="trayPanel" pointerEvents="box-none" style={command ? [styles.stagePanel, { top: command.top }] : [styles.stagePanel, { bottom: -underKeyboard }]}>
@@ -1212,7 +1201,7 @@ function StagedTray() {
               {...closingGate(closing)}
             >
               <View testID="traySurface" style={[panelCornerStyle(panelRadius, corners), { height: trayHeight + underKeyboard, boxShadow: Platform.OS === "android" && !solid ? undefined : shadowCss("floating", incognito) }]}>
-                <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} />
+                <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} systemGlass={usesGlass() && systemGlassIsNative()} />
                 <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight + underKeyboard }]}>
                   <TrayContentContext.Provider value={measuredRows}>
                   <SearchPanelContext.Provider value={arcPanel}>
