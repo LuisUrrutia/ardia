@@ -28,6 +28,7 @@ pub enum MockCall {
     PageScript(Option<String>),
     Global(GlobalCommand),
     Profile(EngineProfileId, ProfileCommand),
+    ClearBrowsingData(EngineProfileId, Vec<BrowsingDataKind>),
     Window(EngineWindowId, WindowCommand),
     Tab(EngineTabId, TabCommand),
     TabAction(EngineTabId, TabAction),
@@ -1534,6 +1535,9 @@ impl BrowserEngine for MockBrowserEngine {
         if let Err(error) = state.profile(profile) {
             return Reply::err(error);
         }
+        state
+            .calls
+            .push(MockCall::ClearBrowsingData(profile, kinds.to_vec()));
         if kinds.contains(&BrowsingDataKind::History) {
             let cutoff_all = since_ms.is_none();
             for tab in state

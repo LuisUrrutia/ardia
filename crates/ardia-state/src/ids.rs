@@ -127,6 +127,7 @@ id_type!(ContainerId);
 
 pub const DEFAULT_PROFILE_ID: &str = "default";
 pub const INCOGNITO_PREFIX: &str = "incognito:";
+pub const CONTAINER_PREFIX: &str = "container:";
 
 impl ProfileId {
     pub fn default_profile() -> Self {
@@ -139,6 +140,27 @@ impl ProfileId {
 
     pub fn is_incognito(&self) -> bool {
         self.0.starts_with(INCOGNITO_PREFIX)
+    }
+
+    pub fn container(original: &ProfileId, container: &ContainerId) -> Self {
+        Self::new(format!("{CONTAINER_PREFIX}{container}@{original}"))
+    }
+
+    pub fn is_container(&self) -> bool {
+        self.0.starts_with(CONTAINER_PREFIX)
+    }
+
+    pub fn container_original(&self) -> ProfileId {
+        match self.0.find('@') {
+            Some(at) if self.is_container() => ProfileId::new(&self.0[at + 1..]),
+            _ => self.clone(),
+        }
+    }
+
+    pub fn container_id(&self) -> Option<ContainerId> {
+        let at = self.0.find('@')?;
+        self.is_container()
+            .then(|| ContainerId::new(&self.0[CONTAINER_PREFIX.len()..at]))
     }
 
     pub fn incognito_original(&self) -> ProfileId {
@@ -266,6 +288,19 @@ mod tests {
         );
         let back: TabId = serde_json::from_str("\"tab-9\"").unwrap();
         assert_eq!(back.as_str(), "tab-9");
+    }
+
+    #[test]
+    fn container_profiles_remember_their_original_and_container() {
+        let original = ProfileId::new("p-x");
+        let id = ProfileId::container(&original, &ContainerId::new("c-1"));
+        assert_eq!(id.as_str(), "container:c-1@p-x");
+        assert!(id.is_container());
+        assert!(!id.is_incognito());
+        assert_eq!(id.container_original(), original);
+        assert_eq!(id.container_id(), Some(ContainerId::new("c-1")));
+        assert_eq!(original.container_original(), original);
+        assert_eq!(original.container_id(), None);
     }
 
     #[test]

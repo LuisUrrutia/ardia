@@ -1380,9 +1380,9 @@ impl AppCoordinator {
         }
         let mut in_use = crate::idle_profiles::shown_engine_profiles(state);
         in_use.extend(bridge.tabs.iter().filter_map(|(tab, _)| {
-            state
-                .tab(tab.as_str())
-                .map(|listed| crate::reconcile::canonical_profile_folder(state, &listed.profile_id))
+            state.tab(tab.as_str()).map(|listed| {
+                crate::reconcile::canonical_profile_folder(state, &listed.engine_profile_id())
+            })
         }));
         candidates.any(|folder| !in_use.contains(folder))
     }

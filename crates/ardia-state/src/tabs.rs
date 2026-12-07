@@ -409,6 +409,15 @@ impl Tab {
         self.profile_id.is_incognito()
     }
 
+    pub fn engine_profile_id(&self) -> ProfileId {
+        match &self.container_id {
+            Some(container) if !self.is_incognito() => {
+                ProfileId::container(&self.profile_id, container)
+            }
+            _ => self.profile_id.clone(),
+        }
+    }
+
     pub fn pin_key(&self) -> &str {
         self.pin_key.as_deref().unwrap_or(self.id.as_str())
     }

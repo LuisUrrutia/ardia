@@ -892,7 +892,7 @@ impl AppCoordinator {
                 .iter()
                 .filter(|(profile, key)| {
                     !profile.is_incognito()
-                        && (!state.profiles.contains_key(*profile)
+                        && (!state.profile_known(profile)
                             || canonical_profile_folder(state, profile)
                                 != chromium_profile_folder(key))
                 })
@@ -1868,7 +1868,7 @@ impl AppCoordinator {
                 },
             });
         }
-        self.clear_profile_failures(&listed.profile_id);
+        self.clear_profile_failures(&listed.engine_profile_id());
         {
             let mut bridge = self.bridge.lock();
             if ignore_cache {
@@ -1878,10 +1878,10 @@ impl AppCoordinator {
             }
         }
         if let Some(engine) = self.engine().filter(|engine| engine.is_started()) {
-            if let Some(engine_profile) = self.engine_profile(&listed.profile_id)
+            if let Some(engine_profile) = self.engine_profile(&listed.engine_profile_id())
                 && engine_profile_gone(engine.as_ref(), engine_profile)
             {
-                self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
+                self.recover_stale_engine_profile(engine_profile, &listed.engine_profile_id());
             }
             if listed.profile_id.is_incognito() {
                 let original = listed.profile_id.incognito_original();
@@ -1983,7 +1983,7 @@ impl AppCoordinator {
             let bridge = self.bridge.lock();
             bridge.profiles.iter().find_map(|(other, id)| {
                 (!other.is_incognito()
-                    && state.profiles.contains_key(other)
+                    && state.profile_known(other)
                     && canonical_profile_folder(state, other) == canonical_folder)
                     .then_some((other.clone(), id))
             })
@@ -2057,7 +2057,7 @@ impl AppCoordinator {
                 },
             )
         } else {
-            if !state.profiles.contains_key(profile) {
+            if !state.profile_known(profile) {
                 return None;
             }
             let folder = state.engine_profile(profile);
@@ -2180,7 +2180,7 @@ impl AppCoordinator {
             let bridge = self.bridge.lock();
             bridge.profiles.iter().any(|(_, id)| id == engine_profile)
                 || bridge.profile_waits.keys().any(|waiting| {
-                    state.profiles.contains_key(waiting)
+                    state.profile_known(waiting)
                         && canonical_profile_folder(&state, waiting) == folder
                 })
         };
@@ -2272,7 +2272,7 @@ impl AppCoordinator {
                     let mut bridge = self.bridge.lock();
                     let still_matches = match &expected {
                         ExpectedProfile::Regular(folder) => {
-                            current.profiles.contains_key(profile)
+                            current.profile_known(profile)
                                 && canonical_profile_folder(&current, profile)
                                     == chromium_profile_folder(folder)
                         }
@@ -2389,21 +2389,33 @@ impl AppCoordinator {
             }
         }
         let listed = state.tab(tab.as_str())?;
-        let profile = self.resolve_profile(&listed.profile_id)?;
+        let candidate_url = listed
+            .live
+            .navigation
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .unwrap_or(&listed.url);
+        if self.plugins_discovering()
+            && ardia_ui::InternalPage::of(candidate_url).is_none()
+            && ardia_ui::plugins::overlays::plugin_page_name(candidate_url).is_some()
+        {
+            return None;
+        }
+        let profile = self.resolve_profile(&listed.engine_profile_id())?;
         let restore = listed
             .page
             .pending_restore()
             .filter(|_| !listed.is_incognito())
             .map(str::to_owned);
         if let Some(key) = restore {
-            self.restore_through_engine(tab, &key, &listed.profile_id, engine);
+            self.restore_through_engine(tab, &key, &listed.engine_profile_id(), engine);
             return None;
         }
         if self.restore_saved_history(listed, engine) {
             return None;
         }
-        if self.engine_profile(&listed.profile_id) != Some(profile) {
-            let _ = self.resolve_profile(&listed.profile_id);
+        if self.engine_profile(&listed.engine_profile_id()) != Some(profile) {
+            let _ = self.resolve_profile(&listed.engine_profile_id());
             return None;
         }
         let url = listed
@@ -2428,7 +2440,7 @@ impl AppCoordinator {
             Ok(engine_tab) => {
                 self.bind_tab_in(tab, engine_tab, window, Some(profile));
                 self.note_page_opened(listed);
-                self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
+                self.tag_for_restore(tab, engine_tab, &listed.engine_profile_id(), engine);
                 if let Some(page) = internal {
                     self.show_internal_page(tab, &page);
                 }
@@ -2436,7 +2448,12 @@ impl AppCoordinator {
             }
             Err(problem) => {
                 log::warn!("{tab} couldn't open its page: {problem}");
-                self.handle_stale_profile(engine.as_ref(), profile, &listed.profile_id, &problem);
+                self.handle_stale_profile(
+                    engine.as_ref(),
+                    profile,
+                    &listed.engine_profile_id(),
+                    &problem,
+                );
                 None
             }
         }
@@ -2515,7 +2532,7 @@ impl AppCoordinator {
         }
         let (Some(engine_window), Some(profile)) = (
             self.engine_window(&listed.window_id),
-            self.engine_profile(&listed.profile_id),
+            self.engine_profile(&listed.engine_profile_id()),
         ) else {
             self.mark_dirty();
             return false;
@@ -2535,7 +2552,7 @@ impl AppCoordinator {
                     if self.handle_stale_profile(
                         engine.as_ref(),
                         profile,
-                        &listed.profile_id,
+                        &listed.engine_profile_id(),
                         &problem,
                     ) {
                         return false;
@@ -2589,7 +2606,7 @@ impl AppCoordinator {
                     self.handle_stale_profile(
                         engine.as_ref(),
                         profile,
-                        &listed.profile_id,
+                        &listed.engine_profile_id(),
                         &problem,
                     );
                     None
@@ -2609,8 +2626,8 @@ impl AppCoordinator {
                     into_empty_strip && restored.is_none(),
                 );
             }
-            self.tag_for_restore(tab, engine_tab, &listed.profile_id, &engine);
-            if reopening && internal.is_none() {
+            self.tag_for_restore(tab, engine_tab, &listed.engine_profile_id(), &engine);
+            if reopening && internal.is_none() && plugin_page.is_none() {
                 self.bridge
                     .lock()
                     .lifecycle
@@ -2758,12 +2775,14 @@ impl AppCoordinator {
             if confirmed_open
                 && let Some(listed) = listed
                 && profile.is_some()
-                && bridge.profiles.engine_of(&listed.profile_id) == profile
+                && bridge.profiles.engine_of(&listed.engine_profile_id()) == profile
                 && state
                     .window(listed.window_id.as_str())
                     .is_some_and(|w| shown_tabs(&state, w).contains(tab))
             {
-                bridge.stale_profile_recoveries.remove(&listed.profile_id);
+                bridge
+                    .stale_profile_recoveries
+                    .remove(&listed.engine_profile_id());
             }
             bridge.pending_restores.remove(tab);
             if replaced || woke {
@@ -2957,7 +2976,7 @@ impl AppCoordinator {
         let (Some(source_tab), Some(engine_window), Some(profile)) = (
             self.engine_tab(&live),
             self.engine_window(&listed.window_id),
-            self.engine_profile(&listed.profile_id),
+            self.engine_profile(&listed.engine_profile_id()),
         ) else {
             return;
         };
@@ -3135,10 +3154,10 @@ fn changed_profile(
 ) -> bool {
     bound.is_some_and(|bound| {
         state.tab(tab.as_str()).is_some_and(|listed| {
-            if let Some(target) = profiles.engine_of(&listed.profile_id) {
+            if let Some(target) = profiles.engine_of(&listed.engine_profile_id()) {
                 target != bound
             } else {
-                let wanted = canonical_profile_folder(state, &listed.profile_id);
+                let wanted = canonical_profile_folder(state, &listed.engine_profile_id());
                 !profile_keys.iter().any(|(other, key)| {
                     !other.is_incognito()
                         && chromium_profile_folder(key) == wanted
@@ -4269,6 +4288,157 @@ mod little_frame_tests {
             engine.tab_info(replacement).unwrap().profile,
             Some(default_engine)
         );
+    }
+
+    fn first_container_of(app: &AppCoordinator, profile: &ProfileId) -> ardia_state::ContainerId {
+        app.store().snapshot().profiles[profile].containers[1]
+            .id
+            .clone()
+    }
+
+    fn engine_profile_of_tab(
+        app: &AppCoordinator,
+        engine: &ardia_engine::MockBrowserEngine,
+        tab: &TabId,
+    ) -> Option<EngineProfileId> {
+        engine.tab_info(app.engine_tab(tab)?).ok()?.profile
+    }
+
+    #[test]
+    fn a_default_tab_opens_in_its_profile_and_a_container_tab_opens_in_its_own_engine_profile() {
+        let (app, engine) = coordinator_with_mock();
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let home_engine = app.engine_profile(&home).expect("home loaded");
+        let container = first_container_of(&app, &home);
+        let plain = new_tab(&app, &window, "https://plain.example/", None);
+        pump_settled(&app);
+        assert_eq!(
+            engine_profile_of_tab(&app, &engine, &plain),
+            Some(home_engine)
+        );
+        let walled = new_tab(&app, &window, "https://walled.example/", None);
+        app.dispatch_action(Action::MoveTabToContainer {
+            tab: walled.clone(),
+            container: Some(container.clone()),
+        })
+        .unwrap();
+        pump_settled(&app);
+        let walled_engine =
+            engine_profile_of_tab(&app, &engine, &walled).expect("container tab bound");
+        assert_ne!(walled_engine, home_engine);
+        assert_eq!(
+            app.engine_profile(&ProfileId::container(&home, &container)),
+            Some(walled_engine)
+        );
+        assert_eq!(
+            engine.profile_info(walled_engine).unwrap().name,
+            format!("Profile Default#{container}")
+        );
+        assert_eq!(
+            engine_profile_of_tab(&app, &engine, &plain),
+            Some(home_engine)
+        );
+    }
+
+    #[test]
+    fn moving_a_tab_out_of_its_container_recreates_it_in_the_profile_engine() {
+        let (app, engine) = coordinator_with_mock();
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let home_engine = app.engine_profile(&home).expect("home loaded");
+        let container = first_container_of(&app, &home);
+        let tab = new_tab(&app, &window, "https://moving.example/", None);
+        app.dispatch_action(Action::MoveTabToContainer {
+            tab: tab.clone(),
+            container: Some(container),
+        })
+        .unwrap();
+        pump_settled(&app);
+        assert_ne!(
+            engine_profile_of_tab(&app, &engine, &tab),
+            Some(home_engine)
+        );
+        app.dispatch_action(Action::MoveTabToContainer {
+            tab: tab.clone(),
+            container: None,
+        })
+        .unwrap();
+        pump_settled(&app);
+        assert_eq!(
+            engine_profile_of_tab(&app, &engine, &tab),
+            Some(home_engine)
+        );
+    }
+
+    #[test]
+    fn deleting_a_container_destroys_its_engine_profile_and_leaves_the_profile_alone() {
+        let (app, engine) = coordinator_with_mock();
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let home_engine = app.engine_profile(&home).expect("home loaded");
+        let container = first_container_of(&app, &home);
+        let tab = new_tab(&app, &window, "https://doomed.example/", None);
+        app.dispatch_action(Action::MoveTabToContainer {
+            tab: tab.clone(),
+            container: Some(container.clone()),
+        })
+        .unwrap();
+        pump_settled(&app);
+        let container_engine = engine_profile_of_tab(&app, &engine, &tab).expect("container tab");
+        assert!(!engine.profile_info(container_engine).unwrap().destroyed);
+        app.dispatch_action(Action::DeleteContainer {
+            profile: home.clone(),
+            container: container.clone(),
+        })
+        .unwrap();
+        pump_settled(&app);
+        assert!(engine.profile_info(container_engine).unwrap().destroyed);
+        assert_eq!(
+            app.engine_profile(&ProfileId::container(&home, &container)),
+            None
+        );
+        assert!(!engine.profile_info(home_engine).unwrap().destroyed);
+        assert_eq!(
+            engine_profile_of_tab(&app, &engine, &tab),
+            Some(home_engine)
+        );
+    }
+
+    #[test]
+    fn clearing_site_data_for_a_profile_also_clears_its_loaded_container_profiles() {
+        let (app, engine) = coordinator_with_mock();
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let home_engine = app.engine_profile(&home).expect("home loaded");
+        let container = first_container_of(&app, &home);
+        let tab = new_tab(&app, &window, "https://cookies.example/", None);
+        app.dispatch_action(Action::MoveTabToContainer {
+            tab: tab.clone(),
+            container: Some(container),
+        })
+        .unwrap();
+        pump_settled(&app);
+        let container_engine = engine_profile_of_tab(&app, &engine, &tab).expect("container tab");
+        let request = ardia_ui::ClearBrowsingData {
+            history: false,
+            site_data: true,
+            since: None,
+            started_at: 0,
+        };
+        let answer = app.clear_browsing_data_for(home, request);
+        pump_settled(&app);
+        assert_eq!(futures::executor::block_on(answer), Ok(true));
+        let cleared: Vec<EngineProfileId> = engine
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::ClearBrowsingData(profile, _) => Some(profile),
+                _ => None,
+            })
+            .collect();
+        assert!(cleared.contains(&home_engine));
+        assert!(cleared.contains(&container_engine));
     }
 }
 

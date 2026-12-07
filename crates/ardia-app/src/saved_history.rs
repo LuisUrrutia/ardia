@@ -85,7 +85,7 @@ impl AppCoordinator {
         {
             return false;
         }
-        let Some(folder) = self.service_profile_dir(&listed.profile_id) else {
+        let Some(folder) = self.service_profile_dir(&listed.engine_profile_id()) else {
             return false;
         };
         let profile_dir = PathBuf::from(&folder);

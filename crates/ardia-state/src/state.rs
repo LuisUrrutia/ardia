@@ -883,6 +883,37 @@ impl BrowserState {
         PageFrame::concentric(inset, window_radius)
     }
 
+    pub fn engine_profile_ids(&self) -> Vec<ProfileId> {
+        self.profiles
+            .iter()
+            .flat_map(|(id, profile)| {
+                std::iter::once(id.clone()).chain(
+                    profile
+                        .containers
+                        .iter()
+                        .map(|container| ProfileId::container(id, &container.id)),
+                )
+            })
+            .collect()
+    }
+
+    pub fn profile_known(&self, profile: &ProfileId) -> bool {
+        if profile.is_container() {
+            self.container_exists(profile)
+        } else {
+            self.profiles.contains_key(profile)
+        }
+    }
+
+    pub fn container_exists(&self, profile: &ProfileId) -> bool {
+        let Some(container) = profile.container_id() else {
+            return false;
+        };
+        self.profiles
+            .get(&profile.container_original())
+            .is_some_and(|base| base.containers.iter().any(|c| c.id == container))
+    }
+
     pub fn engine_profile(&self, profile: &ProfileId) -> String {
         if profile.is_incognito() {
             return format!(
@@ -890,6 +921,11 @@ impl BrowserState {
                 profile.as_str().split('@').next().unwrap_or(""),
                 self.engine_profile(&profile.incognito_original())
             );
+        }
+        if let Some(container) = profile.container_id() {
+            let base = self.engine_profile(&profile.container_original());
+            let base = if base.is_empty() { "Default" } else { &base };
+            return format!("{base}#{container}");
         }
         self.profiles.get(profile).map_or_else(
             || {

@@ -1844,7 +1844,7 @@ impl AppCoordinator {
             let needs_slot = {
                 let mut bridge = self.bridge.lock();
                 if let Some(listed) = state.tab(known.as_str()) {
-                    let current_profile = bridge.profiles.engine_of(&listed.profile_id);
+                    let current_profile = bridge.profiles.engine_of(&listed.engine_profile_id());
                     let tab_profile = bridge.tab_profiles.get(&known).copied();
                     let is_shown = state
                         .window(listed.window_id.as_str())
@@ -2527,7 +2527,7 @@ impl AppCoordinator {
             return;
         }
         if let Some(engine) = self.engine() {
-            let current_profile = self.engine_profile(&listed.profile_id);
+            let current_profile = self.engine_profile(&listed.engine_profile_id());
             let check_profile = bound_engine_profile
                 .map(|(engine_profile, _)| engine_profile)
                 .or(current_profile);
@@ -2536,8 +2536,11 @@ impl AppCoordinator {
                     crate::reconcile::ProfileStatus::Live => {}
                     crate::reconcile::ProfileStatus::Gone => {
                         if current_profile == Some(engine_profile) {
-                            self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
-                            let _ = self.resolve_profile(&listed.profile_id);
+                            self.recover_stale_engine_profile(
+                                engine_profile,
+                                &listed.engine_profile_id(),
+                            );
+                            let _ = self.resolve_profile(&listed.engine_profile_id());
                         } else {
                             self.mark_dirty();
                         }

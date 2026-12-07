@@ -947,7 +947,23 @@ impl AppCoordinator {
             let _ = answer.send(false);
             return reply;
         }
-        let carry_profile = self.store().snapshot().engine_profile(&profile);
+        let snapshot = self.store().snapshot();
+        let container_engine = engine_side.as_ref().map(|(engine, _)| engine.clone());
+        let container_targets: Vec<(Option<ardia_engine::EngineProfileId>, String)> = snapshot
+            .profiles
+            .get(&profile)
+            .map(|owner| {
+                owner
+                    .containers
+                    .iter()
+                    .map(|container| {
+                        let data = self.container_data(&snapshot, &profile, &container.id);
+                        (data.engine_profile, data.folder)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let carry_profile = snapshot.engine_profile(&profile);
         let holds_carries = request.site_data || request.history;
         let carries_settled =
             holds_carries.then(|| crate::webkit::site_data::begin_site_data_clear(&carry_profile));
@@ -1008,7 +1024,33 @@ impl AppCoordinator {
                 );
                 webkit_cleared = cleared_webkit.await.unwrap_or(false);
             }
-            let held_back = !carries_drained || !webkit_cleared;
+            let mut containers_cleared = true;
+            if let Some(engine) = container_engine {
+                for (known, folder) in container_targets {
+                    if known.is_none()
+                        && crate::idle_profiles::folder_known_missing(engine.as_ref(), &folder)
+                    {
+                        continue;
+                    }
+                    let engine_profile = match known {
+                        Some(known) => Ok(known),
+                        None => engine.load_profile(&folder).await,
+                    };
+                    let result = match engine_profile {
+                        Ok(engine_profile) => {
+                            engine
+                                .clear_browsing_data(engine_profile, &kinds, since)
+                                .await
+                        }
+                        Err(problem) => Err(problem),
+                    };
+                    if let Err(problem) = result {
+                        log::warn!("a container's browsing data wasn't cleared: {problem}");
+                        containers_cleared = false;
+                    }
+                }
+            }
+            let held_back = !carries_drained || !webkit_cleared || !containers_cleared;
             if held_back {
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),

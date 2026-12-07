@@ -85,6 +85,8 @@ impl ProfileOwner {
     pub fn of(profile: &ProfileId) -> Self {
         if profile.is_incognito() {
             ProfileOwner::Private(profile.incognito_original())
+        } else if profile.is_container() {
+            ProfileOwner::Regular(profile.container_original())
         } else {
             ProfileOwner::Regular(profile.clone())
         }
@@ -286,6 +288,20 @@ mod tests {
         assert!(
             map.owner(engine_profile(3))
                 .is_some_and(ProfileOwner::is_private)
+        );
+    }
+
+    #[test]
+    fn a_container_engine_profile_is_owned_by_the_profile_it_belongs_to() {
+        let mut map = ProfileMap::default();
+        let home = ProfileId::new("p-1");
+        let walled = ProfileId::container(&home, &ardia_state::ContainerId::new("c-1"));
+        map.insert(home.clone(), engine_profile(1));
+        map.insert(walled.clone(), engine_profile(2));
+        assert_ne!(map.engine_of(&home), map.engine_of(&walled));
+        assert_eq!(
+            map.owner(engine_profile(2)),
+            Some(&ProfileOwner::Regular(home))
         );
     }
 
