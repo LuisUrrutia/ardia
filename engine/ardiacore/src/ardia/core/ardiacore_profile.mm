@@ -1,14 +1,17 @@
 #import "ardia/core/public/ArdiaCore.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -18,6 +21,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/ardia/ac_storage_clears.h"
+#include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
@@ -27,6 +31,11 @@
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/storage_partition.h"
+#include "content/public/browser/browsing_data_filter_builder.h"
+#include "content/public/browser/browser_context.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
+#include "url/origin.h"
 #include "content/public/browser/spare_render_process_host_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
@@ -80,11 +89,33 @@ void SetBoolPref(Profile* profile, const char* name, bool value) {
 
 class BrowsingDataDone : public content::BrowsingDataRemover::Observer {
  public:
-  BrowsingDataDone(content::BrowsingDataRemover* remover, void (^completion)(void))
-      : completion_(completion) {
+  BrowsingDataDone(content::BrowsingDataRemover* remover,
+                   void (^completion)(void),
+                   base::WeakPtr<Profile> profile,
+                   uint32_t partition_mask,
+                   bool clear_cache,
+                   base::Time begin)
+      : completion_(completion),
+        profile_(std::move(profile)),
+        partition_mask_(partition_mask),
+        clear_cache_(clear_cache),
+        begin_(begin) {
     observation_.Observe(remover);
   }
   void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
+    observation_.Reset();
+    if (profile_ && !failed_data_types &&
+        (partition_mask_ || clear_cache_)) {
+      ardia::ClearContainerPartitions(
+          profile_.get(), partition_mask_, clear_cache_, begin_,
+          base::Time::Max(),
+          base::BindOnce(&BrowsingDataDone::Finish, base::Unretained(this)));
+      return;
+    }
+    Finish();
+  }
+
+  void Finish() {
     if (completion_) {
       completion_();
     }
@@ -93,6 +124,10 @@ class BrowsingDataDone : public content::BrowsingDataRemover::Observer {
 
  private:
   void (^completion_)(void);
+  base::WeakPtr<Profile> profile_;
+  uint32_t partition_mask_;
+  bool clear_cache_;
+  base::Time begin_;
   base::ScopedObservation<content::BrowsingDataRemover,
                           content::BrowsingDataRemover::Observer>
       observation_{this};
@@ -313,9 +348,127 @@ bool IsProfileDeleting(const Profile* profile) {
   const base::Time begin =
       since ? base::Time::FromSecondsSinceUnixEpoch(since.timeIntervalSince1970)
             : base::Time();
+  uint32_t partition_mask = 0;
+  const bool clear_cache =
+      (mask & content::BrowsingDataRemover::DATA_TYPE_CACHE) != 0;
+  if (mask & chrome_browsing_data_remover::DATA_TYPE_SITE_DATA) {
+    partition_mask = content::StoragePartition::REMOVE_DATA_MASK_COOKIES |
+                     content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE |
+                     content::StoragePartition::REMOVE_DATA_MASK_INDEXEDDB |
+                     content::StoragePartition::REMOVE_DATA_MASK_FILE_SYSTEMS |
+                     content::StoragePartition::REMOVE_DATA_MASK_SERVICE_WORKERS |
+                     content::StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE;
+  }
   remover->RemoveAndReply(begin, base::Time::Max(), mask,
                           content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
-                          new BrowsingDataDone(remover, completion));
+                          new BrowsingDataDone(remover, completion, _profile,
+                                               partition_mask, clear_cache,
+                                               begin));
+}
+
+- (void)clearContainer:(NSString*)container
+                 types:(NSArray<NSString*>*)types
+               sinceMs:(double)sinceMs
+               untilMs:(double)untilMs
+                origin:(NSString*)origin
+            completion:(void (^)(BOOL))completion {
+  const content::StoragePartitionConfig config =
+      ardia::ContainerPartitionConfig(_profile.get(),
+                                     base::SysNSStringToUTF8(container));
+  if (!_profile || config.is_default()) {
+    if (completion) completion(NO);
+    return;
+  }
+  uint32_t mask = 0;
+  bool clear_cache = false;
+  for (NSString* type in types) {
+    if ([type isEqualToString:@"cache"]) {
+      clear_cache = true;
+    } else if ([type isEqualToString:@"siteData"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_COOKIES |
+              content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE |
+              content::StoragePartition::REMOVE_DATA_MASK_INDEXEDDB |
+              content::StoragePartition::REMOVE_DATA_MASK_FILE_SYSTEMS |
+              content::StoragePartition::REMOVE_DATA_MASK_SERVICE_WORKERS |
+              content::StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE;
+    } else if ([type isEqualToString:@"cookies"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_COOKIES;
+    } else if ([type isEqualToString:@"localStorage"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE;
+    } else if ([type isEqualToString:@"indexedDB"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_INDEXEDDB;
+    } else if ([type isEqualToString:@"fileSystems"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_FILE_SYSTEMS;
+    } else if ([type isEqualToString:@"serviceWorkers"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_SERVICE_WORKERS;
+    } else if ([type isEqualToString:@"cacheStorage"]) {
+      mask |= content::StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE;
+    } else {
+      if (completion) completion(NO);
+      return;
+    }
+  }
+  if (!mask && !clear_cache) {
+    if (completion) completion(NO);
+    return;
+  }
+  const base::Time begin = std::isfinite(sinceMs) && sinceMs > 0
+                               ? base::Time::FromMillisecondsSinceUnixEpoch(sinceMs)
+                               : base::Time();
+  const base::Time end = std::isfinite(untilMs) && untilMs > 0
+                             ? base::Time::FromMillisecondsSinceUnixEpoch(untilMs)
+                             : base::Time::Max();
+  if (begin > end) {
+    if (completion) completion(NO);
+    return;
+  }
+  auto filter = content::BrowsingDataFilterBuilder::Create(
+      content::BrowsingDataFilterBuilder::Mode::kDelete);
+  std::optional<url::Origin> filter_origin;
+  if (origin.length) {
+    const GURL url(base::SysNSStringToUTF8(origin));
+    if (!url.is_valid() || !url.has_host()) {
+      if (completion) completion(NO);
+      return;
+    }
+    filter_origin = url::Origin::Create(url);
+    filter->AddOrigin(*filter_origin);
+  }
+  auto cookie_filter = network::mojom::CookieDeletionFilter::New();
+  if (origin.length) cookie_filter->host_name = GURL(base::SysNSStringToUTF8(origin)).host();
+  content::StoragePartition* partition =
+      content::BrowserContext::GetStoragePartition(_profile.get(), config);
+  const size_t tasks = static_cast<size_t>(mask != 0) +
+                       static_cast<size_t>(clear_cache);
+  base::RepeatingClosure barrier = base::BarrierClosure(
+      tasks, base::BindOnce([](void (^completion)(BOOL)) {
+        if (completion) completion(YES);
+      }, [completion copy]));
+  if (mask) {
+    partition->ClearData(mask, filter.get(), {}, std::move(cookie_filter),
+                         false, begin, end, base::BindOnce(barrier));
+  }
+  if (clear_cache) {
+    base::RepeatingCallback<bool(const GURL&)> matcher;
+    if (filter_origin) {
+      matcher = base::BindRepeating(
+          [](url::Origin expected, const GURL& candidate) {
+            return url::Origin::Create(candidate) == expected;
+          },
+          *filter_origin);
+    }
+    partition->ClearHttpAndMediaCaches(begin, end, matcher,
+                                       base::BindOnce(barrier));
+  }
+}
+
+- (void)deleteContainer:(NSString*)container
+             completion:(void (^)(BOOL))completion {
+  ardia::DeleteContainerPartition(
+      _profile.get(), base::SysNSStringToUTF8(container),
+      base::BindOnce([](void (^completion)(BOOL), bool deleted) {
+        if (completion) completion(deleted ? YES : NO);
+      }, [completion copy]));
 }
 
 - (NSString*)loadComponentExtension:(NSString*)path {

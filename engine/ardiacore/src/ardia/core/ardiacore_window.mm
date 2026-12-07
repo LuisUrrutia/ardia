@@ -29,6 +29,8 @@
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/navigation_entry.h"
+#include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
 #include "url/gurl.h"
@@ -326,6 +328,13 @@
 - (ArdiaCoreTab*)restoreTab:(NSString*)state
                  profile:(ArdiaCoreProfile*)profile
               foreground:(BOOL)foreground {
+  return [self restoreTab:state profile:profile foreground:foreground container:@""];
+}
+
+- (ArdiaCoreTab*)restoreTab:(NSString*)state
+                 profile:(ArdiaCoreProfile*)profile
+              foreground:(BOOL)foreground
+              container:(NSString*)container {
   if (ardiacore::IsNotifyingTabStrip()) {
     return nil;
   }
@@ -358,6 +367,32 @@
       {foreground ? WindowOpenDisposition::kNewForegroundTab
                   : WindowOpenDisposition::kNewBackgroundTab,
        nullptr});
+  if (container.length) {
+    const GURL target(navigations[selected].virtual_url());
+    scoped_refptr<content::SiteInstance> site_instance =
+        ardia::ContainerSiteInstance(profile.chromeProfile,
+                                     base::SysNSStringToUTF8(container), target);
+    if (!site_instance) {
+      return nil;
+    }
+    content::WebContents::CreateParams create_params(profile.chromeProfile,
+                                                     site_instance.get());
+    std::unique_ptr<content::WebContents> isolated =
+        content::WebContents::Create(create_params);
+    std::vector<std::unique_ptr<content::NavigationEntry>> entries =
+        sessions::ContentSerializedNavigationBuilder::ToNavigationEntries(
+            navigations, profile.chromeProfile);
+    isolated->GetController().Restore(
+        selected, content::RestoreType::kRestored, &entries);
+    content::WebContents* raw = isolated.get();
+    browser->GetTabStripModel()->InsertWebContentsAt(
+        browser->GetTabStripModel()->count(), std::move(isolated),
+        foreground ? AddTabTypes::ADD_ACTIVE : AddTabTypes::ADD_NONE);
+    if (raw->GetVisibility() == content::Visibility::VISIBLE) {
+      raw->GetController().LoadIfNecessary();
+    }
+    return ardiacore::TabBridge::GetOrCreate(raw)->tab();
+  }
   content::WebContents* contents = chrome::AddRestoredTab(
       browser, navigations, browser->GetTabStripModel()->count(), selected,
       std::string(), std::nullopt, foreground,
@@ -371,6 +406,13 @@
 - (ArdiaCoreTab*)duplicateTab:(ArdiaCoreTab*)source
                    profile:(ArdiaCoreProfile*)profile
                 foreground:(BOOL)foreground {
+  return [self duplicateTab:source profile:profile foreground:foreground container:@""];
+}
+
+- (ArdiaCoreTab*)duplicateTab:(ArdiaCoreTab*)source
+                   profile:(ArdiaCoreProfile*)profile
+                foreground:(BOOL)foreground
+                container:(NSString*)container {
   if (ardiacore::IsNotifyingTabStrip()) {
     return nil;
   }
@@ -378,6 +420,11 @@
   Profile* chrome_profile = profile.chromeProfile;
   if (!contents || !chrome_profile ||
       Profile::FromBrowserContext(contents->GetBrowserContext()) != chrome_profile) {
+    return nil;
+  }
+  if (!ardia::IsInRequestedPartition(chrome_profile,
+                                    base::SysNSStringToUTF8(container),
+                                    contents)) {
     return nil;
   }
   Browser* browser = _host->BrowserFor(chrome_profile);

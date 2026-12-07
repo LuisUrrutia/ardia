@@ -31,6 +31,7 @@
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_main_world_evaluation.h"
+#include "ardia/linux/ac_linux_profile_service.h"
 #include "ardia/linux/ac_linux_page_holes.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
@@ -2213,6 +2214,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void CreateTab(base::DictValue args, uint64_t parent, AppReply reply) {
     const std::string key = StringArg(args, "key");
+    const std::string container = StringArg(args, "container");
+    const std::string profile_name = StringArg(args, "profile");
     if (key.empty()) {
       reply.SendError("missing key");
       return;
@@ -2222,6 +2225,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string adopt = StringArg(args, "adopt");
+    const auto belongs_to_request = [&](content::WebContents* contents) {
+      Profile* requested = ardiacore::LinuxProfile(profile_name);
+      return requested && contents &&
+             Profile::FromBrowserContext(contents->GetBrowserContext()) ==
+                 requested &&
+             ardia::IsInRequestedPartition(requested, container, contents);
+    };
     if (!adopt.empty()) {
       const std::optional<int> adopt_id = ParseOfferId(adopt);
       if (!adopt_id) {
@@ -2231,6 +2241,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
       if (content::WebContents* existing = FindTab(key)) {
         if (AppTabObserver::TabIdOf(existing) != *adopt_id) {
           reply.SendError("tab key already in use");
+          return;
+        }
+        if (!belongs_to_request(existing)) {
+          reply.SendError("the tab belongs to another container");
           return;
         }
         if (!PlaceTabInParent(existing, parent, key)) {
@@ -2247,6 +2261,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendError("no such offered tab");
         return;
       }
+      if (!belongs_to_request(offered)) {
+        reply.SendError("the offered tab belongs to another container");
+        return;
+      }
       if (!PlaceTabInParent(offered, parent, key)) {
         reply.SendError("the offered tab could not move");
         return;
@@ -2261,6 +2279,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
+      if (!belongs_to_request(existing)) {
+        reply.SendError("the tab belongs to another container");
+        return;
+      }
       if (!PlaceTabInParent(existing, parent, key)) {
         reply.SendError("the tab could not move");
         return;
@@ -2298,6 +2320,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
+      if (!ardia::IsInRequestedPartition(profile, container, existing)) {
+        reply.SendError("the tab belongs to another container");
+        return;
+      }
       if (!PlaceTabInParent(existing, parent, key)) {
         reply.SendError("the tab could not move");
         return;
@@ -2322,8 +2348,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
         scoped_refptr<content::SiteInstance> site_instance =
             ardia::ContainerSiteInstance(profile, container, target);
         if (!site_instance) {
-          hosted_.erase(browser);
-          browser->GetWindow()->Close();
           reply.SendError("the container partition is unavailable");
           return;
         }
@@ -2345,8 +2369,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       contents = params.navigated_or_inserted_contents;
     }
     if (!contents) {
-      hosted_.erase(browser);
-      browser->GetWindow()->Close();
       reply.SendError("the tab did not open");
       return;
     }

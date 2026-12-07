@@ -2595,18 +2595,18 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
         return nil;
       },
       @"openTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")]));
+        return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:OptStr(a, @"container") ?: @""]));
       },
       @"openExtensionView" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
         ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url") profile:NeedProfile(a, @"profile") kind:Str(a, @"kind")];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"restoreTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        ArdiaCoreTab *tab = [window restoreTab:OptStr(a, @"state") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")];
+        ArdiaCoreTab *tab = [window restoreTab:OptStr(a, @"state") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:OptStr(a, @"container") ?: @""];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"duplicateTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        ArdiaCoreTab *tab = [window duplicateTab:NeedTab(a, @"source") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")];
+        ArdiaCoreTab *tab = [window duplicateTab:NeedTab(a, @"source") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:OptStr(a, @"container") ?: @""];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"adoptTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) { return @((NSInteger)[window adoptTab:NeedTab(a, @"tab")]); },
@@ -3143,6 +3143,22 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
       [profile clearBrowsingData:Strings(args, @"types")
                            since:date
                       completion:^{ [done finish:@{}]; }];
+    } else if ([op isEqualToString:@"container_clear"]) {
+      [profile clearContainer:Str(args, @"container")
+                        types:Strings(args, @"types")
+                      sinceMs:OptNum(args, @"since", OptNum(args, @"sinceMs", 0))
+                      untilMs:OptNum(args, @"until", OptNum(args, @"untilMs", 0))
+                       origin:OptStr(args, @"origin")
+                   completion:^(BOOL cleared) {
+                     if (cleared) [done finish:@{@"ok" : @YES}];
+                     else [done fail:@"container data could not be cleared"];
+                   }];
+    } else if ([op isEqualToString:@"container_delete"]) {
+      [profile deleteContainer:Str(args, @"container")
+                    completion:^(BOOL deleted) {
+                      if (deleted) [done finish:@{@"ok" : @YES}];
+                      else [done fail:@"container is active or could not be deleted"];
+                    }];
     } else if ([op isEqualToString:@"fetchIcon"]) {
       const int64_t maxBytes = Integer(args, @"maxBytes", 0, 1LL << 40);
       [profile fetchIcon:Str(args, @"url")

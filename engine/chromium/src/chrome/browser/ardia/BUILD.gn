@@ -256,6 +256,7 @@ source_set("ardia") {
     "//components/tab_groups",
     "//components/tabs:public",
     "//content/public/browser",
+    "//content/browser",
     "//content/public/common",
     "//crypto",
     "//extensions/browser",
