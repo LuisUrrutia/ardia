@@ -6837,6 +6837,7 @@ mod tests {
                 OpenTab {
                     url: "chrome-extension://fajbdaomknpkicfjcpipdmcpoamdmilh/blank.html".into(),
                     profile,
+                    container: None,
                     foreground: true,
                 },
             )
@@ -6904,6 +6905,7 @@ mod tests {
                 OpenTab {
                     url: "about:blank".into(),
                     profile,
+                    container: None,
                     foreground: true,
                 },
             )
