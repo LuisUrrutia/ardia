@@ -636,7 +636,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        if folder_known_missing(engine.as_ref(), &folder) {
+        if engine_profile.is_none() && folder_known_missing(engine.as_ref(), &folder) {
             return;
         }
         self.spawn(async move {
