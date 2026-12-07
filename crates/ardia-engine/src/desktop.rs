@@ -2723,7 +2723,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             let _ = (profile, container, kinds, since_ms, origin);
             Reply::err(EngineError::Unsupported(
                 "Chromium storage partitions for tab containers on Windows",
-            ));
+            ))
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -2738,7 +2738,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             let _ = (profile, container);
             Reply::err(EngineError::Unsupported(
                 "Chromium storage partitions for tab containers on Windows",
-            ));
+            ))
         }
         #[cfg(not(target_os = "windows"))]
         {
