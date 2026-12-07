@@ -123,6 +123,7 @@ id_type!(EntryId);
 id_type!(DownloadId);
 id_type!(BookmarkId);
 id_type!(RuleId);
+id_type!(ContainerId);
 
 pub const DEFAULT_PROFILE_ID: &str = "default";
 pub const INCOGNITO_PREFIX: &str = "incognito:";
@@ -218,6 +219,10 @@ impl IdGen {
 
     pub fn profile(&self) -> ProfileId {
         ProfileId::from(self.next("p"))
+    }
+
+    pub fn container(&self) -> ContainerId {
+        ContainerId::from(self.next("ctr"))
     }
 
     pub fn entry(&self, prefix: &str) -> EntryId {
