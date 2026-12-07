@@ -20,6 +20,7 @@
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -84,13 +85,36 @@
 - (ArdiaCoreTab*)openTab:(NSString*)url
               profile:(ArdiaCoreProfile*)profile
            foreground:(BOOL)foreground {
+  return [self openTab:url profile:profile foreground:foreground container:@""];
+}
+
+- (ArdiaCoreTab*)openTab:(NSString*)url
+              profile:(ArdiaCoreProfile*)profile
+           foreground:(BOOL)foreground
+           container:(NSString*)container {
   Browser* browser = _host->BrowserFor(profile.chromeProfile);
   if (!browser) {
     return nil;
   }
   const bool ahead = !url.length;
-  NavigateParams params(browser, GURL(ahead ? "about:blank" : base::SysNSStringToUTF8(url)),
-                        ui::PAGE_TRANSITION_TYPED);
+  const GURL target(ahead ? "about:blank" : base::SysNSStringToUTF8(url));
+  NavigateParams params(browser, target, ui::PAGE_TRANSITION_TYPED);
+  if (container.length) {
+    scoped_refptr<content::SiteInstance> site_instance =
+        ardia::ContainerSiteInstance(profile.chromeProfile,
+                                     base::SysNSStringToUTF8(container), target);
+    if (!site_instance) {
+      return nil;
+    }
+    content::WebContents::CreateParams create_params(profile.chromeProfile,
+                                                     site_instance.get());
+    std::unique_ptr<content::WebContents> isolated =
+        content::WebContents::Create(create_params);
+    content::NavigationController::LoadURLParams load(target);
+    load.transition_type = ui::PAGE_TRANSITION_TYPED;
+    isolated->GetController().LoadURLWithParams(load);
+    params = NavigateParams(browser, std::move(isolated));
+  }
   params.disposition = foreground ? WindowOpenDisposition::kNewForegroundTab
                                   : WindowOpenDisposition::kNewBackgroundTab;
   params.window_action = NavigateParams::WindowAction::kNoAction;

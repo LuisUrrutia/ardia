@@ -69,6 +69,7 @@
 #include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/browser_process.h"
@@ -2270,15 +2271,17 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string url = StringArg(args, "url");
+    const std::string container = StringArg(args, "container");
     const std::string profile_name = StringArg(args, "profile");
     ResolveDesktopProfile(
         profile_name, true,
         base::BindOnce(&LinuxAppHost::FinishCreateTab, weak_factory_.GetWeakPtr(),
-                       key, url, parent, std::move(reply)));
+                       key, url, container, parent, std::move(reply)));
   }
 
   void FinishCreateTab(std::string key,
                        std::string url,
+                       std::string container,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
@@ -2313,8 +2316,26 @@ class LinuxAppHost : public BrowserCollectionObserver,
     int64_t opening_navigation_id = 0;
     {
       base::AutoReset<bool> creating(&creating_tab_, true);
-      NavigateParams params(browser, GURL(url.empty() ? "about:blank" : url),
-                            ui::PAGE_TRANSITION_TYPED);
+      const GURL target(url.empty() ? "about:blank" : url);
+      NavigateParams params(browser, target, ui::PAGE_TRANSITION_TYPED);
+      if (!container.empty()) {
+        scoped_refptr<content::SiteInstance> site_instance =
+            ardia::ContainerSiteInstance(profile, container, target);
+        if (!site_instance) {
+          hosted_.erase(browser);
+          browser->GetWindow()->Close();
+          reply.SendError("the container partition is unavailable");
+          return;
+        }
+        content::WebContents::CreateParams create_params(profile,
+                                                         site_instance.get());
+        std::unique_ptr<content::WebContents> isolated =
+            content::WebContents::Create(create_params);
+        content::NavigationController::LoadURLParams load(target);
+        load.transition_type = ui::PAGE_TRANSITION_TYPED;
+        isolated->GetController().LoadURLWithParams(load);
+        params = NavigateParams(browser, std::move(isolated));
+      }
       params.disposition = WindowOpenDisposition::kNewBackgroundTab;
       params.window_action = NavigateParams::WindowAction::kNoAction;
       base::WeakPtr<content::NavigationHandle> opening = Navigate(&params);

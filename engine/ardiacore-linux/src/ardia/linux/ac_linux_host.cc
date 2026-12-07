@@ -163,6 +163,7 @@
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
+#include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_window.h"
@@ -6387,11 +6388,33 @@ void ShellHostView::CreateTabIn(
       if (source_host) source_host->app_operation_ = false;
     }
     if (!contents) {
-      NavigateParams navigation(member, url, ui::PAGE_TRANSITION_TYPED);
-      navigation.disposition = WindowOpenDisposition::kNewBackgroundTab;
-      navigation.window_action = NavigateParams::WindowAction::kNoAction;
-      Navigate(&navigation);
-      contents = navigation.navigated_or_inserted_contents;
+      const std::string container = String(args, "container");
+      if (container.empty()) {
+        NavigateParams navigation(member, url, ui::PAGE_TRANSITION_TYPED);
+        navigation.disposition = WindowOpenDisposition::kNewBackgroundTab;
+        navigation.window_action = NavigateParams::WindowAction::kNoAction;
+        Navigate(&navigation);
+        contents = navigation.navigated_or_inserted_contents;
+      } else {
+        scoped_refptr<content::SiteInstance> site_instance =
+            ardia::ContainerSiteInstance(profile, container, url);
+        if (!site_instance) {
+          app_operation_ = false;
+          return std::move(done).Run(false, base::Value("Container partition unavailable"));
+        }
+        content::WebContents::CreateParams create_params(profile,
+                                                         site_instance.get());
+        std::unique_ptr<content::WebContents> isolated =
+            content::WebContents::Create(create_params);
+        content::NavigationController::LoadURLParams load(url);
+        load.transition_type = ui::PAGE_TRANSITION_TYPED;
+        isolated->GetController().LoadURLWithParams(load);
+        NavigateParams navigation(member, std::move(isolated));
+        navigation.disposition = WindowOpenDisposition::kNewBackgroundTab;
+        navigation.window_action = NavigateParams::WindowAction::kNoAction;
+        Navigate(&navigation);
+        contents = navigation.navigated_or_inserted_contents;
+      }
     } else if (navigate_initial) {
       content::NavigationController::LoadURLParams params(url);
       params.transition_type = ui::PAGE_TRANSITION_TYPED;
