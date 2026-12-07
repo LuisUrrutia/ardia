@@ -156,6 +156,7 @@ pub struct TabDrag {
     pub favicon: Favicon,
     pub p: Palette,
     pub whole: Option<WholeSplit>,
+    pub container: Option<crate::sidebar::row_look::ContainerMark>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +188,7 @@ impl Render for TabDragGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = &self.drag.p;
         div()
+            .relative()
             .w(px(200.))
             .h(px(34.))
             .px(px(9.))
@@ -200,6 +202,9 @@ impl Render for TabDragGhost {
             .text_size(px(crate::primitives::tokens::type_size::body()))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
+            .when_some(self.drag.container, |d, mark| {
+                d.child(crate::sidebar::row_look::container_wash(mark, 10.))
+            })
             .child(render_favicon(&self.drag.favicon, 16., p))
             .child(
                 div()

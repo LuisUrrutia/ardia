@@ -4115,6 +4115,7 @@ pub struct Ghost {
     pub count: usize,
     pub chip: Option<(f32, f32)>,
     pub lead: (f32, f32),
+    pub container: Option<row_look::ContainerMark>,
 }
 
 pub struct GhostView {
@@ -4253,6 +4254,7 @@ impl Ghost {
             count: 1,
             chip: None,
             lead: (0.0, 0.0),
+            container: row_look::container_mark(c.state, tab),
         }
     }
 }
@@ -4310,6 +4312,9 @@ pub fn ghost_face(
                     d.child(crate::sidebar::split_rules::ghost_pane_chips(
                         &panes, ghost.ink, &ghost.p,
                     ))
+                })
+                .when_some(ghost.container.filter(|_| labelled), |d, mark| {
+                    d.child(row_look::container_wash(mark, radius))
                 })
                 .when(tile || labelled, |d| d.child(ghost_icon(ghost, tile)))
                 .when(labelled, |d| {
