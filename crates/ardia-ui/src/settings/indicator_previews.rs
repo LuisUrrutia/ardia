@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, hsla, prelude::*};
+use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, hsla};
 
 use crate::look::Palette;
 use crate::scale::px;

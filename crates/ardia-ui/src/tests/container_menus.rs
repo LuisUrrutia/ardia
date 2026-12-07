@@ -161,7 +161,7 @@ fn the_indicator_shows_only_for_tabs_with_a_container(cx: &mut TestAppContext) {
     assert!(mark(&plain).is_none());
     assert!(mark(&boxed).is_some());
 
-    let wash = |id: &TabId| {
+    let mut wash = |id: &TabId| {
         let selector: &'static str = Box::leak(format!("tab-container:{id}").into_boxed_str());
         browser.bounds(cx, selector)
     };

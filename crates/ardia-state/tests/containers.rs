@@ -105,16 +105,16 @@ fn open_in_container_creates_a_tab_in_that_container() {
     let banking = first_container(&w, &home, "Banking");
     let before = w.order(&window).len();
     w.act(Action::OpenInContainer {
-        profile: home.clone(),
+        profile: home,
         container: Some(banking.clone()),
     });
-    let tabs: Vec<_> = w
+    let tabs = w
         .state
         .tabs
         .values()
         .filter(|t| t.container_id.as_ref() == Some(&banking))
-        .collect();
-    assert_eq!(tabs.len(), 1);
+        .count();
+    assert_eq!(tabs, 1);
     assert_eq!(w.order(&window).len(), before + 1);
 }
 
@@ -212,11 +212,11 @@ fn unknown_containers_are_rejected_without_changing_anything() {
             container: ghost.clone(),
         },
         Action::OpenInContainer {
-            profile: home.clone(),
-            container: Some(ghost.clone()),
+            profile: home,
+            container: Some(ghost),
         },
         Action::MoveTabToContainer {
-            tab: tab.clone(),
+            tab,
             container: Some(ghost.clone()),
         },
     ];
@@ -242,7 +242,7 @@ fn a_container_from_another_profile_cannot_be_applied_to_a_tab() {
     let tab = w.open_tab(&window, "https://a.example");
     assert_eq!(w.state.tabs[&tab].profile_id, home);
     let result = w.try_act(Action::MoveTabToContainer {
-        tab: tab.clone(),
+        tab,
         container: Some(foreign),
     });
     assert!(matches!(result, Err(ActionError::NoContainer(_))));

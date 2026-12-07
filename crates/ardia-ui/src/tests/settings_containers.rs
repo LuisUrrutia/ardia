@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ardia_state::ProfileId;
 use ardia_state::windows::WindowKind;
 use gpui::{
-    AnyWindowHandle, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, WindowHandle, point, px,
+    Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    WindowHandle, point, px,
 };
 
 use crate::mock::MockUiHost;
@@ -77,15 +77,11 @@ fn names(host: &MockUiHost) -> Vec<String> {
 }
 
 fn command(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, name: &'static str) {
-    let window: AnyWindowHandle = handle.into();
-    cx.update_window(window, |_, window, cx| {
-        handle
-            .update(cx, |view, _, cx| {
-                view.run_container_command(name, window, cx)
-            })
-            .expect("open")
-    })
-    .expect("window");
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_container_command(name, window, cx)
+        })
+        .expect("open");
     cx.run_until_parked();
 }
 
