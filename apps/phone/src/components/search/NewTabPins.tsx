@@ -14,10 +14,10 @@ import { useIncognito } from "../../state/tabs/hooks";
 import { useTabs } from "../../state/tabs/store";
 import { countUsage } from "../../state/telemetry/telemetry";
 import { countRender } from "../../state/app/interactionPerf";
-import { FloatingMenu, space, tabsLayout, trayMotion, type MenuItem } from "../ui";
+import { concentricRadius, FloatingMenu, space, tabsLayout, trayMotion, type MenuItem } from "../ui";
 import { useFocusReturn } from "../ui/focusReturn";
 import { pinnedFolderMenu, pinnedLinkMenu, Tiles, tilesHeight, type PinOpener } from "../sync/SpacesParts";
-import { searchPanel } from "./searchPanelTokens";
+import { searchPanel, searchPanelRadius } from "./searchPanelTokens";
 import { useKeyboardTopFromBottom } from "./useKeyboardHeight";
 
 export const NEW_TAB_PINS_MIN_ROOM = 64;
@@ -80,6 +80,7 @@ export function useNewTabPins(standby = false): NewTabPinsShown | null {
 }
 
 const PANEL_PINS_TOP = searchPanel.fieldInset - space.xs;
+const PANEL_TILES = { spacing: searchPanel.fieldInset, faceRadius: concentricRadius(searchPanelRadius(searchPanel.fieldHeight), searchPanel.fieldInset) };
 
 const knownPanelPins = new Map<string, number>();
 
@@ -94,7 +95,7 @@ export function usePanelPins({ closing, room, standby = false }: { closing: bool
   const { width, fontScale } = useWindowDimensions();
   const sizeKey = pins ? `${pins.tiles.length}:${Math.round(width)}:${fontScale}` : "";
   const [measured, setMeasured] = useState<{ key: string; height: number } | null>(null);
-  const natural = pins ? (measured?.key === sizeKey ? measured.height : knownPanelPins.get(sizeKey) ?? PANEL_PINS_TOP + tilesHeight(pins.tiles.length, width, fontScale)) : 0;
+  const natural = pins ? (measured?.key === sizeKey ? measured.height : knownPanelPins.get(sizeKey) ?? PANEL_PINS_TOP + tilesHeight(pins.tiles.length, width, fontScale, PANEL_TILES.spacing)) : 0;
   const shown = pins !== null && room >= NEW_TAB_PINS_MIN_ROOM;
   const onMeasured = useCallback(
     (contentHeight: number) => {
@@ -155,6 +156,7 @@ function PinTiles({ pins, closing, standby, anchorShift, onLeave }: { pins: NewT
         tiles={pins.tiles}
         profileId={pins.profileId}
         open={opener}
+        spacing={PANEL_TILES}
         onLink={(_url, _title, at, pinnedKey, from) => {
           if (standby) return;
           if (pinnedKey !== null) openMenu({ kind: "link", pinKey: pinnedKey, at, from: from ?? null });

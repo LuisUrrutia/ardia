@@ -12,7 +12,7 @@ export const searchPanel = {
   rowsTop: 5,
   rowPitch: 51,
   rowsShown: 4,
-  bottom: space.s,
+  bottom: space.l,
   rowInset: space.l,
   rowLeading: 10,
   rowTrailing: 10,

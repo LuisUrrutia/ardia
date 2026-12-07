@@ -41,15 +41,17 @@ export function pinnedFolderMenu(tile: PinnedTile, profileId: string, open: PinO
 
 const tileColumns = (width: number) => Math.max(1, Math.floor((width - space.l * 2 + space.s) / (TILE_MIN_WIDTH + space.s)));
 
-export function tilesHeight(count: number, width: number, fontScale: number): number {
+export type TileSpacing = { spacing: number; faceRadius: number };
+
+export function tilesHeight(count: number, width: number, fontScale: number, spacing: number = space.s): number {
   if (count <= 0) return 0;
   const rows = Math.ceil(count / tileColumns(width));
   const face = Math.min(TILE_HEIGHT * fontScale, TILE_HEIGHT_MAX);
   const tile = fontScale < SPACES_LARGE_TEXT ? face + spacesLayout.tileGap + font.caption.lineHeight * fontScale : face;
-  return space.xs + space.s + rows * tile + (rows - 1) * space.s;
+  return space.xs + space.s + rows * tile + (rows - 1) * spacing;
 }
 
-export function Tiles({ tiles, profileId, onFolder, onLink, open = opensRemote(profileId) }: { tiles: PinnedTile[]; profileId: string; onFolder: (tile: PinnedTile, anchor: RefObject<ViewInstance | null>) => void; onLink: (url: string, title: string, at: Point | null, pinnedKey: string | null, from?: RefObject<ViewInstance | null>) => void; open?: PinOpener }) {
+export function Tiles({ tiles, profileId, onFolder, onLink, open = opensRemote(profileId), spacing }: { tiles: PinnedTile[]; profileId: string; onFolder: (tile: PinnedTile, anchor: RefObject<ViewInstance | null>) => void; onLink: (url: string, title: string, at: Point | null, pinnedKey: string | null, from?: RefObject<ViewInstance | null>) => void; open?: PinOpener; spacing?: TileSpacing }) {
   const { width, fontScale } = useWindowDimensions();
   const height = Math.min(TILE_HEIGHT * fontScale, TILE_HEIGHT_MAX);
   const titled = fontScale < SPACES_LARGE_TEXT;
@@ -57,11 +59,11 @@ export function Tiles({ tiles, profileId, onFolder, onLink, open = opensRemote(p
   const rows: PinnedTile[][] = [];
   for (let i = 0; i < tiles.length; i += columns) rows.push(tiles.slice(i, i + columns));
   return (
-    <View style={styles.tiles}>
+    <View style={[styles.tiles, spacing ? { gap: spacing.spacing, paddingHorizontal: spacing.spacing } : null]}>
       {rows.map((row, index) => (
-        <View key={index} style={styles.tileRow}>
+        <View key={index} style={[styles.tileRow, spacing ? { gap: spacing.spacing } : null]}>
           {row.map((tile) => (
-            <TileButton key={tile.key} tile={tile} height={height} titled={titled} onFolder={onFolder} onLink={onLink} open={open} />
+            <TileButton key={tile.key} tile={tile} height={height} titled={titled} faceRadius={spacing?.faceRadius} onFolder={onFolder} onLink={onLink} open={open} />
           ))}
           {Array.from({ length: columns - row.length }, (_, i) => (
             <View key={`gap${i}`} style={styles.tile} />
@@ -76,6 +78,7 @@ function TileButton({
   tile,
   height,
   titled,
+  faceRadius,
   onFolder,
   onLink,
   open,
@@ -83,6 +86,7 @@ function TileButton({
   tile: PinnedTile;
   height: number;
   titled: boolean;
+  faceRadius?: number;
   onFolder: (tile: PinnedTile, anchor: RefObject<ViewInstance | null>) => void;
   onLink: (url: string, title: string, at: Point | null, pinnedKey: string | null, from?: RefObject<ViewInstance | null>) => void;
   open: PinOpener;
@@ -108,7 +112,7 @@ function TileButton({
       {...(folder ? {} : screenReaderActions([{ name: "longpress", run: () => onLink(tile.url, tile.title, null, tile.key, anchor) }]))}
       style={tileStyle}
     >
-      <View testID="spaceTileFace" style={[styles.tileFace, { height, backgroundColor: theme.groupFill }]}>
+      <View testID="spaceTileFace" style={[styles.tileFace, { height, backgroundColor: theme.groupFill }, faceRadius === undefined ? null : { borderRadius: faceRadius }]}>
         {folder ? <Symbol name="folderFill" size={22} color={theme.secondaryLabel} /> : <Favicon iconUrl={null} pageUrl={tile.url} size={24} />}
       </View>
       {titled ? (
