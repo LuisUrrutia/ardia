@@ -634,6 +634,8 @@ pub struct OpenTab {
     pub url: String,
     pub profile: EngineProfileId,
     pub foreground: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

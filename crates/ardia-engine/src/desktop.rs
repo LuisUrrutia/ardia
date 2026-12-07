@@ -2709,6 +2709,43 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.clear_browsing_data_op(profile, kinds, since_ms)
     }
 
+    fn clear_container(
+        &self,
+        profile: EngineProfileId,
+        container: &str,
+        kinds: &[BrowsingDataKind],
+        since_ms: Option<f64>,
+        origin: Option<&str>,
+    ) -> Reply<()> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = self;
+            let _ = (profile, container, kinds, since_ms, origin);
+            return Reply::err(EngineError::Unsupported(
+                "Chromium storage partitions for tab containers on Windows",
+            ));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.clear_container_op(profile, container, kinds, since_ms, origin)
+        }
+    }
+
+    fn delete_container(&self, profile: EngineProfileId, container: &str) -> Reply<()> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = self;
+            let _ = (profile, container);
+            return Reply::err(EngineError::Unsupported(
+                "Chromium storage partitions for tab containers on Windows",
+            ));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.delete_container_op(profile, container)
+        }
+    }
+
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId> {
         self.on_owner()?;
         self.require_host("create hidden engine windows")?;
@@ -2869,6 +2906,12 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId> {
+        #[cfg(target_os = "windows")]
+        if request.container.is_some() {
+            return Err(EngineError::Unsupported(
+                "Chromium storage partitions for tab containers on Windows",
+            ));
+        }
         self.on_owner()?;
         self.require_host("open tabs")?;
         let (tab, key, native, profile) = {
@@ -2878,7 +2921,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             let (tab, key) = state.open(window, request.profile, request.foreground);
             (tab, key, native, profile)
         };
-        self.create(tab, json!({ "key": key, "url": request.url, "profile": profile, "background": !request.foreground }), native);
+        self.create(tab, json!({ "key": key, "url": request.url, "profile": profile, "container": request.container, "background": !request.foreground }), native);
         Ok(tab)
     }
 
@@ -2898,8 +2941,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         state: Option<&str>,
         profile: EngineProfileId,
         foreground: bool,
+        container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
-        self.restore_tab_op(window, state, profile, foreground)
+        #[cfg(target_os = "windows")]
+        if container.is_some() {
+            return Err(EngineError::Unsupported(
+                "Chromium storage partitions for tab containers on Windows",
+            ));
+        }
+        self.restore_tab_op(window, state, profile, foreground, container)
     }
 
     fn duplicate_tab(
@@ -2908,8 +2958,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         source: EngineTabId,
         profile: EngineProfileId,
         foreground: bool,
+        container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
-        self.duplicate_tab_op(window, source, profile, foreground)
+        #[cfg(target_os = "windows")]
+        if container.is_some() {
+            return Err(EngineError::Unsupported(
+                "Chromium storage partitions for tab containers on Windows",
+            ));
+        }
+        self.duplicate_tab_op(window, source, profile, foreground, container)
     }
 
     fn adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption> {
@@ -3731,6 +3788,7 @@ mod tests {
                     url: "https://a.test/".into(),
                     profile,
                     foreground,
+                    container: None,
                 },
             )
             .unwrap()
@@ -3878,6 +3936,26 @@ mod tests {
             drained.last(),
             Some(&EngineEvent::ZoomChanged { tab, zoom: 1.25 })
         );
+    }
+
+    #[test]
+    fn tab_creation_sends_the_container_id_without_changing_the_profile() {
+        let (engine, host, window, profile) = desktop();
+        engine
+            .open_tab(
+                window,
+                OpenTab {
+                    url: "https://isolated.test/".into(),
+                    profile,
+                    foreground: true,
+                    container: Some("ctr-test".into()),
+                },
+            )
+            .unwrap();
+        let (verb, args, _) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(verb, "tab.create");
+        assert_eq!(args["container"], "ctr-test");
+        assert_eq!(args["profile"], "");
     }
 
     #[test]
@@ -4923,7 +5001,8 @@ mod tests {
                             OpenTab {
                                 url: "https://c.test/".into(),
                                 profile,
-                                foreground: false
+                                foreground: false,
+                                container: None,
                             }
                         ),
                         Err(EngineError::WrongThread)
@@ -4994,6 +5073,7 @@ mod tests {
                     url: "chrome-extension://fajbdaomknpkicfjcpipdmcpoamdmilh/blank.html".into(),
                     profile,
                     foreground: true,
+                    container: None,
                 },
             )
             .unwrap();
@@ -6622,6 +6702,7 @@ mod tests {
                     url: "https://late.test/".into(),
                     profile,
                     foreground: true,
+                    container: None,
                 },
             )
             .unwrap();
@@ -6988,6 +7069,7 @@ mod tests {
                     url: "https://t.test/".into(),
                     profile,
                     foreground: true,
+                    container: None,
                 },
             )
             .unwrap();
@@ -7059,6 +7141,7 @@ mod tests {
                     profile,
                     url: "https://missing.example/".into(),
                     foreground: true,
+                    container: None,
                 },
             )
             .unwrap();
@@ -7103,6 +7186,7 @@ mod tests {
                     profile,
                     url: "https://first.example/".into(),
                     foreground: true,
+                    container: None,
                 },
             )
             .unwrap();
@@ -7113,6 +7197,7 @@ mod tests {
                     profile,
                     url: "https://second.example/".into(),
                     foreground: true,
+                    container: None,
                 },
             )
             .unwrap();
@@ -7142,6 +7227,7 @@ mod tests {
                     profile,
                     url: "https://third.example/".into(),
                     foreground: false,
+                    container: None,
                 },
             )
             .unwrap();

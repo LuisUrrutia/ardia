@@ -442,7 +442,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 
 | Verb | Args | Reply | Serves | Mac equivalent | Status |
 |---|---|---|---|---|---|
-| `tab.create` | `{key, url?, profile?, background?}` or `{key, adopt}`; window = parent | `{tab}`, the Chromium tab id as an int32 | `open_tab`, `adopt_tab`, `adopt_offer` | `window_call {op:"openTab"}` / `{op:"adoptTab"}` | Win |
+| `tab.create` | `{key, url?, profile?, container?, background?}` or `{key, adopt}`; `container` is the container id within `profile`; window = parent | `{tab}`, the Chromium tab id as an int32 | `open_tab`, `adopt_tab`, `adopt_offer` | `window_call {op:"openTab", container?}` / `{op:"adoptTab"}` | Linux/Mac container support; Windows returns unsupported |
 | `tab.show` | `{key, visible, x?, y?, width?, height?, unit?, radius?, holes?}`; frame in the window's DIPs unless `unit:"px"`; `radius` rounds the page's corners; `holes` is a list of `[x, y, width, height, radius?]` in the same units, cut out of the page so app content over it shows through | `{ok: true}` | `show_tab`, `NoteShown`, `ActivateTab`, `PlaceTab` | the tab's view is placed by the app on the Mac | Win |
 | `tab.close` | `{key}` | `{ok}` | `Close`, `CloseNow`, `WindowCommand::Close` | `tab_call {op:"close"}` | Win |
 | `window.hidden` | `{}` | `{window}`, a decimal string in `[2^62, 2^63)` | `create_window` on Linux: a host-side hidden parent that `tab.create` accepts on X11 and Wayland and that is never mapped; `window.op {op:"setInternal"}` answers `{ok}` for it and `window.op {op:"close"}` force-closes the pages it still owns and releases it | an engine window the app never shows | Linux |
@@ -525,10 +525,14 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `unloadIdleProfile` | `profile.op` | none | outcome string | `unload_idle_profile` |
 | `fetchIcon` | `profile.op` | `url, maxBytes` | `{bytes}` with base64 `data` | `fetch_icon` |
 | `clearBrowsingData` | `profile.op` | `types, sinceMs` | `{ok}` | `clear_browsing_data` |
+| `container_clear` | `profile.op` | `container, types, since?, origin?` | `{ok}` | `clear_container`; clears the named container partition, optionally filtered to one origin |
+| `container_delete` | `profile.op` | `container` | `{ok}` | `delete_container`; deletes the named container partition after its tabs close |
 | every `WindowCommand` (`activateTab`, `placeTab`, `setActiveProfile`, `prepareProfile`, `showInactive`, `setActedFullScreen`, `setInternal`, `setAutomation`, `close`) | `window.op` | the command's fields (`tab` as a key, `profile` as a name) | `{ok}` | `window_command` (the parts `tab.show`/`tab.close` don't cover) |
 | `openExtensionView` | `window.op` | `url, profile, kind, key` | `{tab}` | `open_extension_view` |
-| `restoreTab` | `window.op` | `state, profile, foreground, key` | `{tab}` | `restore_tab` |
-| `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key` | `{tab}` | `duplicate_tab` |
+| `restoreTab` | `window.op` | `state, profile, foreground, key, container?` | `{tab}` | `restore_tab` |
+| `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key, container?` | `{tab}` | `duplicate_tab` |
+
+Container storage partitions are available on Linux and Mac Chromium hosts. The current Windows engine does not implement these operations, and the Rust desktop adapter returns `Unsupported` for container tab operations there.
 | `chromeWindowId` | `window.op` | `profile` | `{id}` | `chrome_window_id` |
 | `executeChromeCommand` | `window.op` | `command, profile` | `{ok}` | `execute_chrome_command` |
 | every `TabCommand` not in `tab.call` (`setZoom`, `loadIfNeeded`, `closeDevTools`, `callPage`, `callFrame`, `grantUserActivation`, `deliverHeldPageMessages`, `exitPictureInPicture`, `exitFullscreen`, `exitExclusiveAccess`, `resolvePasswordPrompt`, `resolveAutofillPrompt`, `setPageBackgroundColor`, `setPageColor`, `setContentsBackgroundColor`, `noteInShownSlot`, `setTemporary`, `setTemporarySource`, `executeJavaScript` with `frame`) | `tab.op` | the command's fields | `{ok}` | `tab_command` |

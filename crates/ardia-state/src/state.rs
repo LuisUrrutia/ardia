@@ -884,17 +884,7 @@ impl BrowserState {
     }
 
     pub fn engine_profile_ids(&self) -> Vec<ProfileId> {
-        self.profiles
-            .iter()
-            .flat_map(|(id, profile)| {
-                std::iter::once(id.clone()).chain(
-                    profile
-                        .containers
-                        .iter()
-                        .map(|container| ProfileId::container(id, &container.id)),
-                )
-            })
-            .collect()
+        self.profiles.keys().cloned().collect()
     }
 
     pub fn profile_known(&self, profile: &ProfileId) -> bool {

@@ -1770,6 +1770,11 @@ impl AppCoordinator {
                 }
             }
             Intent::Navigate(tab) => self.load_navigation(&tab),
+            Intent::RecreateTab(tab) => {
+                if let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab)) {
+                    self.retire_engine_tab(&tab, engine_tab, &engine);
+                }
+            }
             Intent::NavigateIfMoved => {
                 if let Some(tab) = &outcome.tab {
                     self.load_navigation(tab);
@@ -3991,15 +3996,17 @@ pub struct Owner {
 }
 
 pub(crate) struct ContainerData {
-    pub profile: ProfileId,
+    pub container: ardia_state::ContainerId,
     pub folder: String,
     pub engine_profile: Option<EngineProfileId>,
+    pub tabs: Vec<TabId>,
 }
 
 enum Intent {
     None,
     Navigate(TabId),
     NavigateIfMoved,
+    RecreateTab(TabId),
     Duplicate(TabId),
     DeleteProfile {
         profile: ProfileId,
@@ -4024,6 +4031,18 @@ impl Intent {
     fn of(action: &Action, coordinator: &AppCoordinator) -> Self {
         match action {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
+            Action::MoveTabToContainer { tab, container } => {
+                let current = coordinator
+                    .store
+                    .snapshot()
+                    .tab(tab.as_str())
+                    .and_then(|listed| listed.container_id.clone());
+                if current.as_ref() != container.as_ref() {
+                    Intent::RecreateTab(tab.clone())
+                } else {
+                    Intent::None
+                }
+            }
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
@@ -4223,6 +4242,7 @@ impl AppCoordinator {
             },
         );
         let profile = listed.profile_id.clone();
+        let container = listed.container_id.as_ref().map(ToString::to_string);
         let me = self.me.clone();
         self.spawn(async move {
             if !answer.await.unwrap_or(false) {
@@ -4231,21 +4251,47 @@ impl AppCoordinator {
             let Some(me) = me.upgrade() else {
                 return;
             };
-            let (Some(engine), Some(dir)) = (me.engine(), me.service_profile_dir(&profile)) else {
+            let Some(engine) = me.engine() else {
                 return;
             };
-            let carry_profile = me.store.snapshot().engine_profile(&profile);
-            let reply = me.clear_one_site(engine, dir, carry_profile, origin.clone());
-            let outcome = match reply.await {
-                Ok(Ok(value)) => Some(value),
-                Ok(Err(problem)) => {
-                    log::warn!("site data for {origin} wasn't cleared: {problem}");
-                    None
+            let outcome = if let Some(container) = container {
+                match me.engine_profile(&profile) {
+                    Some(engine_profile) => match engine
+                        .clear_container(
+                            engine_profile,
+                            &container,
+                            &[ardia_engine::BrowsingDataKind::SiteData],
+                            None,
+                            Some(&origin),
+                        )
+                        .await
+                    {
+                        Ok(()) => Some(json!({ "cookies": 0, "storage": true })),
+                        Err(problem) => {
+                            log::warn!("site data for {origin} wasn't cleared: {problem}");
+                            None
+                        }
+                    },
+                    None => None,
                 }
-                Err(_) => {
-                    log::warn!("site data clear for {origin} did not finish");
-                    None
+            } else if let Some(dir) = me.service_profile_dir(&profile) {
+                let carry_profile = me.store.snapshot().engine_profile(&profile);
+                match me
+                    .clear_one_site(engine, dir, carry_profile, origin.clone())
+                    .await
+                {
+                    Ok(Ok(value)) => Some(value),
+                    Ok(Err(problem)) => {
+                        log::warn!("site data for {origin} wasn't cleared: {problem}");
+                        None
+                    }
+                    Err(_) => {
+                        log::warn!("site data clear for {origin} did not finish");
+                        None
+                    }
                 }
+            } else {
+                None
             };
             let (note, complete) = crate::site::site_clear_note(outcome.as_ref());
             if !complete {

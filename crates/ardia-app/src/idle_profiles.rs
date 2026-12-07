@@ -604,32 +604,34 @@ impl AppCoordinator {
         profile: &ProfileId,
         container: &ardia_state::ContainerId,
     ) -> crate::coordinator::ContainerData {
-        let synthetic = ProfileId::container(profile, container);
         crate::coordinator::ContainerData {
-            folder: crate::reconcile::canonical_profile_folder(state, &synthetic),
-            engine_profile: self.engine_profile(&synthetic),
-            profile: synthetic,
+            folder: crate::reconcile::canonical_profile_folder(state, profile),
+            engine_profile: self.engine_profile(profile),
+            container: container.clone(),
+            tabs: state
+                .tabs
+                .values()
+                .filter(|tab| {
+                    tab.profile_id == *profile && tab.container_id.as_ref() == Some(container)
+                })
+                .map(|tab| tab.id.clone())
+                .collect(),
         }
     }
 
     pub(crate) fn delete_container_data(&self, container: crate::coordinator::ContainerData) {
         let crate::coordinator::ContainerData {
-            profile,
+            container,
             folder,
             engine_profile,
+            tabs,
         } = container;
-        self.forget_profile_binding(&profile);
-        {
-            let mut bridge = self.bridge.lock();
-            let book = &mut bridge.lifecycle.profiles;
-            book.had_pages.remove(&folder);
-            book.unloaded.remove(&folder);
-            book.orphaned.remove(&folder);
-        }
-        if let Some(engine_profile) = engine_profile {
-            self.delete_engine_profile(engine_profile);
-            self.release_hidden_of_profile(engine_profile);
-            return;
+        if let (Some(engine), true) = (self.engine(), !tabs.is_empty()) {
+            for tab in tabs {
+                if let Some(engine_tab) = self.engine_tab(&tab) {
+                    self.retire_engine_tab(&tab, engine_tab, &engine);
+                }
+            }
         }
         let Some(engine) = self.engine() else {
             return;
@@ -637,13 +639,18 @@ impl AppCoordinator {
         if folder_known_missing(engine.as_ref(), &folder) {
             return;
         }
-        let loading = engine.load_profile(&folder);
-        let me = self.weak();
         self.spawn(async move {
-            match loading.await {
+            let loaded = match engine_profile {
+                Some(profile) => Ok(profile),
+                None => engine.load_profile(&folder).await,
+            };
+            match loaded {
                 Ok(engine_profile) => {
-                    if let Some(me) = me.upgrade() {
-                        me.delete_engine_profile(engine_profile);
+                    let result = engine
+                        .delete_container(engine_profile, container.as_str())
+                        .await;
+                    if let Err(problem) = result {
+                        log::warn!("container data couldn't be removed: {problem}");
                     }
                 }
                 Err(problem) => {

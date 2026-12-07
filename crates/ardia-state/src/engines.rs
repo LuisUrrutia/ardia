@@ -306,6 +306,9 @@ pub fn tab_engine(state: &BrowserState, tab_id: &str) -> PageEngine {
 }
 
 pub fn engine_under_mode(state: &BrowserState, settings: &Settings, tab: &Tab) -> PageEngine {
+    if tab.container_id.is_some() {
+        return PageEngine::Chromium;
+    }
     let url = page_url(tab);
     match single_engine(settings) {
         Some(only) => {
@@ -322,6 +325,9 @@ pub fn engine_under_mode(state: &BrowserState, settings: &Settings, tab: &Tab) -
 }
 
 fn own_engine(state: &BrowserState, settings: &Settings, tab: &Tab, depth: usize) -> PageEngine {
+    if tab.container_id.is_some() {
+        return PageEngine::Chromium;
+    }
     let url = page_url(tab);
     if needs_chromium(url) || driven_by_chrome(state, tab, 0) {
         return PageEngine::Chromium;
