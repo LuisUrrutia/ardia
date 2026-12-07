@@ -1807,25 +1807,32 @@ fn tab_indicator(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let body = div()
         .flex()
         .gap(px(16.))
-        .children(CONTAINER_INDICATORS.into_iter().map(|(value, title, caption)| {
-            let msg = if value == current {
-                Msg::Noop
-            } else {
-                set("containerIndicator", value)
-            };
-            picture_card(
-                view,
-                Card {
-                    id: SharedString::from(format!("card:{}:{value}", row.id)),
-                    title,
-                    caption: caption.into(),
-                    selected: value == current,
-                    height: PICTURE_MEDIUM,
-                    picture: crate::settings::indicator_previews::preview(&view.look.p, value),
-                    msg,
-                },
-            )
-        }))
+        .children(
+            CONTAINER_INDICATORS
+                .into_iter()
+                .map(|(value, title, caption)| {
+                    let msg = if value == current {
+                        Msg::Noop
+                    } else {
+                        set("containerIndicator", value)
+                    };
+                    picture_card(
+                        view,
+                        Card {
+                            id: SharedString::from(format!("card:{}:{value}", row.id)),
+                            title,
+                            caption: caption.into(),
+                            selected: value == current,
+                            height: PICTURE_MEDIUM,
+                            picture: crate::settings::indicator_previews::preview(
+                                &view.look.p,
+                                value,
+                            ),
+                            msg,
+                        },
+                    )
+                }),
+        )
         .into_any_element();
     form_field(view, row, body)
 }
