@@ -1276,7 +1276,7 @@ pub fn pinned_grid(
             !matches!(cell, TileCell::Folder { folder, .. } if Some(&folder.id) == dragged_folder.as_ref())
         })
         .collect();
-    let aimed = dragging.spot.is_some();
+    let aimed = dragging.spot.is_some() || dragging.into.is_some();
     let resting_gap = home
         .filter(|_| !aimed || !cells.is_empty())
         .map(|_| drag::resting_tile_gap(home, cells.len(), aimed));
