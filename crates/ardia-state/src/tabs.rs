@@ -261,6 +261,7 @@ impl Tab {
             window_id,
             profile_id,
             profile_generation,
+            container_id,
             url,
             title: _,
             favicon: _,
@@ -294,6 +295,7 @@ impl Tab {
             && *window_id == other.window_id
             && *profile_id == other.profile_id
             && *profile_generation == other.profile_generation
+            && *container_id == other.container_id
             && *pin == other.pin
             && zoom.to_bits() == other.zoom.to_bits()
             && *custom_title == other.custom_title
