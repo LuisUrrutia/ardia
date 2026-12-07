@@ -385,6 +385,14 @@ fn profile_containers(doc: &mut Map<String, Value>) {
     }
 }
 
+fn container_indicator(doc: &mut Map<String, Value>) {
+    if let Some(settings) = doc.get_mut("settings").and_then(Value::as_object_mut) {
+        settings
+            .entry("containerIndicator")
+            .or_insert_with(|| json!("tint"));
+    }
+}
+
 fn pin_choice_stamps(doc: &mut Map<String, Value>) {
     let Some(choices) = doc.get_mut("pinChoices").and_then(Value::as_object_mut) else {
         return;
@@ -422,6 +430,10 @@ pub fn migrate_session(doc: &mut Map<String, Value>, from: u64) -> bool {
     if from < OLDEST_SESSION_VERSION {
         return false;
     }
+    let tables: Vec<&str> = ROW_KEYS
+        .into_iter()
+        .filter(|key| doc.get(*key).is_some_and(Value::is_object))
+        .collect();
     for version in from..SESSION_VERSION {
         listed_rows(doc);
         match version {
@@ -434,10 +446,22 @@ pub fn migrate_session(doc: &mut Map<String, Value>, from: u64) -> bool {
             8 => pin_choice_stamps(doc),
             9 => without_untouched_setting(doc, "littleArdiaOpensNewTabLinks", Value::Bool(false)),
             10 => without_untouched_setting(doc, "showUnreadCounts", Value::Bool(true)),
-            11 => profile_containers(doc),
+            11 => {
+                profile_containers(doc);
+                container_indicator(doc);
+            }
             _ => return false,
         }
         doc.insert("version".into(), (version + 1).into());
+    }
+    for key in tables {
+        if let Some(Value::Array(rows)) = doc.get(key) {
+            let table: Map<String, Value> = rows
+                .iter()
+                .filter_map(|row| Some((row.get("id")?.as_str()?.to_owned(), row.clone())))
+                .collect();
+            doc.insert(key.to_owned(), Value::Object(table));
+        }
     }
     true
 }
@@ -501,7 +525,7 @@ mod tests {
     #[test]
     fn version_eleven_profiles_gain_the_four_default_containers() {
         let doc = migrated(
-            json!({"version": 11, "profiles": {
+            json!({"version": 11, "settings": {}, "profiles": {
                 "p-1": {"id": "p-1", "name": "Work"},
                 "p-2": {"id": "p-2", "name": "Home", "containers": []}
             }}),
@@ -520,6 +544,7 @@ mod tests {
             json!({"id": "p-1-work", "name": "Work", "color": "purple", "icon": "briefcase.fill"})
         );
         assert_eq!(doc["profiles"]["p-2"]["containers"], json!([]));
+        assert_eq!(doc["settings"]["containerIndicator"], json!("tint"));
     }
 
     #[test]

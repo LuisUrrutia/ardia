@@ -474,7 +474,7 @@ fn a_session_the_loader_would_open_as_primary_is_usable_from_its_bytes() {
     let bytes = serde_json::to_vec(&doc).unwrap();
     assert_eq!(
         ardia_state::persistence::session::usable_session(&bytes),
-        Ok(11)
+        Ok(12)
     );
     let (_, report, _dir) = load(&doc);
     assert_eq!(report.source, SessionSource::Primary);

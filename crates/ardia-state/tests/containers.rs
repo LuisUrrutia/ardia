@@ -145,6 +145,10 @@ fn a_tab_opened_from_an_opener_in_another_profile_gets_no_container() {
         container: Some(work),
     });
     let side = create_work_profile(&mut w);
+    w.act(Action::SwitchProfile {
+        window: window.clone(),
+        profile: side.clone(),
+    });
     w.act(Action::NewTab {
         window: window.clone(),
         tab: ardia_state::NewTab {

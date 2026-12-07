@@ -913,7 +913,7 @@ mod tests {
 
     fn sample() -> Value {
         json!({
-            "version": 11,
+            "version": 12,
             "profiles": {"default": {"id": "default", "name": "Personal", "color": "plum", "icon": null, "createdAt": 0}},
             "profileOrder": ["default", "__proto__"],
             "settings": {"pageFrame": 4, "futureSetting": 1},
@@ -1043,7 +1043,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = DataDir::new(dir.path());
         data_dir
-            .write_atomic(SESSION, b"{\"version\": 12, \"windows\": []}")
+            .write_atomic(SESSION, b"{\"version\": 13, \"windows\": []}")
             .unwrap();
         let (_, report, mut files) = load_plain(&data_dir);
         assert!(report.newer_build);
@@ -1132,7 +1132,7 @@ mod tests {
     fn a_broken_older_build_session_is_kept_aside_before_it_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = DataDir::new(dir.path());
-        let newer = b"{\"version\": 12.0, \"windows\": []}";
+        let newer = b"{\"version\": 13.0, \"windows\": []}";
         data_dir.write_atomic(SESSION, newer).unwrap();
         data_dir
             .write_atomic(&older_build_document(), b"{\"version\":")
@@ -1140,7 +1140,7 @@ mod tests {
         let (_, report, mut files) = load_plain(&data_dir);
         assert!(
             report.newer_build,
-            "an integral 12.0 is still a newer build"
+            "an integral 13.0 is still a newer build"
         );
         assert_eq!(report.problem, Some("invalid"));
         files.save("{\"version\":11}", NOW).unwrap();

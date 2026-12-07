@@ -811,6 +811,7 @@
   "adaptTextToColor": true,
   "addressBar": "toolbar",
   "addressBarButtons": "hover",
+  "containerIndicator": "tint",
   "afterClosingTab": "previouslyActive",
   "allowJavaScriptFromAppleEvents": false,
   "appLinksFirst": false,
