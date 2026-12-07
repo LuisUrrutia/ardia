@@ -250,6 +250,7 @@ fn stamp_session(path: &Path) -> std::io::Result<()> {
     if let Some(fields) = session.as_object_mut()
         && !fields.contains_key("version")
     {
+        ardia_state::persistence::migrations::listed_rows(fields);
         fields.insert("version".into(), UNSTAMPED_SESSION_VERSION.into());
         bytes = serde_json::to_vec(&session)?;
         let mut file = std::fs::File::create(path)?;

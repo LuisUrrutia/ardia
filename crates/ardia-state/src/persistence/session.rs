@@ -1051,7 +1051,7 @@ mod tests {
         files.save("{\"version\":11}", NOW).unwrap();
         assert_eq!(
             data_dir.read(SESSION, 1000).unwrap().unwrap(),
-            b"{\"version\": 12, \"windows\": []}"
+            b"{\"version\": 13, \"windows\": []}"
         );
         assert!(data_dir.exists(&older_build_document()));
     }
@@ -1144,7 +1144,7 @@ mod tests {
         );
         assert_eq!(report.problem, Some("invalid"));
         files.save("{\"version\":11}", NOW).unwrap();
-        let asides = data_dir.list("session-older-build-v11-unreadable-");
+        let asides = data_dir.list("session-older-build-v12-unreadable-");
         assert_eq!(asides.len(), 1);
         assert_eq!(
             data_dir.read(&asides[0], 100).unwrap().unwrap(),
@@ -1176,7 +1176,7 @@ mod tests {
         assert!(report.dropped_rows > 0);
         assert!(files.keeps_aside());
         files.save("{\"version\":11}", NOW).unwrap();
-        let asides = data_dir.list("session-older-build-v11-unreadable-");
+        let asides = data_dir.list("session-older-build-v12-unreadable-");
         assert_eq!(
             data_dir.read(&asides[0], 1 << 20).unwrap().unwrap(),
             partial.as_bytes()
