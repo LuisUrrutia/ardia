@@ -435,6 +435,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         })
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub(super) fn clear_container_op(
         &self,
         profile: EngineProfileId,
@@ -460,6 +461,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         })
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub(super) fn delete_container_op(
         &self,
         profile: EngineProfileId,

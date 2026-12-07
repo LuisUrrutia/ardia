@@ -2721,7 +2721,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         {
             let _ = self;
             let _ = (profile, container, kinds, since_ms, origin);
-            return Reply::err(EngineError::Unsupported(
+            Reply::err(EngineError::Unsupported(
                 "Chromium storage partitions for tab containers on Windows",
             ));
         }
@@ -2736,7 +2736,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         {
             let _ = self;
             let _ = (profile, container);
-            return Reply::err(EngineError::Unsupported(
+            Reply::err(EngineError::Unsupported(
                 "Chromium storage partitions for tab containers on Windows",
             ));
         }
@@ -3864,7 +3864,7 @@ mod tests {
         assert_eq!(verb, "tab.create");
         assert_eq!(
             args,
-            json!({ "key": key, "url": "https://a.test/", "profile": "", "background": false })
+            json!({ "key": key, "url": "https://a.test/", "profile": "", "container": null, "background": false })
         );
         assert_eq!(native, 0x5000);
         assert_eq!(engine.tab_info(tab).unwrap().tab_id, 77);
