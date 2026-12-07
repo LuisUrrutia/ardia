@@ -1,0 +1,161 @@
+use std::sync::Arc;
+
+use ardia_state::ProfileId;
+use ardia_state::windows::WindowKind;
+use gpui::{
+    AnyWindowHandle, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, WindowHandle, point, px,
+};
+
+use crate::mock::MockUiHost;
+use crate::settings::SettingsWindowView;
+use crate::{UiHost, bind_global_keybindings, open_settings_window};
+
+fn bounds(v: &mut VisualTestContext, sel: &str) -> Bounds<Pixels> {
+    v.update(|w, _| w.debug_bounds(sel))
+        .unwrap_or_else(|| panic!("{sel}"))
+}
+
+fn click(v: &mut VisualTestContext, sel: &str) {
+    let pos = bounds(v, sel).center();
+    v.simulate_click(pos, Modifiers::none());
+    v.run_until_parked();
+}
+
+fn scroll_to(v: &mut VisualTestContext, sel: &str) {
+    for _ in 0..12 {
+        if v.update(|w, _| w.debug_bounds(sel)).is_some() {
+            return;
+        }
+        let position = bounds(v, "settings-card").center();
+        v.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        v.run_until_parked();
+    }
+}
+
+fn settings(
+    cx: &mut TestAppContext,
+) -> (
+    Arc<MockUiHost>,
+    WindowHandle<SettingsWindowView>,
+    VisualTestContext,
+) {
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.open_window(WindowKind::Main, Some("https://example.com"))
+        .expect("main");
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("settings view");
+    cx.run_until_parked();
+    let mut v = VisualTestContext::from_window(handle.into(), cx);
+    click(&mut v, "settings-pane:Profiles");
+    (host, handle, v)
+}
+
+fn profile(host: &MockUiHost) -> ProfileId {
+    host.store().snapshot().profile_order[0].clone()
+}
+
+fn names(host: &MockUiHost) -> Vec<String> {
+    let snapshot = host.store().snapshot();
+    let id = snapshot.profile_order[0].clone();
+    snapshot
+        .profile(id.as_str())
+        .expect("profile")
+        .containers
+        .iter()
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+fn command(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, name: &'static str) {
+    let window: AnyWindowHandle = handle.into();
+    cx.update_window(window, |_, window, cx| {
+        handle
+            .update(cx, |view, _, cx| {
+                view.run_container_command(name, window, cx)
+            })
+            .expect("open")
+    })
+    .expect("window");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_four_default_containers_are_listed(cx: &mut TestAppContext) {
+    let (host, _, mut v) = settings(cx);
+    assert_eq!(names(&host), ["Personal", "Work", "Banking", "Shopping"]);
+    let snapshot = host.store().snapshot();
+    let found = snapshot.profile(profile(&host).as_str()).expect("profile");
+    for container in &found.containers {
+        let sel = format!("container:{}", container.id.as_str());
+        scroll_to(&mut v, &sel);
+        assert!(v.update(|w, _| w.debug_bounds(&sel)).is_some(), "{sel}");
+    }
+}
+
+#[gpui::test]
+fn adding_a_container_dispatches_create_with_a_trimmed_name(cx: &mut TestAppContext) {
+    let (host, handle, mut v) = settings(cx);
+    scroll_to(&mut v, "container-name-field");
+    command(cx, handle, "settings:containerAdd");
+    cx.simulate_input(handle.into(), "  Gym  ");
+    cx.run_until_parked();
+    command(cx, handle, "settings:containerSave");
+    let all = names(&host);
+    assert_eq!(all.len(), 5);
+    assert_eq!(all.last().map(String::as_str), Some("Gym"));
+}
+
+#[gpui::test]
+fn removing_a_container_dispatches_delete(cx: &mut TestAppContext) {
+    let (host, _, mut v) = settings(cx);
+    let snapshot = host.store().snapshot();
+    let found = snapshot.profile(profile(&host).as_str()).expect("profile");
+    let victim = found.containers[1].id.as_str().to_owned();
+    let sel = format!("container-remove:{victim}");
+    scroll_to(&mut v, &sel);
+    click(&mut v, &sel);
+    let after = host.store().snapshot();
+    let left = &after
+        .profile(profile(&host).as_str())
+        .expect("profile")
+        .containers;
+    assert_eq!(left.len(), 3);
+    assert!(left.iter().all(|c| c.id.as_str() != victim));
+}
+
+#[gpui::test]
+fn the_tab_indicator_radio_patches_the_setting(cx: &mut TestAppContext) {
+    let (host, _, mut v) = settings(cx);
+    scroll_to(&mut v, "card:profiles.containerIndicator:lines");
+    click(&mut v, "card:profiles.containerIndicator:lines");
+    let value = host.store().snapshot().settings.container_indicator;
+    assert_eq!(value, ardia_state::settings::ContainerIndicator::Lines);
+}
+
+#[gpui::test]
+fn searching_for_container_finds_the_rows(cx: &mut TestAppContext) {
+    let (_, handle, mut v) = settings(cx);
+    click(&mut v, "settings-search");
+    cx.simulate_input(handle.into(), "container");
+    cx.run_until_parked();
+    let hits: Vec<&'static str> = handle
+        .read_with(cx, |view, _| {
+            crate::settings::panes::result_rows(view)
+                .iter()
+                .map(|row| row.id)
+                .collect()
+        })
+        .expect("open");
+    assert!(hits.contains(&"profiles.containers"), "{hits:?}");
+    assert!(hits.contains(&"profiles.containerIndicator"), "{hits:?}");
+}
