@@ -147,7 +147,7 @@ AC_PROFILE_CALL(ac_browsing_data_clear) {
     return call.TakeReply().Error("types required");
   }
   base::Time begin;
-  const double since = call.Double("since");
+  const double since = call.Double("since", call.Double("sinceMs"));
   if (std::isfinite(since) && since > 0) {
     begin = base::Time::FromMillisecondsSinceUnixEpoch(since);
   }

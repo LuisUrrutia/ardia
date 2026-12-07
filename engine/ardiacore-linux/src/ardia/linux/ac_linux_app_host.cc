@@ -3254,6 +3254,28 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void DispatchProfileOp(const base::DictValue& args, AppReply reply) {
     const std::string op = StringArg(args, "op");
     const std::string profile = StringArg(args, "profile");
+    if (op == "clearBrowsingData" || op == "container_clear" ||
+        op == "container_delete") {
+      const std::optional<ParsedDesktopProfile> parsed =
+          ParseDesktopProfile(profile);
+      if (!parsed) {
+        reply.SendError("bad arguments");
+        return;
+      }
+      const std::string service =
+          op == "clearBrowsingData"
+              ? "ac_browsing_data_clear"
+              : op == "container_clear" ? "ac_container_clear"
+                                         : "ac_container_delete";
+      ResolveDesktopProfile(
+          profile, false,
+          base::BindOnce(&LinuxAppHost::RunEngineServiceCall,
+                         weak_factory_.GetWeakPtr(), service,
+                         parsed->off_the_record,
+                         ardia::Secret(SerializeJson(args)),
+                         std::make_unique<AppReply>(std::move(reply))));
+      return;
+    }
     if (op == "release") {
       ReleaseProfile(profile);
       reply.SendDict(OkDict());
