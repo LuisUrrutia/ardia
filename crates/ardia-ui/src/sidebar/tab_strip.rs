@@ -22,6 +22,7 @@ use crate::primitives::glass_states::{
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
+use crate::sidebar::row_look;
 use crate::sidebar::strip_layout::*;
 use crate::sidebar::tab_row::{drag_payload, row_id};
 use crate::window::chrome::{Chrome, TabDrag, TabDragGhost, tab_title};
@@ -1246,12 +1247,21 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
             .flatten(),
     );
     let renaming = c.renaming_tab(&tab.id);
+    let container = row_look::container_mark(c.state, tab);
     let row = item_row(
         c,
         SharedString::from(format!("strip-row:{}", tab.id)),
         !active,
         inset,
     )
+    .when_some(container, |this, mark| {
+        this.child(
+            row_look::container_wash(mark, tab_radius()).debug_selector({
+                let id = tab.id.clone();
+                move || format!("strip-container:{id}")
+            }),
+        )
+    })
     .child(
         div()
             .flex_none()
