@@ -2969,7 +2969,7 @@ mod tests {
                 OpenTab {
                     url: String::new(),
                     profile,
-                    foreground: true
+                    foreground: true,
                     container: None,
                 }
             ),

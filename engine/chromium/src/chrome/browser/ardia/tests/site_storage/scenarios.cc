@@ -5,8 +5,16 @@
 #include <vector>
 
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ardia/ac_storage_clears.h"
 #include "site_storage_tasks.h"
+
+namespace ardia {
+void ClearContainerPartitions(Profile*, uint32_t, bool, base::Time, base::Time,
+                              base::OnceClosure done) {
+  std::move(done).Run();
+}
+}
 
 void ac_local_storage_write(ardia::Call& call);
 void ac_browsing_data_clear(ardia::Call& call);

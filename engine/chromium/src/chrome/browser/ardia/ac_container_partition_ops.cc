@@ -41,7 +41,7 @@ uint32_t DataMask(std::string_view type) {
 }
 }
 
-AC_PROFILE_CALL(container_clear) {
+AC_PROFILE_CALL(ac_container_clear) {
   const std::string container = call.String("container");
   const content::StoragePartitionConfig config =
       ardia::ContainerPartitionConfig(call.profile(), container);
@@ -113,7 +113,7 @@ AC_PROFILE_CALL(container_clear) {
   }
 }
 
-AC_PROFILE_CALL(container_delete) {
+AC_PROFILE_CALL(ac_container_delete) {
   const std::string container = call.String("container");
   if (container.empty()) return call.TakeReply().Error("invalid container");
   ardia::DeleteContainerPartition(

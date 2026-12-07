@@ -212,11 +212,11 @@ fn unknown_containers_are_rejected_without_changing_anything() {
             container: ghost.clone(),
         },
         Action::OpenInContainer {
-            profile: home,
-            container: Some(ghost),
+            profile: home.clone(),
+            container: Some(ghost.clone()),
         },
         Action::MoveTabToContainer {
-            tab,
+            tab: tab.clone(),
             container: Some(ghost.clone()),
         },
     ];

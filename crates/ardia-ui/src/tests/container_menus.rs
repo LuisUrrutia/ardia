@@ -25,7 +25,7 @@ fn create(browser: &Browser, cx: &mut TestAppContext, tab: &TabId, name: &str) -
         },
     );
     let state = browser.state();
-    let found = state
+    state
         .profile(profile.as_str())
         .expect("profile")
         .containers
@@ -33,8 +33,7 @@ fn create(browser: &Browser, cx: &mut TestAppContext, tab: &TabId, name: &str) -
         .find(|container| container.name == name)
         .expect("created container")
         .id
-        .clone();
-    found
+        .clone()
 }
 
 fn tab_menu(browser: &Browser, tab: &TabId) -> Vec<MenuEntry> {

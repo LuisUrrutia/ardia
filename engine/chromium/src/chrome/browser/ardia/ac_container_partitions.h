@@ -9,12 +9,12 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/functional/callback_forward.h"
 #include "base/time/time.h"
-#include "content/public/browser/site_instance.h"
-#include "content/public/browser/storage_partition_config.h"
 #include "url/gurl.h"
 
 class Profile;
 namespace content {
+class SiteInstance;
+class StoragePartitionConfig;
 class WebContents;
 }
 
