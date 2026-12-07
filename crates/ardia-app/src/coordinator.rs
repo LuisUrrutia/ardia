@@ -4266,7 +4266,7 @@ impl AppCoordinator {
                         )
                         .await
                     {
-                        Ok(()) => Some(json!({ "cookies": 0, "storage": true })),
+                        Ok(()) => Some(serde_json::json!({ "cookies": 0, "storage": true })),
                         Err(problem) => {
                             log::warn!("site data for {origin} wasn't cleared: {problem}");
                             None
