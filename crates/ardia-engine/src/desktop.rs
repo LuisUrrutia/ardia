@@ -3938,6 +3938,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn tab_creation_sends_the_container_id_without_changing_the_profile() {
         let (engine, host, window, profile) = desktop();
@@ -3956,6 +3957,26 @@ mod tests {
         assert_eq!(verb, "tab.create");
         assert_eq!(args["container"], "ctr-test");
         assert_eq!(args["profile"], "");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_refuses_container_tabs_instead_of_using_default_storage() {
+        let (engine, host, window, profile) = desktop();
+        let before = host.calls.lock().len();
+        assert!(matches!(
+            engine.open_tab(
+                window,
+                OpenTab {
+                    url: "https://isolated.test/".into(),
+                    profile,
+                    foreground: true,
+                    container: Some("ctr-test".into()),
+                },
+            ),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(host.calls.lock().len(), before);
     }
 
     #[test]
