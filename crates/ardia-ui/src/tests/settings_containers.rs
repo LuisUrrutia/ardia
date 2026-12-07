@@ -24,13 +24,27 @@ fn click(v: &mut VisualTestContext, sel: &str) {
 
 fn scroll_to(v: &mut VisualTestContext, sel: &str) {
     for _ in 0..12 {
-        if v.update(|w, _| w.debug_bounds(sel)).is_some() {
+        let target = v.update(|w, _| w.debug_bounds(sel));
+        let viewport = bounds(v, "settings-card");
+        if target.is_some_and(|target| {
+            target.origin.y >= viewport.origin.y
+                && target.origin.y + target.size.height <= viewport.origin.y + viewport.size.height
+        }) {
             return;
         }
-        let position = bounds(v, "settings-card").center();
+        let position = viewport.center();
+        let delta = target
+            .map(|target| {
+                if target.origin.y < viewport.origin.y {
+                    px(400.)
+                } else {
+                    px(-400.)
+                }
+            })
+            .unwrap_or(px(-400.));
         v.simulate_event(ScrollEvent {
             position,
-            delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            delta: ScrollDelta::Pixels(point(px(0.), delta)),
             ..Default::default()
         });
         v.run_until_parked();

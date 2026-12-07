@@ -62,9 +62,29 @@ fn checked_titles(entries: &[MenuEntry]) -> Vec<String> {
         .collect()
 }
 
+fn remove_defaults(browser: &Browser, cx: &mut TestAppContext) {
+    let profile = tab_profile(browser, &browser.active());
+    let containers = browser
+        .state()
+        .profile(profile.as_str())
+        .expect("profile")
+        .containers
+        .clone();
+    for container in containers {
+        browser.act(
+            cx,
+            Action::DeleteContainer {
+                profile: profile.clone(),
+                container: container.id,
+            },
+        );
+    }
+}
+
 #[gpui::test]
 fn a_profile_without_containers_has_no_container_menus(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
+    remove_defaults(&browser, cx);
     let tab = browser.active();
     assert!(find(&tab_menu(&browser, &tab), &["Move to Container"]).is_none());
     let state = browser.state();
@@ -78,6 +98,7 @@ fn a_profile_without_containers_has_no_container_menus(cx: &mut TestAppContext) 
 #[gpui::test]
 fn move_to_container_lists_default_and_checks_the_current_one(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
+    remove_defaults(&browser, cx);
     let tab = browser.active();
     let bank = create(&browser, cx, &tab, "Bank");
     create(&browser, cx, &tab, "Shop");
@@ -102,6 +123,7 @@ fn move_to_container_lists_default_and_checks_the_current_one(cx: &mut TestAppCo
 #[gpui::test]
 fn move_to_container_dispatches_the_move_action(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
+    remove_defaults(&browser, cx);
     let tab = browser.active();
     let bank = create(&browser, cx, &tab, "Bank");
     let menu = tab_menu(&browser, &tab);
@@ -117,6 +139,7 @@ fn move_to_container_dispatches_the_move_action(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_new_tab_menu_lists_containers(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
+    remove_defaults(&browser, cx);
     let tab = browser.active();
     let bank = create(&browser, cx, &tab, "Bank");
     let state = browser.state();
