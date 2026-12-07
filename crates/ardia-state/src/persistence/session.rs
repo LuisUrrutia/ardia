@@ -307,7 +307,17 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             None => dropped += 1,
         }
     }
-    let tabs: Vec<Tab> = rows(&mut doc, "tabs", Tab::row_is_valid, &mut dropped);
+    let mut tabs: Vec<Tab> = rows(&mut doc, "tabs", Tab::row_is_valid, &mut dropped);
+    for tab in &mut tabs {
+        let listed = tab.container_id.as_ref().is_none_or(|container| {
+            profiles
+                .get(&tab.profile_id)
+                .is_some_and(|owner| owner.container(container).is_some())
+        });
+        if !listed {
+            tab.container_id = None;
+        }
+    }
     let groups: Vec<TabGroup> = rows(&mut doc, "groups", TabGroup::row_is_valid, &mut dropped);
     let splits: Vec<SplitView> = rows(&mut doc, "splits", SplitView::row_is_valid, &mut dropped);
     let closed = ClosedLists {
