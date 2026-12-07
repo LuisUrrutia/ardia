@@ -4405,7 +4405,7 @@ mod little_frame_tests {
             Some(home_engine)
         );
         app.dispatch_action(Action::DeleteContainer {
-            profile: home.clone(),
+            profile: home,
             container: container.clone(),
         })
         .unwrap();
