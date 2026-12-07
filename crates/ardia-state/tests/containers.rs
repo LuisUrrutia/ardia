@@ -217,7 +217,7 @@ fn unknown_containers_are_rejected_without_changing_anything() {
         },
         Action::MoveTabToContainer {
             tab: tab.clone(),
-            container: Some(ghost.clone()),
+            container: Some(ghost),
         },
     ];
     let tabs_before = w.state.tabs.len();
