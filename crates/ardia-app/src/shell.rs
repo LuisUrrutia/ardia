@@ -1273,6 +1273,7 @@ pub fn gpui_menus(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<gpui::Menu> {
                             name: submenu.title.clone().into(),
                             items: children,
                             disabled: false,
+                            is_windows_menu: false,
                         }));
                     }
                 }
@@ -1292,6 +1293,7 @@ pub fn gpui_menus(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<gpui::Menu> {
             name: menu.title.clone().into(),
             items: items(menu),
             disabled: false,
+            is_windows_menu: menu.role == Some(MenuRole::Windows),
         })
         .collect()
 }
@@ -2653,6 +2655,14 @@ mod tests {
                 .push(("bookmarkPage".into(), "Edit Bookmark\u{2026}".into()));
             crate::menu_bridge::native::apply_marks(&mut bar, &marks);
             super::localize_menus(&mut bar.menus);
+
+            let gpui = super::gpui_menus(&bar);
+            let windows_menus: Vec<&str> = gpui
+                .iter()
+                .filter(|menu| menu.is_windows_menu)
+                .map(|menu| menu.name.as_ref())
+                .collect();
+            assert_eq!(windows_menus, vec!["窗口"]);
 
             let all: Vec<MenuItem> = bar.menus.into_iter().map(MenuItem::Submenu).collect();
             assert_eq!(

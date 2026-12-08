@@ -1201,7 +1201,7 @@ fn action_button(
                 );
             }
         })
-        .tooltip(crate::primitives::controls::tooltip(
+        .tooltip(crate::primitives::controls::tooltip_raw(
             action.title.clone(),
             c.p,
         ))

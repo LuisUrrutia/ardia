@@ -314,7 +314,7 @@ fn calendar_list(
                         .bg(color_of(&calendar.color, p.text_tertiary)),
                 )
                 .title_element(
-                    Checkbox::new(
+                    Checkbox::raw(
                         SharedString::from(format!("calendar-check:{}", calendar.id)),
                         shown,
                         SharedString::from(calendar.title.clone()),

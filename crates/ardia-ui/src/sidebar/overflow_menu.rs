@@ -27,8 +27,8 @@ fn snapshot_title(tab: &ardia_state::tabs::TabSnapshot) -> String {
     ]
     .into_iter()
     .find(|t| !t.is_empty())
-    .unwrap_or("New Tab")
-    .to_owned()
+    .map(str::to_owned)
+    .unwrap_or_else(|| crate::i18n::t("New Tab").to_owned())
 }
 
 fn restore(window: &BrowserWindow, id: &ardia_state::EntryId) -> Msg {
@@ -61,6 +61,7 @@ fn closed_entries(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry
             (
                 c.closed_at,
                 MenuItem::new(format!("restore:{}", c.id.as_str()), snapshot_title(&c.tab))
+                    .verbatim()
                     .symbol("clock.arrow.circlepath")
                     .msg(restore(window, &c.id))
                     .entry(),
@@ -444,5 +445,20 @@ mod tests {
             .collect();
         assert!(titles.contains(&("新建标签页".into(), true)));
         assert!(titles.contains(&("Help".into(), true)));
+    }
+
+    #[test]
+    fn snapshot_title_translates_only_blank_fallback() {
+        let blank: ardia_state::tabs::TabSnapshot =
+            serde_json::from_value(serde_json::json!({ "url": "", "profileId": "p1" }))
+                .expect("blank snapshot");
+        let named = ardia_state::tabs::TabSnapshot {
+            title: "General".into(),
+            ..blank.clone()
+        };
+        crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+            assert_eq!(snapshot_title(&blank), "新建标签页");
+            assert_eq!(snapshot_title(&named), "General");
+        });
     }
 }

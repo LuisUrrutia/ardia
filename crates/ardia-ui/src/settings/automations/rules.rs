@@ -555,8 +555,13 @@ pub fn group_choices(
         items.push(Choice::new(CLOSED_GROUP, true, command(verb, key)));
     }
     items.extend(groups.into_iter().enumerate().map(|(index, group)| {
+        let label = if group.is_fallback {
+            crate::i18n::tr(&group.name).to_owned()
+        } else {
+            group.name
+        };
         Choice::new(
-            group.name,
+            label,
             value == Some(group.key.as_str()),
             command(verb, &group.key),
         )

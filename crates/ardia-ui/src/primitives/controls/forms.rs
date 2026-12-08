@@ -710,6 +710,7 @@ pub struct Checkbox {
     look: CheckLook,
     size: CheckSize,
     label: SharedString,
+    verbatim: bool,
     p: Palette,
     on_toggle: Option<ValueHandler<bool>>,
 }
@@ -729,6 +730,27 @@ impl Checkbox {
             look: CheckLook::Form,
             size: CheckSize::M,
             label: crate::i18n::shared(label.into()),
+            verbatim: false,
+            p: *p,
+            on_toggle: None,
+        }
+    }
+
+    pub fn raw(
+        id: impl Into<ElementId>,
+        checked: bool,
+        label: impl Into<SharedString>,
+        p: &Palette,
+    ) -> Self {
+        Checkbox {
+            id: id.into(),
+            checked,
+            mixed: false,
+            disabled: false,
+            look: CheckLook::Form,
+            size: CheckSize::M,
+            label: label.into(),
+            verbatim: true,
             p: *p,
             on_toggle: None,
         }
@@ -859,8 +881,12 @@ impl RenderOnce for Checkbox {
             pressed.scale,
         );
         row.when(!label.is_empty(), |row| {
-            row.a11y(Role::CheckBox, label.clone())
-                .aria_disabled(self.disabled)
+            let row = if self.verbatim {
+                row.a11y_raw(Role::CheckBox, label.clone())
+            } else {
+                row.a11y(Role::CheckBox, label.clone())
+            };
+            row.aria_disabled(self.disabled)
         })
         .aria_toggled(match (self.mixed, checked) {
             (true, _) => crate::primitives::a11y::Toggled::Mixed,
