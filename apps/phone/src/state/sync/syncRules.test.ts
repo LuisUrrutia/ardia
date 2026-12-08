@@ -37,6 +37,7 @@ import {
   launchSpace,
   startupPatch,
   pickAfterView,
+  pinRequest,
   scanJudge,
   syncedEngineName,
   syncHeroSubtitle,
@@ -413,6 +414,15 @@ test("the deck shows the Space just picked, not the one native has yet to leave"
   assert.deepEqual(tabsInSpace(tabs, spaces), [tabs[0], tabs[2]]);
   const waiting = tabSpacesFor("redesigned", true, before.profiles, shownProfile(before, status({ selectedProfileId: "work" }))?.syncId ?? null);
   assert.deepEqual(tabsInSpace(tabs, waiting), [tabs[1]]);
+});
+
+test("Pin to Mac files a tab with no Space of its own under the Space in front, even while native still shows the one before", () => {
+  const before = view({ selectedProfileId: "work", shownProfileId: "work" });
+  const inFront = launchSpace(before, status({ selectedProfileId: "work" }), "personal")?.syncId ?? null;
+  const loose = { url: "https://a.example/", title: "A", profileSyncId: null };
+  assert.deepEqual(pinRequest(loose, inFront), { ...loose, profileSyncId: "personal" });
+  assert.equal(pinRequest({ ...loose, profileSyncId: "work" }, inFront).profileSyncId, "work");
+  assert.equal(pinRequest(loose, null).profileSyncId, null);
 });
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));

@@ -11,6 +11,7 @@ import {
   tabMenuTitle,
   closeTab,
   deckOrder,
+  deleteArchived,
   emptyTabs,
   forgetAllTabs,
   launchTabs,
@@ -179,6 +180,19 @@ test("an Undo offered for Close All reopens that group, and nothing once another
   assert.equal(reopenLastClosed(closedSince, 30, group).reopened.length, 0);
   assert.equal(reopenLastClosed(closedSince, 30, group).change.data, closedSince);
   assert.equal(reopenLastClosed(closedAll, 30, group).reopened.length, 4);
+});
+
+test("an Undo offered for Close All survives deleting archived tabs: unrelated ones change nothing, its own are not brought back", () => {
+  const { data, a, b, c, d } = visitedFourTabs();
+  const closedAll = closeAllTabs(data, 20).data;
+  const group = closedBy(data, closedAll)!;
+  const ids = (list: readonly BrowserTab[]) => list.map((t) => t.id).sort();
+  const unrelated = deleteArchived(closedAll, ["archived-long-ago"]).data;
+  assert.deepEqual(ids(reopenLastClosed(unrelated, 30, group).reopened), ids([a, b, c, d]));
+  const ownDeleted = deleteArchived(closedAll, [a.id]).data;
+  assert.deepEqual(ids(reopenLastClosed(ownDeleted, 30, group).reopened), ids([b, c, d]));
+  const allDeleted = deleteArchived(closedAll, [a.id, b.id, c.id, d.id]).data;
+  assert.equal(reopenLastClosed(allDeleted, 30, group).reopened.length, 0);
 });
 
 test("moving a tab back to the Space it came from, even to none, puts it where it was", () => {

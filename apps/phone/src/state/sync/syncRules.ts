@@ -322,6 +322,12 @@ export function pinAnnouncement(outcome: PinOutcome, inPageMenu: boolean, copy: 
   return { where: "toast", text: outcome === "pinned" ? PINNED_TOAST : copy.alreadyPinnedToast, icon: "star" };
 }
 
+export const pinRequest = (tab: { url: string; title: string; profileSyncId: string | null }, spaceInFront: string | null) => ({
+  url: tab.url,
+  title: tab.title,
+  profileSyncId: tab.profileSyncId ?? spaceInFront,
+});
+
 export function syncNowFeedback(phase: SyncPhase, hasOversized = false): "success" | "error" | null {
   if (phase === "updated") return hasOversized ? "error" : "success";
   if (phase === "stalled" || phase === "offline" || phase === "needsFolderAccess" || phase === "locked" || phase === "reset") return "error";

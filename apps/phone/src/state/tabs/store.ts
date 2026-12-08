@@ -47,7 +47,6 @@ import {
   spaceTabs,
   updateTab,
   withSpaces,
-  type ClosedTab,
   type OpenRequest,
   type TabsChange,
   type TabsData,
@@ -448,7 +447,7 @@ export const selectTabById = (id: string | null) => apply(selectTab(data(), id, 
 
 export const closeTabById = (id: string) => apply(closeTab(data(), id, now()));
 
-export function closeEveryTab(): ClosedTab[] | null {
+export function closeEveryTab(): string[] | null {
   const before = data();
   apply(closeAllTabs(before, now()));
   useTabs.setState({ incognito: false });
@@ -466,7 +465,7 @@ export const closePrivateTabs = () => {
   useTabs.setState({ incognito: false });
 };
 
-export function reopenClosedTab(only?: readonly ClosedTab[]): BrowserTab | null {
+export function reopenClosedTab(only?: readonly string[]): BrowserTab | null {
   const { change, reopened } = reopenLastClosed(data(), now(), only);
   apply(change);
   return reopened.find((t) => t.id === change.data.selectedId) ?? reopened[reopened.length - 1] ?? null;

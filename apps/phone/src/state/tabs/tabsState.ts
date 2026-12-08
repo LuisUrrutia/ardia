@@ -285,16 +285,18 @@ function freshStamps(group: readonly ClosedTab[], now: number): Map<string, numb
   return new Map(ranked.map((tab, index) => [tab.id, now - (ranked.length - 1 - index)]));
 }
 
-export const lastClosed = (data: Pick<TabsData, "undo">): ClosedTab[] | null => data.undo[data.undo.length - 1] ?? null;
+const lastClosed = (data: Pick<TabsData, "undo">): ClosedTab[] | null => data.undo[data.undo.length - 1] ?? null;
 
-export const closedBy = (before: Pick<TabsData, "undo">, after: Pick<TabsData, "undo">): ClosedTab[] | null => {
+export const closedBy = (before: Pick<TabsData, "undo">, after: Pick<TabsData, "undo">): string[] | null => {
   const group = lastClosed(after);
-  return group !== null && group !== lastClosed(before) ? group : null;
+  return group !== null && group !== lastClosed(before) ? group.map((closed) => closed.tab.id) : null;
 };
 
-export function reopenLastClosed(data: TabsData, now: number, only?: readonly ClosedTab[]): { change: TabsChange; reopened: BrowserTab[] } {
+export const lastClosedFrom = (data: Pick<TabsData, "undo">, ids: readonly string[]): boolean => lastClosed(data)?.every((closed) => ids.includes(closed.tab.id)) ?? false;
+
+export function reopenLastClosed(data: TabsData, now: number, only?: readonly string[]): { change: TabsChange; reopened: BrowserTab[] } {
   const group = lastClosed(data);
-  if (!group || (only !== undefined && group !== only)) return { change: unchanged(data), reopened: [] };
+  if (!group || (only !== undefined && !lastClosedFrom(data, only))) return { change: unchanged(data), reopened: [] };
   let next: TabsData = { ...data, undo: data.undo.slice(0, -1) };
   const reopened: BrowserTab[] = [];
   let selection: string | null = null;

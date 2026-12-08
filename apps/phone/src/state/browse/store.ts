@@ -64,7 +64,7 @@ import {
 import { labTrace, traceSlice } from "../../platform/lab";
 import { pictureCaptured, pictureLanded } from "../tabs/pictures";
 import { noteViewMoved, noteWarmPicture } from "../tabs/warmPictures";
-import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, lastClosed, selectedTab, tabBefore, type ClosedTab } from "../tabs/tabsState";
+import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, lastClosedFrom, selectedTab, tabBefore } from "../tabs/tabsState";
 import { setHidesFromRecents } from "../../platform/links";
 import { copyText, pasteForGo } from "../../platform/system";
 import { canCompleteCurrentTabPaste, pasteTap } from "../search/pasteRow";
@@ -1112,7 +1112,7 @@ export function closeAllFromDeck() {
   if (closed) offerUndoCloseAll(closed, space);
 }
 
-function offerUndoCloseAll(closed: readonly ClosedTab[], space: string | null) {
+function offerUndoCloseAll(closed: readonly string[], space: string | null) {
   showToast({
     key: "closedAll",
     title: tabWords.closedTabs(closed.length),
@@ -1121,8 +1121,8 @@ function offerUndoCloseAll(closed: readonly ClosedTab[], space: string | null) {
   });
 }
 
-function undoCloseAll(closed: readonly ClosedTab[], space: string | null) {
-  if (lastClosed(currentTabs()) !== closed) return;
+function undoCloseAll(closed: readonly string[], space: string | null) {
+  if (!lastClosedFrom(currentTabs(), closed)) return;
   if (space !== null && currentTabs().spaces.current !== space) pickSpace(space);
   const tab = reopenClosedTab(closed);
   if (!tab) return;
