@@ -783,6 +783,50 @@ fn the_floating_sidebar_paints_the_theme_gradient_and_grain_without_native_mater
 }
 
 #[gpui::test]
+fn the_floating_sidebar_scales_its_fallback_corner_radius_with_interface_scale(
+    cx: &mut TestAppContext,
+) {
+    struct ResetScale(f32);
+    impl Drop for ResetScale {
+        fn drop(&mut self) {
+            crate::scale::set(self.0);
+        }
+    }
+    let _reset = ResetScale(crate::scale::current());
+    let browser = Browser::open_with(cx, |host| {
+        grainy_gradient_space(host, "dark", 0.8);
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("interfaceScale", 1.5),
+            from_sync: false,
+        });
+    });
+    open_floating_sidebar(&browser, cx);
+    let scene = panel_scene(&browser, cx, "peek-sidebar");
+    let raster = scene
+        .window_raster
+        .expect("the window paints its theme raster");
+    let gradient = scene
+        .sprites
+        .iter()
+        .find(|sprite| {
+            near(sprite.bounds, scene.panel) && sprite.tile.tile_id == raster.tile.tile_id
+        })
+        .expect("the floating sidebar paints the scaled theme gradient");
+    let expected = scene.radius * 1.5 * scene.scale;
+    for radius in [
+        gradient.corner_radii.top_left,
+        gradient.corner_radii.top_right,
+        gradient.corner_radii.bottom_right,
+        gradient.corner_radii.bottom_left,
+    ] {
+        assert!(
+            (radius.0 - expected).abs() < 0.5,
+            "the scaled fallback corner radius should be {expected}, not {radius:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn the_floating_sidebar_leaves_the_theme_to_native_materials(cx: &mut TestAppContext) {
     let browser = Browser::open_with(cx, |host| grainy_green_space(host, "dark", 0.8));
     VisualTestContext::from_window(browser.handle.into(), cx).set_composites_visual_effects(true);

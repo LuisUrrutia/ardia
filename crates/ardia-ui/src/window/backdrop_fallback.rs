@@ -354,7 +354,7 @@ pub fn tile_corners(
 }
 
 pub fn panel_element(fallback: PanelFallback, radius: f32) -> impl IntoElement {
-    let radius = px(radius.max(0.0));
+    let radius = crate::scale::px(radius.max(0.0));
     canvas(
         |_, _, _| {},
         move |frame, (), window, _| {
