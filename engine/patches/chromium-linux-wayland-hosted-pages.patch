@@ -440,7 +440,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,652 @@
+@@ -0,0 +1,654 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -529,6 +529,7 @@ new file mode 100644
 +    return;
 +  }
 +  const bool matches =
++      (!host && !entered_surface) ||
 +      (entered_surface && g_keyboard_entered_surface == entered_surface) ||
 +      (host && g_keyboard_host == host);
 +  if (!matches) {
@@ -563,6 +564,7 @@ new file mode 100644
 +    return;
 +  }
 +  const bool matches =
++      (!host && !entered_surface) ||
 +      (entered_surface && g_text_input_entered_surface == entered_surface) ||
 +      (host && g_text_input_host == host);
 +  if (!matches) {
@@ -1444,7 +1446,7 @@ new file mode 100644
 +    } else {
 +      self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/false);
 +    }
-+  } else if (surface) {
++  } else {
 +    WaylandHostedWindow::OnForeignKeyboardFocus(self->connection_, surface,
 +                                                false);
 +  }
@@ -1486,7 +1488,7 @@ new file mode 100644
 +                reinterpret_cast<wl_surface*>(event.foreign_surface), focused);
 +          } else if (WaylandWindow* window = event.focus_window.get()) {
 +            keyboard->delegate_->OnKeyboardFocusChanged(window, focused);
-+          } else if (event.foreign_surface) {
++          } else {
 +            WaylandHostedWindow::OnForeignKeyboardFocus(
 +                keyboard->connection_,
 +                reinterpret_cast<wl_surface*>(event.foreign_surface), focused);
@@ -1800,7 +1802,7 @@ new file mode 100644
    }
  }
  
-@@ -409,6 +418,17 @@
+@@ -409,6 +418,20 @@
                                   struct zwp_text_input_v3* text_input,
                                   struct wl_surface* surface) {
    auto* self = static_cast<ZwpTextInputV3Impl*>(data);
@@ -1814,6 +1816,9 @@ new file mode 100644
 +    WaylandHostedWindow::OnForeignTextInputFocus(self->connection_, surface,
 +                                                 false);
 +    return;
++  } else {
++    WaylandHostedWindow::OnForeignTextInputFocus(self->connection_, nullptr,
++                                                 false);
 +  }
    self->connection_->window_manager()->SetTextInputFocusedWindow(nullptr);
  }

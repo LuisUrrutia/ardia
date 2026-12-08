@@ -362,6 +362,7 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('g_text_input_entered_surface == entered_surface', hosted_cc)
         self.assertIn('void WaylandHostedWindow::OnHostedKeyboardFocus(', hosted_cc)
         self.assertIn('void WaylandHostedWindow::OnHostedTextInputFocus(', hosted_cc)
+        self.assertEqual(hosted_cc.count('(!host && !entered_surface) ||'), 2)
 
         keyboard = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_keyboard.cc')
         self.assertEqual(keyboard.count('WaylandHostedWindow::OnHostedKeyboardFocus('), 3)
