@@ -1023,6 +1023,8 @@ impl SettingsWindowView {
             global_shortcut: self.host.offers_global_shortcut(),
             top_tabs: Some(self.shows_top_tabs()),
         };
+        self.extras.official = official;
+        self.extras.details.get_mut().clear();
     }
 
     fn shows_top_tabs(&self) -> bool {

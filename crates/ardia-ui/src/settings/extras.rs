@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,8 @@ pub struct Extras {
     pub official_failures: HashMap<String, String>,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
+    pub official: Option<Vec<OfficialPlugin>>,
+    pub details: RefCell<HashMap<String, Option<PluginDetail>>>,
     pub copied: Option<(String, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -91,6 +94,8 @@ impl Extras {
             official_failures: HashMap::new(),
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
+            official: None,
+            details: RefCell::default(),
             copied: None,
             _subscriptions: vec![subscription],
         }
@@ -279,8 +284,9 @@ pub fn official_offered(plugins: &[OfficialPlugin], name: &str) -> bool {
 }
 
 pub fn official_plugins(view: &SettingsWindowView) -> Vec<OfficialPlugin> {
-    view.host
-        .official_plugins()
+    view.extras
+        .official
+        .clone()
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.state != OfficialPluginState::Unsupported)
@@ -467,7 +473,7 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
     let name = plugin.name.clone();
     let programs = programs_of(view, &name);
     let busy = view.extras.official_busy.contains(&name);
-    let detail = view.host.plugin_detail(&name);
+    let detail = plugin_detail(view, &name);
     let unsaved = detail.as_ref().is_some_and(|d| d.unsaved);
     let failure = view
         .extras
@@ -628,6 +634,15 @@ pub fn user_plugin_names(view: &SettingsWindowView) -> Vec<String> {
         .collect()
 }
 
+pub fn plugin_detail(view: &SettingsWindowView, name: &str) -> Option<PluginDetail> {
+    view.extras
+        .details
+        .borrow_mut()
+        .entry(name.to_owned())
+        .or_insert_with(|| view.host.plugin_detail(name))
+        .clone()
+}
+
 pub fn origin_text(detail: &PluginDetail) -> Option<String> {
     if detail.ignores_user_folder {
         return Some(format!(
@@ -712,14 +727,11 @@ fn plugin_toggle(view: &SettingsWindowView, detail: &PluginDetail) -> AnyElement
 
 fn plugin_row(view: &SettingsWindowView, name: &str) -> AnyElement {
     let p = view.look.p;
-    let detail = view
-        .host
-        .plugin_detail(name)
-        .unwrap_or_else(|| PluginDetail {
-            name: name.to_owned(),
-            title: name.to_owned(),
-            ..PluginDetail::default()
-        });
+    let detail = plugin_detail(view, name).unwrap_or_else(|| PluginDetail {
+        name: name.to_owned(),
+        title: name.to_owned(),
+        ..PluginDetail::default()
+    });
     let title = match &detail.version {
         Some(version) if detail.loads => format!("{} {version}", detail.title),
         _ => detail.title.clone(),
@@ -848,7 +860,7 @@ pub fn plugin_title(view: &SettingsWindowView) -> Option<SharedString> {
     if view.pane != Pane::Plugins {
         return None;
     }
-    let detail = view.host.plugin_detail(name)?;
+    let detail = plugin_detail(view, name)?;
     Some(SharedString::from(detail.title))
 }
 
@@ -869,7 +881,7 @@ pub(crate) fn rows_group(p: &crate::look::Palette, rows: Vec<AnyElement>) -> Any
 
 pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
     let p = view.look.p;
-    let Some(detail) = view.host.plugin_detail(name) else {
+    let Some(detail) = plugin_detail(view, name) else {
         return div()
             .child(intro(&p, "This plugin isn't installed any more."))
             .into_any_element();
@@ -1101,7 +1113,7 @@ pub fn manager_plugins(view: &SettingsWindowView) -> Vec<ManagerPlugin> {
     view.host
         .plugin_rows()
         .into_iter()
-        .filter_map(|row| view.host.plugin_detail(&row.name))
+        .filter_map(|row| plugin_detail(view, &row.name))
         .filter(|detail| detail.active && detail.password_manager)
         .map(|detail| ManagerPlugin {
             name: detail.name,
@@ -1279,7 +1291,7 @@ pub fn manager_options(
 
 fn stored_plugin(view: &SettingsWindowView, stored: Option<&str>) -> Option<StoredPlugin> {
     let name = choice_plugin(stored?)?;
-    let detail = view.host.plugin_detail(name);
+    let detail = plugin_detail(view, name);
     Some(StoredPlugin {
         title: detail
             .as_ref()
@@ -1751,6 +1763,7 @@ fn install_official(
                 }
                 Err(_) => {}
             }
+            view.refresh_system();
             cx.notify();
         });
     })
@@ -1763,7 +1776,7 @@ fn remove_plugin(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let Some(detail) = view.host.plugin_detail(&name) else {
+    let Some(detail) = plugin_detail(view, &name) else {
         return;
     };
     let official = detail.official;
@@ -1818,6 +1831,7 @@ fn remove_plugin(
                 }
                 (false, None) => {}
             }
+            view.refresh_system();
             cx.notify();
         });
     })
