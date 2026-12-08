@@ -1223,9 +1223,13 @@ pub struct PopUp {
 
 impl PopUp {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
+        Self::raw(id, crate::i18n::shared(title.into()), p)
+    }
+
+    pub fn raw(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
         PopUp {
             id: id.into(),
-            title: crate::i18n::shared(title.into()),
+            title: title.into(),
             min_width: pop_up_metrics::MIN_WIDTH,
             disabled: false,
             native: false,

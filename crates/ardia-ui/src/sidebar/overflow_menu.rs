@@ -138,6 +138,7 @@ fn history_entries(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntr
         .take(CLEANED_SHOWN)
         .map(|c| {
             MenuItem::new(format!("cleaned:{}", c.id.as_str()), snapshot_title(&c.tab))
+                .verbatim()
                 .msg(restore(window, &c.id))
                 .entry()
         })
@@ -166,6 +167,7 @@ fn history_entries(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntr
         .rev()
         .map(|g| {
             MenuItem::new(format!("restore:{}", g.id.as_str()), group_title(g))
+                .verbatim()
                 .symbol("trash")
                 .msg(restore(window, &g.id))
                 .entry()
@@ -234,6 +236,7 @@ pub fn synced_devices_entry(
                 t.title.clone()
             };
             MenuItem::new(format!("synced:{}:{i}", d.device_id), title)
+                .verbatim()
                 .msg(Msg::Command(gpui::SharedString::from(format!(
                     "{}{}:{}:{}",
                     crate::popovers::menu_items::OPEN_SYNCED_TAB,
@@ -268,6 +271,7 @@ pub fn synced_devices_entry(
                         Some(icon(d)),
                         tabs(d),
                     )
+                    .verbatim()
                 })
                 .collect(),
         )),
@@ -307,6 +311,7 @@ pub fn overflow_menu_with(
         .filter_map(|id| state.tab(id.as_str()))
         .map(|tab| {
             MenuItem::new(format!("open:{}", tab.id.as_str()), tab.display_title())
+                .verbatim()
                 .checked(active.as_ref() == Some(&tab.id))
                 .msg(Msg::SwitchToTab(tab.id.clone()))
                 .entry()

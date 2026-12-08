@@ -711,6 +711,7 @@ fn hidden_elements_section(view: &SettingsWindowView) -> Vec<AnyElement> {
                 value: Some(SharedString::from(found.id.to_string())),
                 label: SharedString::from(found.name.clone()),
                 checked: found.id == profile,
+                verbatim: true,
                 msgs: vec![cmd(format!("{COMMAND}hidden:profile:{}", found.id))],
             })
             .collect();

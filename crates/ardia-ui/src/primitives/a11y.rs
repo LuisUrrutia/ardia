@@ -4,7 +4,11 @@ pub use gpui::accesskit::{Role, Toggled};
 
 pub trait Accessible: StatefulInteractiveElement {
     fn a11y(self, role: Role, label: impl Into<SharedString>) -> Self {
-        let label = crate::i18n::shared(label.into());
+        self.a11y_raw(role, crate::i18n::shared(label.into()))
+    }
+
+    fn a11y_raw(self, role: Role, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
         let element = if pressable(role) {
             self.role(role).aria_pressable()
         } else {

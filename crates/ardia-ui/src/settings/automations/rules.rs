@@ -510,6 +510,7 @@ pub fn app_choices(
                 selected.as_deref() == Some(key.as_str()),
                 command(verb, &key),
             )
+            .verbatim()
             .after_separator(index == 0)
         }));
     }
@@ -534,6 +535,7 @@ pub fn profile_choices(
     items.extend(routable_profiles(&view.state).into_iter().enumerate().map(
         |(index, (id, name))| {
             Choice::new(name, value == Some(&id), command(verb, id.as_str()))
+                .verbatim()
                 .after_separator(index == 0)
         },
     ));
@@ -558,6 +560,7 @@ pub fn group_choices(
             value == Some(group.key.as_str()),
             command(verb, &group.key),
         )
+        .verbatim()
         .after_separator(index == 0)
     }));
     items

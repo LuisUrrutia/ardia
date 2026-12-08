@@ -1289,7 +1289,7 @@ pub fn keys_for(text: &str, platform: ardia_state::shortcuts::Platform) -> Strin
     }
     let text = text
         .replace("⌃Tab", "Ctrl+Tab")
-        .replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q");
+        .replace("⌘Q", "Ctrl+Shift+Q");
     ardia_state::shortcuts::key_text(&text, platform).into_owned()
 }
 
@@ -2014,6 +2014,12 @@ mod tests {
         assert_eq!(keys_for(quit, Mac), "Quitting with ⌘Q");
         assert_eq!(keys_for(quit, Windows), "Quitting with Ctrl+Shift+Q");
         assert_eq!(keys_for(quit, Linux), "Quitting with Ctrl+Shift+Q");
+        crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+            let translated = crate::i18n::tr(quit);
+            assert_eq!(keys_for(translated, Mac), "使用 ⌘Q 退出时");
+            assert_eq!(keys_for(translated, Windows), "使用 Ctrl+Shift+Q 退出时");
+            assert_eq!(keys_for(translated, Linux), "使用 Ctrl+Shift+Q 退出时");
+        });
         assert_eq!(
             keys_for(row("appearance.ctrlTab").title, Linux),
             "Ctrl+Tab goes to"

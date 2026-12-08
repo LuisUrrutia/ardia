@@ -827,6 +827,7 @@ pub struct PopupItem {
     pub value: Option<SharedString>,
     pub label: SharedString,
     pub checked: bool,
+    pub verbatim: bool,
     pub msgs: Vec<Msg>,
 }
 
@@ -834,7 +835,11 @@ pub fn pop_up_choices(items: &[PopupItem]) -> Vec<PopUpChoice> {
     items
         .iter()
         .map(|item| {
-            let choice = PopUpChoice::new(item.label.clone(), item.checked, item.msgs.clone());
+            let choice = if item.verbatim {
+                PopUpChoice::raw(item.label.clone(), item.checked, item.msgs.clone())
+            } else {
+                PopUpChoice::new(item.label.clone(), item.checked, item.msgs.clone())
+            };
             match &item.value {
                 Some(value) => choice.value(value.clone()),
                 None => choice,
@@ -853,25 +858,31 @@ pub fn popup(
 ) -> AnyElement {
     let p = view.look.p;
     let open = view.menu.as_deref() == Some(id) && !disabled;
+    let verbatim = items
+        .iter()
+        .find(|item| item.checked)
+        .is_some_and(|item| item.verbatim);
+    let popup_id = SharedString::from(format!("popup:{id}"));
+    let trigger = if verbatim {
+        crate::primitives::controls::PopUp::raw(popup_id, label, &p)
+    } else {
+        crate::primitives::controls::PopUp::new(popup_id, label, &p)
+    };
     div()
         .relative()
         .child(
             div().debug_selector(move || format!("popup:{id}")).child(
-                crate::primitives::controls::PopUp::new(
-                    SharedString::from(format!("popup:{id}")),
-                    label,
-                    &p,
-                )
-                .label(rows::find(id).map_or("", |row| row.title))
-                .min_width(min_width)
-                .native(true)
-                .disabled(disabled)
-                .on_click(pop_up_menu::opener(
-                    &view.host,
-                    &view.emit,
-                    pop_up_choices(&items),
-                    Msg::Command(fitted_menu_command(id)),
-                )),
+                trigger
+                    .label(rows::find(id).map_or("", |row| row.title))
+                    .min_width(min_width)
+                    .native(true)
+                    .disabled(disabled)
+                    .on_click(pop_up_menu::opener(
+                        &view.host,
+                        &view.emit,
+                        pop_up_choices(&items),
+                        Msg::Command(fitted_menu_command(id)),
+                    )),
             ),
         )
         .child(menu_trigger(view, popup_menu_id(id)))
@@ -883,6 +894,7 @@ pub fn popup(
                     id: SharedString::from(format!("popup-item:{id}:{index}")),
                     label: item.label,
                     checked: item.checked,
+                    verbatim: item.verbatim,
                     msgs: item.msgs,
                 })
                 .collect();
@@ -917,6 +929,7 @@ pub struct FittedItem {
     pub id: SharedString,
     pub label: SharedString,
     pub checked: bool,
+    pub verbatim: bool,
     pub msgs: Vec<Msg>,
 }
 
@@ -1032,8 +1045,12 @@ fn fitted_menu(
         .map(|(index, item)| {
             let emit = view.emit.clone();
             let msgs = item.msgs;
-            MenuRow::new(item.id, item.label, &p)
-                .checked(item.checked)
+            let row = if item.verbatim {
+                MenuRow::raw(item.id, item.label, &p)
+            } else {
+                MenuRow::new(item.id, item.label, &p)
+            };
+            row.checked(item.checked)
                 .selected(index == active)
                 .on_click(move |_, window, cx| pick_menu_item(&emit, &msgs, window, cx))
                 .into_any_element()
@@ -1131,6 +1148,32 @@ fn choice_popup(
     disabled: bool,
     pick: impl Fn(&str) -> Vec<Msg>,
 ) -> AnyElement {
+    choice_popup_with(view, id, current, options, min_width, disabled, false, pick)
+}
+
+fn raw_choice_popup(
+    view: &SettingsWindowView,
+    id: &'static str,
+    current: &str,
+    options: Vec<(String, String)>,
+    min_width: f32,
+    disabled: bool,
+    pick: impl Fn(&str) -> Vec<Msg>,
+) -> AnyElement {
+    choice_popup_with(view, id, current, options, min_width, disabled, true, pick)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choice_popup_with(
+    view: &SettingsWindowView,
+    id: &'static str,
+    current: &str,
+    options: Vec<(String, String)>,
+    min_width: f32,
+    disabled: bool,
+    verbatim: bool,
+    pick: impl Fn(&str) -> Vec<Msg>,
+) -> AnyElement {
     let label = options
         .iter()
         .find(|(value, _)| value == current)
@@ -1142,6 +1185,7 @@ fn choice_popup(
             value: Some(SharedString::from(value.clone())),
             label: SharedString::from(title.clone()),
             checked: value == current,
+            verbatim,
             msgs: pick(value),
         })
         .collect();
@@ -2653,6 +2697,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
             value: Some(SharedString::new_static(filter.key())),
             label: SharedString::new_static(label),
             checked: *filter == view.shortcut_filter,
+            verbatim: false,
             msgs: vec![Msg::Command(SharedString::from(format!(
                 "settings:shortcutFilter:{}",
                 filter.key()
@@ -3074,7 +3119,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 .map(|e| (e.id.clone(), e.name.clone()))
                 .collect();
             let locked = crate::settings::subpages::controlling_extension(view).is_some();
-            choice_popup(view, id, &current, options, 160., locked, |value| {
+            raw_choice_popup(view, id, &current, options, 160., locked, |value| {
                 vec![set("searchEngine", value.to_owned())]
             })
         }
@@ -3087,7 +3132,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 .filter_map(|id| view.state.profile(id.as_str()))
                 .map(|profile| (profile.id.to_string(), profile.name.clone()))
                 .collect();
-            choice_popup(view, id, &current, options, 160., false, |value| {
+            raw_choice_popup(view, id, &current, options, 160., false, |value| {
                 vec![set("defaultProfileId", value.to_owned())]
             })
         }
@@ -3755,6 +3800,7 @@ pub fn clean_up_sheet(view: &SettingsWindowView, unit: &'static str, invalid: bo
             value: Some(SharedString::new_static(key)),
             label: SharedString::new_static(label),
             checked: *key == unit,
+            verbatim: false,
             msgs: vec![Msg::Command(SharedString::from(format!(
                 "settings:cleanUpUnit:{key}"
             )))],
@@ -4277,6 +4323,7 @@ fn interface_size(view: &SettingsWindowView) -> AnyElement {
                     id: SharedString::from(format!("interface-size:{step}")),
                     label: SharedString::from(format!("{step}%")),
                     checked: *step == percent,
+                    verbatim: false,
                     msgs: vec![set("interfaceScale", f64::from(*step) / 100.0)],
                 })
                 .collect();

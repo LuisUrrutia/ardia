@@ -135,7 +135,10 @@ impl<'a> Chrome<'a> {
 
 pub fn display_title(tab: &Tab) -> String {
     let title = tab.display_title();
-    if tab.own_title().is_empty() && title == "New Tab" {
+    if title == "New Tab"
+        && (tab.own_title().is_empty()
+            || (tab.custom_title.is_none() && ardia_state::tabs::is_new_tab_url(&tab.url)))
+    {
         return crate::i18n::tr(&title).to_owned();
     }
     title

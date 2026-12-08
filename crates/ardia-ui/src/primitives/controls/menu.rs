@@ -39,10 +39,14 @@ pub fn menu_row_reserves_icon_slot(has_glyph: bool, checked: bool) -> bool {
 
 impl MenuRow {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
+        Self::raw(id, crate::i18n::shared(title.into()), p)
+    }
+
+    pub fn raw(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
         MenuRow {
             id: id.into(),
             glyph: None,
-            title: crate::i18n::shared(title.into()),
+            title: title.into(),
             trailing: None,
             destructive: false,
             checked: false,

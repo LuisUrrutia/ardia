@@ -1316,7 +1316,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
     let choices: Vec<PopUpChoice> = profiles
         .iter()
         .map(|(id, name)| {
-            PopUpChoice::new(
+            PopUpChoice::raw(
                 name.clone(),
                 view.target.as_ref() == Some(id),
                 vec![command(format!("import:target:{id}"))],
@@ -1337,7 +1337,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         )
         .child(
             div().debug_selector(|| "import-target".into()).child(
-                PopUp::new("import-target", SharedString::from(current), &p)
+                PopUp::raw("import-target", SharedString::from(current), &p)
                     .min_width(130.)
                     .on_click(pop_up_menu::opener(
                         &view.host,
@@ -1355,7 +1355,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
                         .bottom(px(26.))
                         .right_0()
                         .children(profiles.iter().map(|(id, name)| {
-                            MenuRow::new(
+                            MenuRow::raw(
                                 SharedString::from(format!("import-target:{id}")),
                                 name.clone(),
                                 &p,

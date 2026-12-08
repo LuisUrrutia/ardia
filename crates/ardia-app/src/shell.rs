@@ -1112,7 +1112,6 @@ impl Shell {
         let shortcuts_changed = self.menu_signature.is_none_or(|(_, old)| old != shortcuts);
         let mut bar = initial_bar.unwrap_or_else(|| native::menu_bar(&context));
         native::retitle(&mut bar, &titles);
-        localize_menus(&mut bar.menus);
         crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
         native::add_tile_pin_item(&mut bar, tile_pin);
         native::apply_marks(&mut bar, &marks);
@@ -1128,6 +1127,7 @@ impl Shell {
         if routes_undo {
             native::route_undo(&mut bar);
         }
+        localize_menus(&mut bar.menus);
         let mut dock = ardia_engine::macos::dock_menu::dock_menu(&context);
         localize_menus(std::slice::from_mut(&mut dock));
         match self.mode {
@@ -1160,28 +1160,55 @@ impl Shell {
 }
 
 #[cfg(target_os = "macos")]
-pub fn localize_menus(menus: &mut [ardia_engine::macos::menu::Menu]) {
-    use ardia_engine::macos::menu::MenuItem;
-    use ardia_ui::i18n::Locale;
-    if ardia_ui::i18n::active() == Locale::English {
-        return;
+fn is_user_titled_command(command: &ardia_engine::macos::menu::CommandItem) -> bool {
+    match command.command.as_str() {
+        "switchProfile" | "moveTabToProfile" | "openBookmark" | "restoreClosed"
+        | "openExtension" => true,
+        "moveTabToWindow" => command.arg.as_deref() != Some("new"),
+        "newWindow" | "newLittleArdia" => command.arg.is_some(),
+        _ => false,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn localize_menu_list(menus: &mut [ardia_engine::macos::menu::Menu], inside_bookmarks: bool) {
+    use ardia_engine::macos::menu::MenuItem;
+    let locale = ardia_ui::i18n::active();
     let localize = |title: &mut String| {
-        if let Some(found) = ardia_ui::i18n::lookup(ardia_ui::i18n::active(), title) {
+        if let Some(found) = ardia_ui::i18n::lookup(locale, title) {
             *title = found.to_owned();
         }
     };
     for menu in menus {
-        localize(&mut menu.title);
+        let is_bookmark_root =
+            !inside_bookmarks && matches!(menu.title.as_str(), "Bookmarks Bar" | "Other Bookmarks");
+        if !inside_bookmarks {
+            localize(&mut menu.title);
+        }
+        let children_are_bookmarks = inside_bookmarks || is_bookmark_root;
         for item in &mut menu.items {
             match item {
-                MenuItem::Command(command) => localize(&mut command.title),
+                MenuItem::Command(command) => {
+                    if !is_user_titled_command(command) {
+                        localize(&mut command.title);
+                    }
+                }
                 MenuItem::Standard(standard) => localize(&mut standard.title),
-                MenuItem::Submenu(submenu) => localize_menus(std::slice::from_mut(submenu)),
+                MenuItem::Submenu(submenu) => {
+                    localize_menu_list(std::slice::from_mut(submenu), children_are_bookmarks);
+                }
                 MenuItem::Separator => {}
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn localize_menus(menus: &mut [ardia_engine::macos::menu::Menu]) {
+    if ardia_ui::i18n::active() == ardia_ui::i18n::Locale::English {
+        return;
+    }
+    localize_menu_list(menus, false);
 }
 
 #[cfg(target_os = "macos")]
@@ -2541,5 +2568,133 @@ mod tests {
             ..key_off.clone()
         };
         assert_ne!(key_off, key_on);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn localize_menus_translates_marked_and_tile_pin_items_and_keeps_user_names() {
+        use ardia_engine::macos::menu::{
+            MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, MenuItem,
+        };
+        use ardia_ui::i18n::{Locale, with_locale};
+
+        fn find_command_title(
+            items: &[MenuItem],
+            command: &str,
+            arg: Option<&str>,
+        ) -> Option<String> {
+            for item in items {
+                match item {
+                    MenuItem::Command(c) if c.command == command && c.arg.as_deref() == arg => {
+                        return Some(c.title.clone());
+                    }
+                    MenuItem::Submenu(sub) => {
+                        if let Some(found) = find_command_title(&sub.items, command, arg) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        fn find_submenu_title(items: &[MenuItem], wanted: &str) -> Option<String> {
+            for item in items {
+                if let MenuItem::Submenu(sub) = item {
+                    if sub.title == wanted {
+                        return Some(sub.title.clone());
+                    }
+                    if let Some(found) = find_submenu_title(&sub.items, wanted) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+
+        with_locale(Locale::SimplifiedChinese, || {
+            let context = MenuContext {
+                profiles: vec![
+                    MenuEntry {
+                        id: "p1".into(),
+                        title: "General".into(),
+                        current: true,
+                    },
+                    MenuEntry {
+                        id: "p2".into(),
+                        title: "Work".into(),
+                        current: false,
+                    },
+                ],
+                bookmarks: MenuBookmarks {
+                    recent: Vec::new(),
+                    bar: vec![MenuBookmark {
+                        id: "folder-1".into(),
+                        title: "General".into(),
+                        url: None,
+                        children: Some(vec![MenuBookmark {
+                            id: "bm-1".into(),
+                            title: "General".into(),
+                            url: Some("https://example.com".into()),
+                            children: None,
+                        }]),
+                    }],
+                    other: Vec::new(),
+                },
+                ..MenuContext::default()
+            };
+            let mut bar = crate::menu_bridge::native::menu_bar(&context);
+            crate::menu_bridge::native::add_tile_pin_item(&mut bar, true);
+            let mut marks = crate::menu_marks::MenuMarks::default();
+            marks.titles.push(("togglePin".into(), "Unpin".into()));
+            marks
+                .titles
+                .push(("bookmarkPage".into(), "Edit Bookmark\u{2026}".into()));
+            crate::menu_bridge::native::apply_marks(&mut bar, &marks);
+            super::localize_menus(&mut bar.menus);
+
+            let all: Vec<MenuItem> = bar.menus.into_iter().map(MenuItem::Submenu).collect();
+            assert_eq!(
+                find_command_title(&all, "togglePin", None).as_deref(),
+                Some("取消置顶")
+            );
+            assert_eq!(
+                find_command_title(&all, "togglePin", Some("tile")).as_deref(),
+                Some("将置顶标签页移至顶部应用")
+            );
+            assert_eq!(
+                find_command_title(&all, "bookmarkPage", None).as_deref(),
+                Some("编辑书签\u{2026}")
+            );
+            assert_eq!(
+                find_command_title(&all, "switchProfile", Some("p1")).as_deref(),
+                Some("General")
+            );
+            assert_eq!(
+                find_command_title(&all, "moveTabToProfile", Some("p1")).as_deref(),
+                Some("General")
+            );
+            assert_eq!(
+                find_command_title(&all, "openBookmark", Some("bm-1")).as_deref(),
+                Some("General")
+            );
+            assert_eq!(
+                find_command_title(&all, "addFolderToSidebar", Some("folder-1")).as_deref(),
+                Some("作为分组添加到侧边栏")
+            );
+            assert_eq!(
+                find_submenu_title(&all, "General").as_deref(),
+                Some("General")
+            );
+            assert_eq!(
+                find_submenu_title(&all, "书签栏").as_deref(),
+                Some("书签栏")
+            );
+            assert_eq!(
+                find_command_title(&all, "moveTabToWindow", Some("new")).as_deref(),
+                Some("新建窗口")
+            );
+        });
     }
 }

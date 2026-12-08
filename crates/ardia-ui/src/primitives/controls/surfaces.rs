@@ -347,6 +347,10 @@ pub const TOOLTIP_SHOW_DELAY_MS: u64 = 500;
 pub const TOOLTIP_FADE_MS: u64 = 100;
 
 pub fn tooltip_above_plate(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    tooltip_above_plate_raw(crate::i18n::shared(text.into()), p)
+}
+
+pub fn tooltip_above_plate_raw(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     let radius = ardia_theme::tokens::radius::control();
     div()
         .p(px(TOOLTIP_RING))
@@ -370,7 +374,7 @@ pub fn tooltip_above_plate(text: impl Into<SharedString>, p: &Palette) -> gpui::
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.tooltip_text)
                 .whitespace_nowrap()
-                .child(crate::i18n::shared(text.into())),
+                .child(text.into()),
         )
 }
 

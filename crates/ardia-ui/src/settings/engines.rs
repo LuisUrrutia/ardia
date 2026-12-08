@@ -281,6 +281,7 @@ fn engine_popup(
             value: Some(SharedString::new_static(engine_key(*engine))),
             label: SharedString::from(title.clone()),
             checked: *engine == current,
+            verbatim: false,
             msgs: vec![pick(*engine)],
         })
         .collect();

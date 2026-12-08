@@ -391,6 +391,7 @@ pub struct TextInput {
     marked: Option<Range<usize>>,
     completion: bool,
     placeholder: SharedString,
+    verbatim_placeholder: bool,
     spoken_label: SharedString,
     style: InputStyle,
     layout: Option<ShapedLine>,
@@ -826,6 +827,7 @@ impl TextInput {
             marked: None,
             completion: false,
             placeholder: placeholder.into(),
+            verbatim_placeholder: false,
             spoken_label: SharedString::default(),
             style: InputStyle::default(),
             layout: None,
@@ -860,6 +862,10 @@ impl TextInput {
             refused_long: false,
             tab_to_next: false,
         }
+    }
+
+    pub fn set_verbatim_placeholder(&mut self, raw: bool) {
+        self.verbatim_placeholder = raw;
     }
 
     pub fn substitutions(&self) -> Substitutions {
@@ -3293,7 +3299,11 @@ impl Render for TextInput {
         let shown = self.a11y_shown_text();
         let selection = self.a11y_selection();
         let role = self.a11y_role();
-        let placeholder = crate::i18n::shared(self.placeholder.clone());
+        let placeholder = if self.verbatim_placeholder {
+            self.placeholder.clone()
+        } else {
+            crate::i18n::shared(self.placeholder.clone())
+        };
         let spoken = crate::i18n::shared(self.spoken_label().clone());
         let wraps = self.wraps();
         let line_height = if wraps {
@@ -3619,10 +3629,12 @@ impl Element for InputLine {
         let style = input.style;
         let focused = input.focus.is_focused(window);
         let (shown, color) = if input.text.is_empty() {
-            (
-                crate::i18n::shared(input.placeholder.clone()),
-                style.placeholder,
-            )
+            let placeholder = if input.verbatim_placeholder {
+                input.placeholder.clone()
+            } else {
+                crate::i18n::shared(input.placeholder.clone())
+            };
+            (placeholder, style.placeholder)
         } else if input.secure {
             (SharedString::from(secure_display(&input.text)), style.text)
         } else {
