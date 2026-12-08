@@ -317,33 +317,7 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "switching profiles via the footer moves keyboard focus to the new page even from a focused chrome control"
     );
 
-    browser.redraw(cx);
-    browser.settle_rows(cx);
-    cx.executor().advance_clock(CLICK_REACH);
-    let row = browser
-        .bounds(cx, row_selector(&home_tab))
-        .expect("home row is on screen");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    for click_count in 1..=2 {
-        visual.simulate_event(gpui::MouseDownEvent {
-            button: MouseButton::Left,
-            position: row.center(),
-            modifiers: Modifiers::none(),
-            click_count,
-            first_mouse: false,
-        });
-        visual.simulate_event(gpui::MouseUpEvent {
-            button: MouseButton::Left,
-            position: row.center(),
-            modifiers: Modifiers::none(),
-            click_count,
-        });
-        visual.run_until_parked();
-    }
-    assert!(
-        browser.bounds(cx, "rename-input").is_some(),
-        "double-clicking the home row opens its rename field"
-    );
+    open_tab_rename(&browser, cx, &home_tab);
     browser.typed(cx, "Home Renamed");
     frames(&browser, cx, 2);
     let asks_before_rename_switch = browser.host.page_focus_asks().len();
@@ -369,6 +343,36 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
     assert!(
         asks.contains(&work_tab),
         "switching profiles from an open rename asks the engine to focus the new profile's page: {asks:?}"
+    );
+}
+
+fn open_tab_rename(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    cx.executor().advance_clock(CLICK_REACH);
+    let row = browser
+        .bounds(cx, row_selector(tab))
+        .expect("the tab's row is on screen");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    for click_count in 1..=2 {
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: row.center(),
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: row.center(),
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        visual.run_until_parked();
+    }
+    assert!(
+        browser.bounds(cx, "rename-input").is_some(),
+        "double-clicking a tab row opens its rename field"
     );
 }
 
@@ -465,7 +469,7 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
         cx,
         Action::SwitchProfile {
             window: browser.window.clone(),
-            profile: empty.clone(),
+            profile: empty,
         },
     );
     frames(&browser, cx, retry);
@@ -480,5 +484,114 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
     assert!(
         page_holds_focus(&browser, cx, &work_tab),
         "switching back from a profile without pages hands keyboard focus to the shown page"
+    );
+
+    let _chrome_control = focus_chrome_control(&browser, cx);
+    run_command(&browser, cx, format!("switchProfile:{}", work.as_str()));
+    frames(&browser, cx, retry);
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "the shortcut for the profile already shown returns keyboard focus to its page"
+    );
+
+    open_tab_rename(&browser, cx, &work_tab);
+    browser.typed(cx, "Work Renamed");
+    let renaming = browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.rename_input.focus_handle(cx).is_focused(window)
+        })
+        .expect("the window is open");
+    assert!(
+        renaming,
+        "the rename field holds the keys before the shortcut"
+    );
+    run_command(&browser, cx, format!("switchProfile:{}", home.as_str()));
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), home_tab);
+    assert_eq!(
+        browser
+            .state()
+            .tab(work_tab.as_str())
+            .and_then(|t| t.custom_title.as_deref()),
+        Some("Work Renamed"),
+        "a profile shortcut commits the rename it interrupts"
+    );
+    assert!(
+        page_holds_focus(&browser, cx, &home_tab),
+        "a profile shortcut from an open rename hands keyboard focus to the new profile's page"
+    );
+}
+
+#[gpui::test]
+fn a_profile_switch_leaves_keys_with_an_open_search_tabs_field(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let home_tab = browser.new_tab(cx, "https://home.example/");
+    attach_page(&browser, cx, &home_tab);
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        },
+    );
+    let work = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("work profile");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work.clone(),
+        },
+    );
+    let work_tab = browser.new_tab(cx, "https://work.example/");
+    attach_page(&browser, cx, &work_tab);
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: home,
+        },
+    );
+    let retry = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 4;
+    frames(&browser, cx, retry);
+
+    run_command(
+        &browser,
+        cx,
+        crate::sidebar::strip_modes::STRIP_LIST_COMMAND.to_owned(),
+    );
+    browser.redraw(cx);
+    assert!(crate::sidebar::search_tabs::is_open(
+        browser.window.as_str()
+    ));
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work,
+        },
+    );
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), work_tab);
+    assert!(
+        crate::sidebar::search_tabs::is_open(browser.window.as_str()),
+        "Search Tabs stays open across a profile switch"
+    );
+    assert!(
+        !page_holds_focus(&browser, cx, &work_tab),
+        "a profile switch leaves the keys with an open Search Tabs field"
     );
 }

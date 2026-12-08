@@ -1280,10 +1280,11 @@ impl AppCoordinator {
         };
         let shown_profile = self.bridge.lock().window_profiles.get(&window.id).cloned();
         let set = shown_profile.as_ref() != Some(&window.profile_id);
-        let switched_profile = set && shown_profile.is_some();
+        let mut switched_profile = false;
         if set {
             match engine.set_active_profile(engine_window, Some(profile)) {
                 Ok(()) => {
+                    switched_profile = shown_profile.is_some();
                     self.bridge
                         .lock()
                         .window_profiles

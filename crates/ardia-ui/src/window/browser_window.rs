@@ -770,9 +770,21 @@ impl BrowserWindowView {
         if self.peek_motion_takes(&action, cx) {
             return;
         }
+        let reselecting_profile = self.reselects_shown_profile(&action);
         note_nested_grouping(&self.state, &action);
         self.host.dispatch(action);
         self.on_store(Topics::ALL, window, cx);
+        if reselecting_profile {
+            self.give_keys_to_profile_page(window, cx);
+        }
+    }
+
+    fn reselects_shown_profile(&self, action: &Action) -> bool {
+        matches!(
+            action,
+            Action::SwitchProfile { window, profile }
+                if *window == self.window_id && *profile == self.shown_profile
+        )
     }
 
     fn settle_picture(&mut self, cx: &mut Context<Self>) {
@@ -1620,13 +1632,8 @@ impl BrowserWindowView {
             );
             return;
         }
-        let reselecting_profile = match &msg {
-            Msg::Store(Action::SwitchProfile {
-                window: target,
-                profile,
-            }) => *target == self.window_id && *profile == self.shown_profile,
-            _ => false,
-        };
+        let reselecting_profile =
+            matches!(&msg, Msg::Store(action) if self.reselects_shown_profile(action));
         if let Msg::Store(action) = &msg {
             note_nested_grouping(&self.state, action);
         }
@@ -1991,18 +1998,23 @@ impl BrowserWindowView {
         }
     }
 
-    fn hover_field_may_take_focus(&self, window: &Window, cx: &App) -> bool {
+    fn modal_holds_keys(&self) -> bool {
         let key = self.window_id.as_str();
-        let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
-            || self.ui.rename.is_some()
-            || self.ui.menu.is_some()
-            || self.confirm_close
-            || self.state.shown_peek(key).is_some()
+        self.confirm_close
             || self.host.extension_install(&self.window_id).is_some()
             || self.host.pin_dialog_open(&self.window_id)
             || crate::sidebar::tab_switcher::is_open(key)
             || crate::sidebar::search_tabs::is_open(key)
             || crate::sidebar::icon_picker::is_open(key)
+    }
+
+    fn hover_field_may_take_focus(&self, window: &Window, cx: &App) -> bool {
+        let key = self.window_id.as_str();
+        let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
+            || self.ui.rename.is_some()
+            || self.ui.menu.is_some()
+            || self.state.shown_peek(key).is_some()
+            || self.modal_holds_keys()
             || crate::window::hover_hold::hover_held(key);
         let keys_free = match window.focused(cx) {
             None => true,
@@ -2050,7 +2062,8 @@ impl BrowserWindowView {
         let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
             || self.ui.menu.is_some()
             || self.state.shown_peek(self.window_id.as_str()).is_some()
-            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+            || self.modal_holds_keys()
+            || self.people.read(cx).is_open()
             || self
                 .state
                 .window(self.window_id.as_str())
