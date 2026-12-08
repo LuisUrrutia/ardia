@@ -44,6 +44,7 @@ mod macos {
     const DOWNLOAD_NEVER_STREAMED: i32 = 44;
     const PAGES_LEFT_AFTER_CLOSE: i32 = 45;
     const PAGE_OPENED_AFTER_CLOSE: i32 = 46;
+    const OBSERVED_AFTER_CLOSE: i32 = 47;
     const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 
     struct Survivor {
@@ -314,7 +315,15 @@ mod macos {
                 if !survivors.iter().all(Survivor::still_observed) {
                     return NOTHING_WAS_OBSERVED;
                 }
+                let alive: Vec<Retained<AnyObject>> = survivors
+                    .iter()
+                    .filter_map(|survivor| survivor.object.load())
+                    .collect();
                 page::close_main_pump();
+                if alive.iter().any(|web| observed(web, PAGE_KEY_PATH)) {
+                    return OBSERVED_AFTER_CLOSE;
+                }
+                drop(alive);
                 if page::count() != 0
                     || !page::retiring_tabs().is_empty()
                     || page::held_count() != 0
@@ -427,6 +436,9 @@ mod macos {
             }
             Some(PAGES_LEFT_AFTER_CLOSE) => {
                 Some("close_main_pump left live, held, or retiring WebKit pages in TLS")
+            }
+            Some(OBSERVED_AFTER_CLOSE) => {
+                Some("close_main_pump left KVO observers on a WebKit view it drained")
             }
             Some(PAGE_OPENED_AFTER_CLOSE) => {
                 Some("a WebKit page opened after close_main_pump drained them for exit")

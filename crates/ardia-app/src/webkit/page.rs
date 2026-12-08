@@ -2880,6 +2880,7 @@ mod mac {
         let _ = PLAIN_ESCAPE_PENDING.try_with(|pending| pending.borrow_mut().clear());
         let _ = COUNTED_OVERLAYS.try_with(|counted| counted.borrow_mut().clear());
         crate::webkit::site_gate::drain_on_exit();
+        crate::webkit::site_settings::drain_on_exit();
         crate::webkit::permissions::drain_on_exit();
         crate::webkit::retiring::drain_on_exit();
     }

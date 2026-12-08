@@ -478,6 +478,13 @@ mod mac {
         WAITING.with(|w| w.borrow().len())
     }
 
+    pub fn drain_on_exit() {
+        let waiting: Vec<Waiting> = WAITING
+            .try_with(|w| std::mem::take(&mut *w.borrow_mut()).into_values().collect())
+            .unwrap_or_default();
+        drop(waiting);
+    }
+
     fn finish_waiting(id: u64) {
         let Some(waiting) = WAITING.with(|w| w.borrow_mut().remove(&id)) else {
             return;
@@ -581,7 +588,7 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{apply, waiting_count};
+pub use mac::{apply, drain_on_exit, waiting_count};
 
 impl crate::coordinator::AppCoordinator {
     pub(crate) fn load_webkit_policies(&self) {
