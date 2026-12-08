@@ -545,9 +545,12 @@ pub(crate) fn should_sync_ime_for_window(
 
 fn text_input_leave_matches<T: PartialEq>(
     entered_surface: Option<&T>,
-    leaving_surface: &T,
+    leaving_surface: Option<&T>,
 ) -> bool {
-    entered_surface.is_none_or(|entered| entered == leaving_surface)
+    match (entered_surface, leaving_surface) {
+        (Some(entered), Some(leaving)) => entered == leaving,
+        _ => true,
+    }
 }
 
 fn resolve_leave_window<T: PartialEq, W: Clone>(
@@ -3218,9 +3221,10 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 }
             }
             zwp_text_input_v3::Event::Leave { surface } => {
+                let leaving_surface = surface.is_alive().then(|| surface.id());
                 if !text_input_leave_matches(
                     state.text_input_entered_surface.as_ref(),
-                    &surface.id(),
+                    leaving_surface.as_ref(),
                 ) {
                     return;
                 }
@@ -4586,10 +4590,11 @@ mod tests {
     }
 
     #[test]
-    fn text_input_leave_ignores_stale_surface_after_enter_moved() {
-        assert!(text_input_leave_matches(None, &1u32));
-        assert!(text_input_leave_matches(Some(&1u32), &1u32));
-        assert!(!text_input_leave_matches(Some(&2u32), &1u32));
+    fn text_input_leave_ignores_a_stale_surface_but_honors_a_destroyed_one() {
+        assert!(text_input_leave_matches(None, Some(&1u32)));
+        assert!(text_input_leave_matches(Some(&1u32), Some(&1u32)));
+        assert!(!text_input_leave_matches(Some(&2u32), Some(&1u32)));
+        assert!(text_input_leave_matches(Some(&2u32), None));
     }
 
     #[test]
