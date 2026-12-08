@@ -1,9 +1,11 @@
 use std::time::Duration;
 
+use ardia_state::model::Orientation;
 use ardia_state::{Action, TabId};
 use gpui::{AppContext as _, Focusable as _, TestAppContext};
 
 use super::support::Browser;
+use crate::host::UiHost as _;
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -147,5 +149,55 @@ fn closing_a_tab_behind_an_open_command_bar_keeps_the_bar_focused(cx: &mut TestA
     assert!(
         !any_page_holds_focus(&browser, cx),
         "no page steals focus from the open command bar"
+    );
+}
+
+#[gpui::test]
+fn a_closed_page_that_held_focus_without_becoming_active_returns_focus_to_the_active_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs) = pages_with_views(cx, 3);
+    focused_on(&browser, cx, &tabs[1]);
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![tabs[0].clone(), tabs[1].clone()],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    frames(&browser, cx, retry_frames());
+    let active = browser.active();
+    let other = if active == tabs[0] {
+        tabs[1].clone()
+    } else {
+        tabs[0].clone()
+    };
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            assert!(
+                view.natives.focus(&other, window, cx),
+                "the inactive pane's view takes keyboard focus"
+            );
+            browser.host.dispatch(Action::CloseTabs {
+                tabs: vec![other.clone()],
+                last_closes_window: false,
+            });
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert!(
+        browser.state().tab(other.as_str()).is_none(),
+        "the page that held focus closed"
+    );
+    assert_eq!(
+        browser.active(),
+        active,
+        "the active tab stays the same while the focused page closes"
+    );
+    frames(&browser, cx, retry_frames());
+    assert!(
+        page_holds_focus(&browser, cx, &active),
+        "focus released with the closed page returns to the active page even though the active tab did not change"
     );
 }
