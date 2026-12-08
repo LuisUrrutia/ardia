@@ -129,3 +129,14 @@ test("Clear data on exit is off by default on every phone and saved under its ow
   assert.equal(serializePreference<"clearsDataOnExit">(true), "true");
   assert.equal(acceptsPreference("clearsDataOnExit", "false"), true);
 });
+
+test("Tint New Tab Button is on by default, on existing installs too, and is saved under its own key", () => {
+  for (const platform of [undefined, "ios", "android"]) assert.equal(parsePreferences({}, platform).tintsNewTabButton, true);
+  assert.equal(defaultPreferences().tintsNewTabButton, true);
+  assert.equal(PREFERENCE_KEYS.tintsNewTabButton, "settings.tintNewTabButton");
+  assert.equal(serializePreference<"tintsNewTabButton">(false), "false");
+  assert.equal(parsePreferences({ "settings.tintNewTabButton": "false" }).tintsNewTabButton, false);
+  assert.equal(parsePreferences({ "settings.tintNewTabButton": "true" }).tintsNewTabButton, true);
+  for (const junk of ["", "off", "0", "FALSE"]) assert.equal(parsePreferences({ "settings.tintNewTabButton": junk }).tintsNewTabButton, true, junk);
+  assert.equal(acceptsPreference("tintsNewTabButton", "false"), true);
+});

@@ -478,6 +478,7 @@ function createConsumerHarness() {
     iconRoles: { newTab: "plus" },
     startLayout: { circleGlyph: 18 },
     useReduceMotion: () => false,
+    useProfileLook: () => ({}),
     useWashTint: () => "rgba(0,0,0,0.08)",
   };
 
@@ -518,6 +519,7 @@ test("all glass bar button consumers wire round={true} to PressInPlace and activ
     {
       "../ui/sfSymbolNames": { SF_SYMBOL_NAMES: { gearshape: "gearshape" } },
       "../settings/UpdateDot": { NoticeDot: Stub("NoticeDot"), dotBesideGlyph: () => ({}), withUpdateWords: (label: string) => label },
+      "../browsing/BarGlass": { BarGlass: Stub("BarGlass") },
     },
     { icon: "gearshape", label: "Settings", testID: "startSettings", dark: false, incognito: false, onPress: () => { startPressed++; } },
   );
@@ -620,6 +622,7 @@ test("all glass bar button consumers wire round={true} to PressInPlace and activ
     "../ui/IncognitoSpecs": { privateMark: {} },
     "../ui/motion": { glassFadeMs: 180 },
     "./HostPill": { useFoldGlyphs: () => ({}) },
+    "./BarGlass": { BarGlass: Stub("BarGlass"), barMergeTravel: () => 0, useBarSystemGlass: () => false, usePlusTint: () => ({ glass: null, glyph: null }) },
     "../../state/search/searchTiming": { useGlassTrace: () => undefined },
     "./BottomBar": { TabStack: Stub("TabStack") },
     "../ui/FabricCatchUp": { FabricCatchUp: Stub("FabricCatchUp") },

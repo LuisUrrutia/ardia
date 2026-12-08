@@ -23,7 +23,7 @@ import { TabsMenuTrigger } from "./tabsMenu";
 import { AddressMenuTrigger, BrowsingPlusMenuTrigger } from "./addressMenu";
 import { display } from "../../state/search/omnibox";
 import type { BrowserTab } from "../../state/tabs/tabModels";
-import { BarPlusGlyph, capsule, chromeLayout, ChromeSurface, floatingBarLayout, LoadWash, PlateInk, PressInPlace, Symbol, useReduceMotion, useWashTint, type ColorRoles, type LoadWashValues } from "../ui";
+import { BarPlusGlyph, capsule, chromeLayout, floatingBarLayout, LoadWash, PlateInk, PressInPlace, Symbol, useReduceMotion, useWashTint, type ColorRoles, type LoadWashValues } from "../ui";
 import { newTabLabel } from "./barWords";
 import { openPageMenuFrom } from "./pageMenuOpener";
 import { privateMark } from "../ui/IncognitoSpecs";
@@ -40,6 +40,7 @@ import { PullGhost, PullGlyphs } from "./PagePull";
 import { DeckLeadingGlyph, PlusGlyph, SearchTabsGlyph, SearchTabsGlyphs } from "../tabs/DeckBarGlyphs";
 import { DUO_PLUS_ABOVE, type DuoSqueeze } from "../../lib/bottomBarSpan";
 import { pageWords } from "../../lib/sharedWords";
+import { BarGlass, barMergeTravel, useBarSystemGlass, usePlusTint } from "./BarGlass";
 
 type Props = {
   tab: BrowserTab;
@@ -297,13 +298,17 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
   const addressFade = useAnimatedStyle(() => (squeeze ? { opacity: 1 - shut(progress.value) } : { opacity: 1 }), [squeeze]);
   const dotsFade = useAnimatedStyle(() => (squeeze && address.insecure ? { opacity: 1 - shut(progress.value) } : { opacity: 1 }), [squeeze, address.insecure]);
   const lockFade = useAnimatedStyle(() => ({ opacity: shut(progress.value) }));
+  const merges = useBarSystemGlass() && fold !== null;
+  const foldProgress = fold?.progress ?? idle;
+  const leadingMerge = useAnimatedStyle(() => ({ transform: [{ translateX: merges ? barMergeTravel(foldProgress.value) : 0 }] }), [merges]);
+  const trailingMerge = useAnimatedStyle(() => ({ transform: [{ translateX: merges ? -barMergeTravel(foldProgress.value) : 0 }] }), [merges]);
   const leading = (
-    <Animated.View testID="floatingBarLeading" collapsable={false} style={back.leading} pointerEvents={back.sidesShown ? "box-none" : "none"} importantForAccessibility={back.sidesShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.sidesShown}>
+    <Animated.View testID="floatingBarLeading" collapsable={false} style={[back.leading, leadingMerge]} pointerEvents={back.sidesShown ? "box-none" : "none"} importantForAccessibility={back.sidesShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.sidesShown}>
       <FloatingTabsButton tab={styledTab} order={order} roles={roles} dark={dark} testID="floatingBarTabs" glass={back.sidesGlass} glyphs={back.leadingGlyphs} fold={fold} ghost={!handed} ghostSpaces={deckLeadsWithSpaces} swipe={swipe} onTabs={onTabs} onTabsMenu={onTabsMenu} onStep={onStep} />
     </Animated.View>
   );
   const trailing = (
-    <Animated.View testID="floatingBarTrailing" collapsable={false} style={[styles.circleHit, back.trailing]} pointerEvents={back.sidesShown ? "box-none" : "none"} importantForAccessibility={back.plusShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.plusShown}>
+    <Animated.View testID="floatingBarTrailing" collapsable={false} style={[styles.circleHit, back.trailing, trailingMerge]} pointerEvents={back.sidesShown ? "box-none" : "none"} importantForAccessibility={back.plusShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.plusShown}>
       <FloatingPlusButton tab={styledTab} dark={dark} testID="floatingBarPlus" glass={back.plusGlass} glyphs={back.trailingGlyphs} fold={fold} ghost={!handed} swipe={swipe} hidden={!showsPlus} anchorId={ids?.plusAnchor} faceId={ids?.plusFace} onPlus={onPlus} />
     </Animated.View>
   );
@@ -312,7 +317,7 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
     <View testID="floatingBar" style={styles.row} pointerEvents="box-none">
       {inStrip ? null : leading}
       <Animated.View testID="floatingBarCentre" nativeID={ids?.anchor} collapsable={false} style={[styles.addressSlot, centreSqueeze]} pointerEvents={back.sidesShown ? "box-none" : "none"} importantForAccessibility={back.centreShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.centreShown}>
-      <ChromeSurface testID="floatingBarAddress" shape="capsule" cornerRadius={capsule(floatingBarLayout.control)} incognito={looksPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={back.centreGlass.shown} shownMs={back.centreGlass.shownMs} style={[styles.address, squeeze ? styles.squeezes : null]}>
+      <BarGlass testID="floatingBarAddress" shape="capsule" cornerRadius={capsule(floatingBarLayout.control)} incognito={looksPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={back.centreGlass.shown} shownMs={back.centreGlass.shownMs} style={[styles.address, squeeze ? styles.squeezes : null]}>
         <Animated.View testID="floatingBarCentreGlyphs" nativeID={ids?.face} collapsable={false} style={[styles.addressRow, back.centreGlyphs]}>
         <Animated.View testID="floatingBarFoldGlyphs" collapsable={false} style={[styles.addressRow, centreFold]}>
         <PullGlyphs style={styles.addressRow}>
@@ -358,7 +363,7 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
             )}
           </PullGhost>
         )}
-      </ChromeSurface>
+      </BarGlass>
       </Animated.View>
       {inStrip ? null : trailing}
     </View>
@@ -489,7 +494,7 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
           round
           style={styles.circleHit}
         >
-          <ChromeSurface testID={testID} shape="circle" cornerRadius={capsule(floatingBarLayout.control)} incognito={tab.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={glass?.shown} shownMs={glass?.shownMs} style={styles.circle}>
+          <BarGlass testID={testID} shape="circle" cornerRadius={capsule(floatingBarLayout.control)} incognito={tab.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={glass?.shown} shownMs={glass?.shownMs} style={styles.circle}>
             <PullGlyphs>
               <Animated.View collapsable={false} style={foldGlyphs}>
                 <PressedGlyph>
@@ -504,7 +509,7 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
                 <DeckLeadingGlyph spaces={ghostSpaces} incognito={tab.isPrivate} />
               </PullGhost>
             ) : null}
-          </ChromeSurface>
+          </BarGlass>
         </PressInPlace>
         </GestureDetector>
         );
@@ -528,6 +533,7 @@ export function FloatingPlusButton({ tab, dark, testID, glass, glyphs, fold = nu
     pressWithReveal(NO_EARLY_REVEAL, () => plusNow.current());
   }, []);
   const incognito = tab.isPrivate;
+  const plusTint = usePlusTint(incognito);
   const tabId = tab.id;
   const layout = useStandbyLayout();
   const touch = useSharedValue<PlusTouch>(IDLE_PLUS_TOUCH);
@@ -586,12 +592,12 @@ export function FloatingPlusButton({ tab, dark, testID, glass, glyphs, fold = nu
         <PressInPlace label={newTabLabel(tab.isPrivate)} hint="Touch and hold for more options." onPress={pressFromButton} onLongPress={onLongPress ? pressHeld : undefined} dims="glyph" round style={styles.circleHit}>
           <GestureDetector gesture={lift.touch}>
           <Animated.View testID={`${testID}Lift`} nativeID={anchorId} collapsable={false} style={[styles.circle, lifted]}>
-          <PlusSurface testID={testID} shape="circle" cornerRadius={capsule(floatingBarLayout.control)} incognito={tab.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={hidden ? false : glass?.shown} shownMs={glass?.shownMs} style={styles.circle}>
+          <PlusSurface testID={testID} shape="circle" cornerRadius={capsule(floatingBarLayout.control)} incognito={tab.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={hidden ? false : glass?.shown} shownMs={glass?.shownMs} tint={plusTint.glass} style={styles.circle}>
             <PullGlyphs>
               <Animated.View collapsable={false} style={foldGlyphs}>
                 <PressedGlyph>
                   <Animated.View testID={`${testID}Glyphs`} nativeID={faceId} collapsable={false} pointerEvents="none" style={[glyphs, liftedGlyph]}>
-                    <PlateInk>{(plate) => <BarPlusGlyph testID={`${testID}Glyph`} color={plate.chrome.foreground} />}</PlateInk>
+                    <PlateInk>{(plate) => <BarPlusGlyph testID={`${testID}Glyph`} color={plusTint.glyph ?? plate.chrome.foreground} />}</PlateInk>
                   </Animated.View>
                 </PressedGlyph>
               </Animated.View>

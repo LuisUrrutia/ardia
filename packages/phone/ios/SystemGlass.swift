@@ -6,8 +6,10 @@ import UIKit
 struct SystemGlassShape: Equatable {
   var radius: CGFloat?
   var squareBottom = false
+  var concentric = false
 
   func corners(radius override: CGFloat? = nil, height: CGFloat) -> UICornerConfiguration {
+    if override == nil, concentric { return .corners(radius: .containerConcentric(minimum: Double(radius ?? height / 2))) }
     guard let resolved = override ?? radius else { return .capsule() }
     let top = UICornerRadius.fixed(Double(min(resolved, height / 2)))
     return squareBottom ? .uniformEdges(topRadius: top, bottomRadius: .fixed(0)) : .uniformCorners(radius: top)
@@ -25,8 +27,10 @@ final class SystemGlassView: ExpoView {
   var backdrop = false { didSet { if backdrop != oldValue { restyle() } } }
   var shown = true
   var shownMs: Double = 0
+  let onInkChange = EventDispatcher()
   private var effectShown = false
   private var materializesOnWindow = false
+  private var toldInkDark: Bool?
   private var held: (frame: CGRect, radius: CGFloat)?
   private var emerging: UIViewPropertyAnimator?
 
@@ -35,10 +39,34 @@ final class SystemGlassView: ExpoView {
     accessibilityElementsHidden = true
     addSubview(glass)
     restyle()
+    glass.contentView.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (_: UIView, _: UITraitCollection) in
+      self?.tellInk()
+    }
+  }
+
+  override func mountChildComponentView(_ childComponentView: UIView, index: Int) {
+    accessibilityElementsHidden = false
+    glass.contentView.insertSubview(childComponentView, at: index)
+  }
+
+  override func unmountChildComponentView(_ childComponentView: UIView, index: Int) {
+    childComponentView.removeFromSuperview()
+    accessibilityElementsHidden = glass.contentView.subviews.isEmpty
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    interactive && effectShown && glass.frame.contains(point) ? glass : nil
+    guard !isHidden, alpha > 0.01 else { return nil }
+    for child in glass.contentView.subviews.reversed() {
+      if let hit = child.hitTest(convert(point, to: child), with: event) { return hit }
+    }
+    return interactive && effectShown && glass.frame.contains(point) ? glass : nil
+  }
+
+  private func tellInk() {
+    let dark = glass.contentView.traitCollection.userInterfaceStyle == .dark
+    guard dark != toldInkDark else { return }
+    toldInkDark = dark
+    onInkChange(["dark": dark])
   }
 
   override func layoutSubviews() {
@@ -66,6 +94,7 @@ final class SystemGlassView: ExpoView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window != nil { tellInk() }
     guard window != nil, materializesOnWindow else { return }
     materializesOnWindow = false
     materialize()
@@ -115,7 +144,12 @@ final class SystemGlassView: ExpoView {
     glass.overrideUserInterfaceStyle = incognito ? .dark : .unspecified
     glass.isUserInteractionEnabled = interactive
     guard effectShown else { return }
-    glass.effect = makeEffect()
+    let effect = makeEffect()
+    guard window != nil else {
+      glass.effect = effect
+      return
+    }
+    UIView.animate(springDuration: Self.materialize, bounce: 0) { [glass] in glass.effect = effect }
   }
 
   private func makeEffect() -> UIVisualEffect {
@@ -139,6 +173,8 @@ public final class SystemGlassModule: Module {
       Prop("backdrop") { (view: SystemGlassView, value: Bool?) in view.backdrop = value ?? false }
       Prop("radius") { (view: SystemGlassView, value: Double?) in view.shape.radius = value.map { CGFloat($0) } }
       Prop("squareBottom") { (view: SystemGlassView, value: Bool?) in view.shape.squareBottom = value ?? false }
+      Prop("concentric") { (view: SystemGlassView, value: Bool?) in view.shape.concentric = value ?? false }
+      Events("onInkChange")
       Prop("shown") { (view: SystemGlassView, value: Bool?) in view.shown = value ?? true }
       Prop("shownMs") { (view: SystemGlassView, value: Double?) in view.shownMs = value ?? 0 }
       OnViewDidUpdateProps { (view: SystemGlassView) in
