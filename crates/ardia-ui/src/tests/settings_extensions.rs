@@ -680,3 +680,48 @@ fn revert_stays_available_after_a_conflict_even_when_the_draft_matches() {
         true
     ));
 }
+
+fn save_passwords_description(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+) -> Option<String> {
+    let row = crate::settings::rows::ROWS
+        .iter()
+        .find(|row| row.id == "profiles.offerToSavePasswords")
+        .expect("the Save and fill passwords row");
+    handle
+        .read_with(cx, |view, _| {
+            crate::settings::panes::description(view, row).map(|text| text.to_string())
+        })
+        .expect("open")
+}
+
+#[gpui::test]
+fn save_passwords_names_the_extension_that_can_keep_it_off(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.set_settings_value(
+        SettingsQuery::Extensions(profile(&host)),
+        json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
+                "permissions": ["Communicate with cooperating native applications",
+                    ardia_state::extension_rules::PRIVACY_WARNING]},
+            {"id": "paused", "name": "Paused Manager", "enabled": false,
+                "permissions": [ardia_state::extension_rules::PRIVACY_WARNING]},
+            {"id": "reader", "name": "Dark Reader", "enabled": true, "permissions": ["storage"]}
+        ]}),
+    );
+    assert_eq!(
+        save_passwords_description(cx, handle).as_deref(),
+        Some(
+            "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions."
+        )
+    );
+}
+
+#[gpui::test]
+fn save_passwords_has_no_note_without_a_privacy_extension(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    assert_eq!(save_passwords_description(cx, handle), None);
+    extension(&host, "on_click", &[]);
+    assert_eq!(save_passwords_description(cx, handle), None);
+}

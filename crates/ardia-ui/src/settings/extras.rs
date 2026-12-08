@@ -24,6 +24,7 @@ use crate::primitives::shapes::{IconTile, IconTileSize};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::scale::px;
 use crate::settings::SettingsWindowView;
+use crate::settings::data::InstalledExtension;
 use crate::settings::panes::{POPUP_HEIGHT, menu_command};
 use crate::settings::rows::Pane;
 use crate::settings::subpages::{self, Detail};
@@ -1334,20 +1335,25 @@ pub fn handed_over(view: &SettingsWindowView, profile: &ProfileId) -> Option<Str
 }
 
 pub fn kept_off_by_extensions_note(names: &[&str]) -> Option<String> {
-    let who = match names {
+    Some(match names {
         [] => return None,
-        [one] => (*one).to_owned(),
-        [one, two] => format!("{one} and {two}"),
-        [first, rest @ ..] => format!("{first} and {} others", rest.len()),
-    };
-    Some(format!(
-        "{who} can keep this off. To let Ardia manage passwords, turn it off in Extensions."
-    ))
+        [one] => crate::i18n::tf(
+            "{name} can keep this off. To let Ardia manage passwords, turn it off in Extensions.",
+            &[("name", one)],
+        ),
+        [first, second] => crate::i18n::tf(
+            "{first} and {second} can keep this off. To let Ardia manage passwords, turn them off in Extensions.",
+            &[("first", first), ("second", second)],
+        ),
+        [first, rest @ ..] => crate::i18n::tf(
+            "{first} and {count} others can keep this off. To let Ardia manage passwords, turn them off in Extensions.",
+            &[("first", first), ("count", &rest.len().to_string())],
+        ),
+    })
 }
 
-pub fn passwords_kept_off_note(view: &SettingsWindowView, profile: &ProfileId) -> Option<String> {
-    let extensions = subpages::extensions_of(view, profile)?;
-    let names: Vec<&str> = extensions
+pub fn privacy_controlling_extensions(extensions: &[InstalledExtension]) -> Vec<&str> {
+    extensions
         .iter()
         .filter(|ext| {
             ext.enabled
@@ -1357,8 +1363,12 @@ pub fn passwords_kept_off_note(view: &SettingsWindowView, profile: &ProfileId) -
                     .any(|p| p == ardia_state::extension_rules::PRIVACY_WARNING)
         })
         .map(|ext| ext.name.as_str())
-        .collect();
-    kept_off_by_extensions_note(&names)
+        .collect()
+}
+
+pub fn passwords_kept_off_note(view: &SettingsWindowView, profile: &ProfileId) -> Option<String> {
+    let extensions = subpages::extensions_of(view, profile)?;
+    kept_off_by_extensions_note(&privacy_controlling_extensions(&extensions))
 }
 
 pub fn password_manager_popup(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
@@ -2154,10 +2164,66 @@ mod tests {
         assert_eq!(kept_off_by_extensions_note(&[]), None);
         assert_eq!(
             kept_off_by_extensions_note(&["iCloud Passwords"]).as_deref(),
-            Some("iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions.")
+            Some(
+                "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions."
+            )
         );
-        let many = kept_off_by_extensions_note(&["A", "B", "C"]).unwrap();
-        assert!(many.starts_with("A and 2 others can keep this off."));
+        assert_eq!(
+            kept_off_by_extensions_note(&["A", "B"]).as_deref(),
+            Some(
+                "A and B can keep this off. To let Ardia manage passwords, turn them off in Extensions."
+            )
+        );
+        assert_eq!(
+            kept_off_by_extensions_note(&["A", "B", "C"]).as_deref(),
+            Some(
+                "A and 2 others can keep this off. To let Ardia manage passwords, turn them off in Extensions."
+            )
+        );
+    }
+
+    #[test]
+    fn the_kept_off_note_is_translated_and_keeps_extension_names() {
+        let note = crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+            kept_off_by_extensions_note(&["iCloud Passwords", "B", "C"])
+        })
+        .unwrap();
+        assert_eq!(
+            note,
+            "iCloud Passwords 和其他 2 个扩展程序可能会让此项保持关闭。如需让 Ardia 管理密码，请在“扩展程序”中停用它们。"
+        );
+    }
+
+    #[test]
+    fn only_enabled_extensions_with_the_privacy_permission_are_named() {
+        let extension = |name: &str, enabled: bool, permissions: &[&str]| InstalledExtension {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            enabled,
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            ..InstalledExtension::default()
+        };
+        let extensions = [
+            extension(
+                "iCloud Passwords",
+                true,
+                &[
+                    "Read and change your bookmarks",
+                    ardia_state::extension_rules::PRIVACY_WARNING,
+                ],
+            ),
+            extension(
+                "Paused",
+                false,
+                &[ardia_state::extension_rules::PRIVACY_WARNING],
+            ),
+            extension("Reader", true, &["Read and change your bookmarks"]),
+        ];
+        assert_eq!(
+            privacy_controlling_extensions(&extensions),
+            vec!["iCloud Passwords"]
+        );
+        assert_eq!(privacy_controlling_extensions(&[]), Vec::<&str>::new());
     }
 
     #[test]
