@@ -900,7 +900,9 @@ impl GlassHost {
     pub(super) fn changes_shown(&self, layout: &GlassLayout) -> bool {
         self.groups
             .changes_where(&layout.group_frames(), |prev, next| {
-                prev.clip != next.clip || prev.bounds != next.bounds
+                prev.clip != next.clip
+                    || prev.bounds != next.bounds
+                    || prev.appearance != next.appearance
             })
             || self
                 .views
@@ -910,6 +912,7 @@ impl GlassHost {
                         || prev.holes != next.holes
                         || prev.group != next.group
                         || prev.triangle != next.triangle
+                        || prev.appearance != next.appearance
                 })
             || group_member_orders(layout).iter().any(|(group, members)| {
                 self.group_orders
@@ -2576,6 +2579,30 @@ mod tests {
         assert!(!glass.changes_shown(&layout(up)));
         assert!(glass.changes_shown(&layout(down)));
         assert!(glass.changes_shown(&layout(None)));
+    }
+
+    #[test]
+    fn switching_the_pinned_side_changes_what_is_shown_for_glass_and_groups() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(400., 300.));
+        let (host, gpui_view): (Retained<NSView>, Retained<NSView>) = unsafe {
+            (
+                msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame],
+                msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame],
+            )
+        };
+        host.addSubview(&gpui_view);
+        let layout = |regions: &[LiquidGlassRegion], side| {
+            GlassLayout::new(regions, [], 2., [0., 0., 400., 300.], side)
+        };
+        let standalone = [region(1, 1, 0., None)];
+        let grouped = [region(2, 2, 120., Some(9)), region(3, 3, 240., Some(9))];
+        for regions in [&standalone[..], &grouped[..]] {
+            let mut glass = GlassHost::default();
+            with_disabled_actions(|| glass.sync(&layout(regions, DARK), &host, &gpui_view));
+            assert!(!glass.changes_shown(&layout(regions, DARK)));
+            assert!(glass.changes_shown(&layout(regions, BackdropAppearance::Light)));
+            glass.remove();
+        }
     }
 
     #[test]
