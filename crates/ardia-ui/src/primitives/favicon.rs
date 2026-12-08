@@ -634,7 +634,7 @@ fn pinned_tab_artwork(
         return live;
     };
     let artwork = matches!(live, Favicon::Image(_) | Favicon::Template { .. });
-    if ardia_state::engines::site_of(home) == ardia_state::engines::site_of(&tab.url) {
+    if at_pinned_site(home, &tab.url) {
         if artwork && !tab.live.loading {
             remember_pinned_home_favicon(&tab.id, home, dark, &live);
             return live;
@@ -644,6 +644,14 @@ fn pinned_tab_artwork(
     pinned_home_favicon(&tab.id, home, dark)
         .or_else(|| page_favicon_of(host, &tab.profile_id, home))
         .unwrap_or(live)
+}
+
+fn at_pinned_site(home: &str, url: &str) -> bool {
+    let web = |u: &str| u.starts_with("https://") || u.starts_with("http://");
+    if web(home) && web(url) {
+        return ardia_state::omnibox::url::host_of(home) == ardia_state::omnibox::url::host_of(url);
+    }
+    ardia_state::tabs::same_page_key(home, url)
 }
 
 pub fn tab_favicon_of(tab: &ardia_state::tabs::Tab) -> Favicon {
@@ -1486,6 +1494,46 @@ mod tests {
 
     fn png(byte: u8) -> Favicon {
         Favicon::Image(Arc::new(Image::from_bytes(ImageFormat::Png, vec![byte])))
+    }
+
+    #[test]
+    fn a_pinned_tile_counts_its_own_host_as_home_whatever_the_scheme_or_www() {
+        let host = crate::mock::MockUiHost::fresh();
+        let home = "https://calendar.example/week";
+        let mut tab = pinned_tab("pinned-host", home, "http://www.calendar.example/day");
+        let own = png(90);
+        let other = png(91);
+        pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref());
+        tab.url = "https://accounts.example/signin".to_owned();
+        assert_eq!(
+            pinned_tab_favicon(&tab, other, LIGHT, host.as_ref()),
+            own,
+            "the same host over http or with www is still the pinned site"
+        );
+    }
+
+    #[test]
+    fn a_pinned_tile_on_a_non_web_page_only_takes_the_pinned_page_itself_as_home() {
+        let host = crate::mock::MockUiHost::fresh();
+        let home = "file:///notes/home.html";
+        let mut tab = pinned_tab("pinned-file", home, "file:///notes/other.pdf");
+        let elsewhere = png(92);
+        let own = png(93);
+        let web = png(94);
+        pinned_tab_favicon(&tab, elsewhere.clone(), LIGHT, host.as_ref());
+        tab.url = "https://accounts.example/signin".to_owned();
+        assert_eq!(
+            pinned_tab_favicon(&tab, web.clone(), LIGHT, host.as_ref()),
+            web,
+            "another non-web page is never taken for the pinned page"
+        );
+        tab.url = home.to_owned();
+        pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref());
+        tab.url = "ardia://settings".to_owned();
+        assert_eq!(
+            pinned_tab_favicon(&tab, elsewhere, LIGHT, host.as_ref()),
+            own
+        );
     }
 
     #[test]

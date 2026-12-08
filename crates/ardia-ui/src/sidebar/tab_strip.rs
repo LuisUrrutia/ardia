@@ -23,7 +23,7 @@ use crate::primitives::glass_states::{
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
 use crate::sidebar::strip_layout::*;
-use crate::sidebar::tab_row::{drag_payload, row_id};
+use crate::sidebar::tab_row::{drag_payload, row_id, tile_drag_payload};
 use crate::window::chrome::{Chrome, TabDrag, TabDragGhost, tab_title};
 use crate::window::layout::Rect;
 
@@ -466,7 +466,11 @@ fn press_handlers_in(
     let drag_window = c.window.id.clone();
     let drag_split_members = split_members.clone();
     let ghost_window_id = c.window.id.clone();
-    let payload = drag_payload(c, tab);
+    let payload = if dock.is_some() {
+        tile_drag_payload(c, tab)
+    } else {
+        drag_payload(c, tab)
+    };
     let defer_pick = crate::sidebar::tab_row::shows_another_split(c, &tab.id);
     let deferred_pick = {
         let emit = c.emit.clone();

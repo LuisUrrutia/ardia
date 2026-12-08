@@ -31,7 +31,7 @@ use crate::sidebar::folders::{self, TileCell};
 use crate::sidebar::hover_card;
 use crate::sidebar::pinned_split::{self, SplitSeat, seat_rounded};
 use crate::sidebar::row_look;
-use crate::sidebar::tab_row::{drag_payload, row_id};
+use crate::sidebar::tab_row::{row_id, tile_drag_payload};
 use crate::window::chrome::{Chrome, TabDrag};
 
 pub const PINNED_GROUP_ID: u64 = 0x5049_4e4e_4544;
@@ -795,7 +795,7 @@ fn tile(
             let key = c.window.id.as_str().to_owned();
             move |event, _, _| drag::note_press(&key, event.position)
         })
-        .on_drag(drag_payload(c, tab), move |_, grab, window, cx| {
+        .on_drag(tile_drag_payload(c, tab), move |_, grab, window, cx| {
             drag::begin(&key, &id, DragKind::Tile, &begin_drops, grab, &ghost);
             if let Some((folder, members)) = &folder_drag {
                 drag::begin_folder(&key, folder, members.clone());
@@ -990,7 +990,7 @@ fn folder_tile(
                 .collect(),
         ));
         (
-            drag_payload(c, lead),
+            tile_drag_payload(c, lead),
             ghost,
             members.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
             DropContext::new(c),
