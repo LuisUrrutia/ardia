@@ -50,7 +50,7 @@ export function HostPill({ tab, dark, wash = null, shown, anchors = false, sampl
       <Animated.View testID="hostPillCentreGlyphs" collapsable={false} style={[styles.content, back.centreGlyphs]}>
       <Animated.View testID="hostPillContent" nativeID={ids?.face} collapsable={false} style={[styles.content, styles.contentRow, contentStyle]}>
       {wash ? <LoadWash testID="hostPillLoadWash" values={wash} tint={washTint} cornerRadius={capsule(hostPillLayout.height)} /> : null}
-      <AddressMenuTrigger tab={tab} onMore={onMore}>
+      <AddressMenuTrigger tab={tab} onMore={onMore} style={styles.address}>
         {({ onLongPress, screenReaderActions: menuActions }) => (
           <Pressable testID="hostPillButton" accessibilityRole="button" accessibilityLabel="Show Toolbar" accessibilityValue={{ text: spokenAddress(address) }} accessibilityState={{ busy }} accessibilityHint="Touch and hold for link options." {...screenReaderActions([{ name: "activate", run: onExpand }, ...menuActions])} onPress={onExpand} onLongPress={onLongPress} onPressIn={pressIn} onPressOut={pressOut} style={[styles.hit, pressedLook("text", pressed, false, rowPressed, reduceMotion)]}>
             <PlateInk>
@@ -138,6 +138,7 @@ const styles = StyleSheet.create({
   reach: { position: "absolute", left: -REACH.left, right: -REACH.right, top: -REACH.top, bottom: -REACH.bottom },
   content: { flex: 1 },
   contentRow: { flexDirection: "row", alignItems: "center" },
+  address: { flexShrink: 1 },
   hit: { height: hostPillLayout.height, flexDirection: "row", alignItems: "center", gap: hostPillLayout.spacing, paddingHorizontal: hostPillLayout.sideInset },
   host: { flexShrink: 1, fontSize: hostPillLayout.hostText, fontWeight: hostPillLayout.hostWeight },
 });
