@@ -37,7 +37,7 @@ export const DECK = {
   displayCornerRadius: 55,
 } as const;
 
-export const DECK_REDESIGN = { barReserve: 67, chromeGap: 21, minSafeBottom: 20, barAboveSafeBottom: 11, cardWidthRatio: 0.56, stepRatio: 0.33, pileEdge: 8 } as const;
+export const DECK_REDESIGN = { barReserve: 67, chromeGap: 21, barAboveSafeBottom: 11, cardWidthRatio: 0.56, stepRatio: 0.33, pileEdge: 8 } as const;
 
 export type DeckStack = "pile" | "arc";
 
@@ -72,8 +72,7 @@ export function deckBarCenterFromBottom(navigationInset: number, os: string = "a
 }
 
 export function redesignedBarCenterFromBottom(navigationInset: number, os: string = "android"): number {
-  if (os === "android") return floatingBarCenter(navigationInset, os);
-  return Math.max(navigationInset, DECK_REDESIGN.minSafeBottom) + DECK_REDESIGN.barAboveSafeBottom;
+  return floatingBarCenter(navigationInset, os);
 }
 
 function reach(peek: number, spacing: number): number {
