@@ -716,6 +716,14 @@ fn save_passwords_names_the_extension_that_can_keep_it_off(cx: &mut TestAppConte
             "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions."
         )
     );
+    host.set_profile_flags(
+        profile(&host),
+        crate::host::ProfileFlags {
+            passwords_offered: true,
+            ..crate::host::ProfileFlags::default()
+        },
+    );
+    assert_eq!(save_passwords_description(cx, handle), None);
 }
 
 #[gpui::test]
