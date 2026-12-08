@@ -248,5 +248,18 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('++hosted.focus_generation', release)
         self.assertIn('SetWaylandPageKeyboard(browser, false)', release)
 
+    def test_a_hosted_page_holds_the_full_screen_chromium_asks_for_until_it_leaves(self):
+        text = PATCH.read_text()
+        header = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.h')
+        self.assertIn('void SetFullscreen(bool fullscreen, int64_t target_display_id) override;', header)
+        body = patched_function(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc',
+                                'void WaylandHostedWindow::SetFullscreen(')
+        self.assertIn('fullscreen ? PlatformWindowState::kFullScreen', body)
+        self.assertIn(': PlatformWindowState::kNormal', body)
+        self.assertRegex(body, r'if \(previous == state\) \{\s*return;\s*\}')
+        self.assertLess(body.index('ForceApplyWindowStateDoNotUse(state);'),
+                        body.index('delegate()->OnWindowStateChanged(previous, state);'))
+        self.assertNotIn('xdg_toplevel', body)
+
 if __name__ == '__main__':
     unittest.main()
