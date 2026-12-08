@@ -1138,16 +1138,20 @@ impl BrowserWindowView {
         self.sync_split_empty(window, cx);
         let state = Arc::clone(&self.state);
         let own = self.window_id.clone();
-        self.natives.retain(
-            self.gpui_window,
-            |tab| {
-                let tab = tab.as_str();
-                state
-                    .tab(tab.strip_suffix(RETIRING_SUFFIX).unwrap_or(tab))
-                    .is_some_and(|t| t.window_id == own)
-            },
-            cx,
-        );
+        let keep_native = |tab: &TabId| {
+            let tab = tab.as_str();
+            state
+                .tab(tab.strip_suffix(RETIRING_SUFFIX).unwrap_or(tab))
+                .is_some_and(|t| t.window_id == own)
+        };
+        if self
+            .natives
+            .focused_slot(window, cx)
+            .is_some_and(|(tab, _)| !keep_native(&tab))
+        {
+            window.focus(&self.focus, cx);
+        }
+        self.natives.retain(self.gpui_window, keep_native, cx);
         self.drop_switch_hold_without_outgoing(cx);
         self.warmed_pages
             .retain(|tab, _| state.tab(tab.as_str()).is_some_and(|t| t.window_id == own));
