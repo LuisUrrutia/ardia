@@ -1083,6 +1083,10 @@ impl Shell {
             }
             return;
         }
+        let layer = crate::global_hotkey::live_shift_layer();
+        if ardia_ui::keybindings::set_shift_layer(layer.clone(), cx) {
+            cx.refresh_windows();
+        }
         if crate::menu_tracking::is_tracking() {
             self.menu_sync_deferred = true;
             return;
@@ -1105,10 +1109,6 @@ impl Shell {
         if routes_undo {
             titles.push(("undo", "Undo"));
             titles.push(("redo", "Redo"));
-        }
-        let layer = crate::global_hotkey::live_shift_layer();
-        if ardia_ui::keybindings::set_shift_layer(layer.clone(), cx) {
-            cx.refresh_windows();
         }
         let draws_its_own_menus = self.mode == ShellMode::Standalone;
         let initial_bar = draws_its_own_menus.then(|| native::menu_bar(&context));
@@ -2731,7 +2731,6 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
 
         use ardia_engine::{
             BrowserEngine, EngineEvent, MockBrowserEngine, PageScrollAck, ViewToken,
@@ -2769,23 +2768,49 @@ mod tests {
         let mock = Arc::new(MockBrowserEngine::started());
         let engine: Arc<dyn BrowserEngine> = mock.clone();
         let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        let wakes = Arc::new(AtomicUsize::new(0));
-        {
-            let wakes = Arc::clone(&wakes);
-            app.set_waker(move || {
-                wakes.fetch_add(1, Ordering::AcqRel);
-            });
-        }
+        let (sender, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+        app.set_waker(move || {
+            let _ = sender.unbounded_send(());
+        });
+        let mut take_wakes = move || {
+            let mut taken = 0;
+            while wakes.try_recv().is_ok() {
+                taken += 1;
+            }
+            taken
+        };
         crate::menu_tracking::install(&app);
         app.start();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
-        cx.update(|cx| {
-            let _ = shell.run_pump(cx);
-            let _ = shell.run_pump(cx);
-        });
+        fn settle(
+            cx: &mut gpui::TestAppContext,
+            shell: &mut super::Shell,
+            take_wakes: &mut dyn FnMut() -> usize,
+        ) {
+            for _ in 0..32 {
+                take_wakes();
+                let again = cx.update(|cx| shell.run_pump(cx));
+                if !again && take_wakes() == 0 {
+                    return;
+                }
+            }
+            panic!("the shell pump never settled");
+        }
+        settle(cx, &mut shell, &mut take_wakes);
         let initial_rebuilds = shell.menu_rebuilds();
         assert!(initial_rebuilds >= 1);
         assert!(!shell.menu_sync_deferred());
+
+        let live_layer = crate::global_hotkey::live_shift_layer();
+        let stale_layer = if live_layer == ardia_state::shortcuts::ShiftLayer::us() {
+            ardia_state::shortcuts::ShiftLayer::default()
+        } else {
+            ardia_state::shortcuts::ShiftLayer::us()
+        };
+        assert!(stale_layer != live_layer);
+        cx.update(|cx| {
+            ardia_ui::keybindings::set_shift_layer(stale_layer.clone(), cx);
+        });
 
         let tab = app.active_tab().expect("active tab");
         let engine_tab = app.engine_tab(&tab).expect("bound tab");
@@ -2808,9 +2833,7 @@ mod tests {
             tab: engine_tab,
             progress: 0.5,
         });
-        cx.update(|cx| {
-            let _ = shell.run_pump(cx);
-        });
+        settle(cx, &mut shell, &mut take_wakes);
         assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
         assert!(
             !shell.menu_sync_deferred(),
@@ -2830,14 +2853,16 @@ mod tests {
             from_sync: false,
         })
         .expect("settings updated");
-        app.effect(crate::ShellEffect::InstallMenu);
+        settle(cx, &mut shell, &mut take_wakes);
         cx.update(|cx| {
-            let _ = shell.run_pump(cx);
-            shell.sync_menu(cx);
             let installed = cx.get_menus().unwrap_or_default();
             assert!(
                 !menus_contain_title(&installed, "Deferred Menu Bookmark"),
                 "open native menu must not be replaced while tracking"
+            );
+            assert!(
+                ardia_ui::keybindings::shift_layer(cx) == live_layer,
+                "the GPUI shift layer must follow the keyboard while a native menu tracks"
             );
         });
         assert_eq!(
@@ -2847,22 +2872,19 @@ mod tests {
         );
         assert!(shell.menu_sync_deferred());
 
-        wakes.store(0, Ordering::Release);
         assert!(!crate::menu_tracking::note_end());
         assert_eq!(
-            wakes.load(Ordering::Acquire),
+            take_wakes(),
             0,
             "closing a nested submenu must not wake a menu flush"
         );
-        cx.update(|cx| {
-            let _ = shell.run_pump(cx);
-        });
+        settle(cx, &mut shell, &mut take_wakes);
         assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
         assert!(shell.menu_sync_deferred());
 
         assert!(crate::menu_tracking::note_end());
         assert!(
-            wakes.load(Ordering::Acquire) >= 1,
+            take_wakes() >= 1,
             "ending outermost menu tracking must wake the shell to flush deferred sync"
         );
         cx.update(|cx| {
@@ -2870,15 +2892,13 @@ mod tests {
             let installed = cx.get_menus().unwrap_or_default();
             assert!(
                 menus_contain_title(&installed, "Deferred Menu Bookmark"),
-                "deferred menu changes must install once tracking ends"
+                "the wake from the menu close alone must install the deferred change"
             );
         });
         assert_eq!(shell.menu_rebuilds(), initial_rebuilds + 1);
         assert!(!shell.menu_sync_deferred());
 
-        cx.update(|cx| {
-            let _ = shell.run_pump(cx);
-        });
+        settle(cx, &mut shell, &mut take_wakes);
         assert_eq!(
             shell.menu_rebuilds(),
             initial_rebuilds + 1,

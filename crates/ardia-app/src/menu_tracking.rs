@@ -40,8 +40,11 @@ pub(crate) fn note_begin() {
 
 pub(crate) fn note_end() -> bool {
     let (ended, coordinators) = TRACKING.with(|state| {
-        state.depth = state.depth.saturating_sub(1);
-        let ended = state.depth == 0;
+        let Some(depth) = state.depth.checked_sub(1) else {
+            return (false, Vec::new());
+        };
+        state.depth = depth;
+        let ended = depth == 0;
         let coordinators = if ended {
             state.coordinators.retain(|entry| entry.strong_count() > 0);
             state
@@ -193,7 +196,17 @@ mod tests {
         assert_eq!(closed.load(Ordering::Acquire), 1);
         assert_eq!(wakes.load(Ordering::Acquire), 1);
 
-        assert!(note_end(), "extra end at depth 0 must saturate cleanly");
+        assert!(!note_end(), "an unmatched end must not report a menu close");
+        assert!(!is_tracking());
+        assert_eq!(closed.load(Ordering::Acquire), 1);
+        assert_eq!(wakes.load(Ordering::Acquire), 1);
+
+        note_begin();
+        assert!(
+            is_tracking(),
+            "an unmatched end must not swallow the next begin"
+        );
+        assert!(note_end());
         assert!(!is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 2);
         assert_eq!(wakes.load(Ordering::Acquire), 2);
@@ -228,26 +241,38 @@ mod tests {
         };
         install(&coordinator);
 
-        let post = |name: &str| unsafe {
+        let menu = |title: &str| -> Retained<AnyObject> {
+            let title = NSString::from_str(title);
+            let allocated: objc2::rc::Allocated<AnyObject> =
+                unsafe { msg_send![class!(NSMenu), alloc] };
+            unsafe { msg_send![allocated, initWithTitle: &*title] }
+        };
+        let bar = menu("Main Menu");
+        let file = menu("File");
+        let post = |name: &str, sender: &AnyObject| unsafe {
             let center: Retained<AnyObject> =
                 msg_send![class!(NSNotificationCenter), defaultCenter];
             let name = NSString::from_str(name);
-            let nothing: *const AnyObject = std::ptr::null();
-            let _: () = msg_send![&*center, postNotificationName: &*name, object: nothing];
+            let _: () = msg_send![&*center, postNotificationName: &*name, object: sender];
         };
 
         assert!(!is_tracking());
-        post("NSMenuDidBeginTrackingNotification");
+        post("NSMenuDidEndTrackingNotification", &bar);
+        assert!(!is_tracking());
+        assert_eq!(closed.load(Ordering::Acquire), 0);
+        assert_eq!(wakes.load(Ordering::Acquire), 0);
+
+        post("NSMenuDidBeginTrackingNotification", &bar);
         assert!(is_tracking());
-        post("NSMenuDidBeginTrackingNotification");
+        post("NSMenuDidBeginTrackingNotification", &file);
         assert!(is_tracking());
 
-        post("NSMenuDidEndTrackingNotification");
+        post("NSMenuDidEndTrackingNotification", &file);
         assert!(is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 0);
         assert_eq!(wakes.load(Ordering::Acquire), 0);
 
-        post("NSMenuDidEndTrackingNotification");
+        post("NSMenuDidEndTrackingNotification", &bar);
         assert!(!is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 1);
         assert_eq!(wakes.load(Ordering::Acquire), 1);
