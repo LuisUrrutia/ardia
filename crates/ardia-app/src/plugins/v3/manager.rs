@@ -67,6 +67,13 @@ struct PushedPalette {
     revision: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IntactCacheEntry {
+    digest: String,
+    stamp: super::official::TreeStamp,
+    intact: bool,
+}
+
 pub struct Manager {
     config: ManagerConfig,
     env: Arc<dyn V3Env>,
@@ -88,6 +95,9 @@ pub struct Manager {
     programs: Arc<super::programs::Linker>,
     official_installs: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     official_transport: Mutex<Option<Arc<dyn crate::plugins::official::Download>>>,
+    intact_cache: Mutex<BTreeMap<String, IntactCacheEntry>>,
+    #[cfg(test)]
+    intact_hash_passes: AtomicUsize,
 }
 
 struct WorkGuard(Arc<Manager>);
@@ -143,12 +153,25 @@ impl Manager {
             programs,
             official_installs: Mutex::new(BTreeMap::new()),
             official_transport: Mutex::new(official_transport),
+            intact_cache: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            intact_hash_passes: AtomicUsize::new(0),
         })
     }
 
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.pending_work.load(Ordering::Acquire) == 0
+    }
+
+    #[cfg(test)]
+    pub fn intact_hash_passes(&self) -> usize {
+        self.intact_hash_passes.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub fn reset_intact_hash_passes(&self) {
+        self.intact_hash_passes.store(0, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -177,6 +200,7 @@ impl Manager {
     pub fn start(self: &Arc<Self>) {
         let started = Instant::now();
         self.discover();
+        self.warm_intact_cache();
         self.recover_parked();
         telemetry::took(Timing::Discovery, started.elapsed());
         let keep: BTreeSet<String> = self
