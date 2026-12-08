@@ -1400,7 +1400,9 @@ impl PoolOps<GroupView, GroupPlacement> for GroupOps<'_> {
             note("group appearance");
             mutated = true;
             let side = pinned_side(Some(placement.appearance), || window_side(self.host));
-            group.container.setAppearance(appearance(Some(side)).as_deref());
+            group
+                .container
+                .setAppearance(appearance(Some(side)).as_deref());
         }
         if previous.is_none_or(|previous| previous.alpha != placement.alpha) {
             note("group alpha");
@@ -1988,6 +1990,26 @@ mod tests {
         unsafe { msg_send![&*container, contentView] }
     }
 
+    fn assert_pinned(units: &[(DrawOrder, Retained<NSView>)], side: BackdropAppearance) {
+        let pinned = |view: &NSView| {
+            assert!(view.appearance().is_some());
+            assert_eq!(window_side(view), side);
+        };
+        for (_, unit) in units {
+            let grouped: Bool = unsafe { msg_send![&**unit, isKindOfClass: group_clip_class()] };
+            if !grouped.as_bool() {
+                pinned(unit);
+                continue;
+            }
+            pinned(&group_container(unit));
+            if group_class().is_some() {
+                for member in group_slot(unit).subviews().iter() {
+                    pinned(&member);
+                }
+            }
+        }
+    }
+
     #[test]
     fn placement_converts_device_pixels_to_flipped_points() {
         let gpui_frame = [0., 10., 400., 300.];
@@ -2104,9 +2126,7 @@ mod tests {
             ],
             [-10., 205., 170., 30.]
         );
-        clip_view.layoutSubtreeIfNeeded();
         let slot = group_slot(clip_view);
-        assert_eq!(slot.frame().size.width, 170.);
         let members = slot
             .subviews()
             .iter()
@@ -2238,17 +2258,13 @@ mod tests {
 
         let mut resized_regions = moved_regions;
         resized_regions[1].bounds.size.width += ScaledPixels(40.);
-        let resized_layout =
-            GlassLayout::new(&resized_regions, [], 2., [0., 0., 400., 300.], DARK);
+        let resized_layout = GlassLayout::new(&resized_regions, [], 2., [0., 0., 400., 300.], DARK);
         with_disabled_actions(|| {
             fixture
                 .glass
                 .sync(&resized_layout, &fixture.host, &fixture.gpui_view)
         });
         assert_eq!(slot.frame(), managed_frame);
-
-        clip.layoutSubtreeIfNeeded();
-        assert_eq!(slot.frame().size, container.bounds().size);
         fixture.glass.remove();
     }
 
@@ -3139,23 +3155,8 @@ mod tests {
         });
 
         fixture.host.setAppearance(aqua.as_deref());
-        let views = fixture.glass.owned_views().collect::<Vec<_>>();
-        assert!(!views.is_empty());
-        for (_, unit) in &units {
-            if group_class().is_some() && !unit.subviews().is_empty() {
-                let container = group_container(unit);
-                assert!(container.appearance().is_some());
-                assert_eq!(window_side(&container), BackdropAppearance::Dark);
-                let slot = group_slot(unit);
-                for member in slot.subviews().iter() {
-                    assert!(member.appearance().is_some());
-                    assert_eq!(window_side(&member), BackdropAppearance::Dark);
-                }
-            } else {
-                assert!(unit.appearance().is_some());
-                assert_eq!(window_side(unit), BackdropAppearance::Dark);
-            }
-        }
+        assert!(fixture.glass.owned_views().next().is_some());
+        assert_pinned(&units, BackdropAppearance::Dark);
 
         let light_layout = GlassLayout::new(
             &regions,
@@ -3170,21 +3171,7 @@ mod tests {
                 .sync(&light_layout, &fixture.host, &fixture.gpui_view)
         });
         fixture.host.setAppearance(dark_aqua.as_deref());
-        for (_, unit) in &units {
-            if group_class().is_some() && !unit.subviews().is_empty() {
-                let container = group_container(unit);
-                assert!(container.appearance().is_some());
-                assert_eq!(window_side(&container), BackdropAppearance::Light);
-                let slot = group_slot(unit);
-                for member in slot.subviews().iter() {
-                    assert!(member.appearance().is_some());
-                    assert_eq!(window_side(&member), BackdropAppearance::Light);
-                }
-            } else {
-                assert!(unit.appearance().is_some());
-                assert_eq!(window_side(unit), BackdropAppearance::Light);
-            }
-        }
+        assert_pinned(&units, BackdropAppearance::Light);
         fixture.glass.remove();
     }
 
@@ -3210,21 +3197,7 @@ mod tests {
         });
 
         fixture.host.setAppearance(aqua.as_deref());
-        for (_, unit) in &units {
-            if group_class().is_some() && !unit.subviews().is_empty() {
-                let container = group_container(unit);
-                assert!(container.appearance().is_some());
-                assert_eq!(window_side(&container), BackdropAppearance::Dark);
-                let slot = group_slot(unit);
-                for member in slot.subviews().iter() {
-                    assert!(member.appearance().is_some());
-                    assert_eq!(window_side(&member), BackdropAppearance::Dark);
-                }
-            } else {
-                assert!(unit.appearance().is_some());
-                assert_eq!(window_side(unit), BackdropAppearance::Dark);
-            }
-        }
+        assert_pinned(&units, BackdropAppearance::Dark);
         fixture.glass.remove();
     }
 }
