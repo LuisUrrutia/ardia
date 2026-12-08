@@ -2666,6 +2666,18 @@ pub fn removed_group(action: &Action, s: &BrowserState) -> Option<GroupId> {
         .map(|g| g.id.clone())
 }
 
+fn removed_groups(action: &Action, s: &BrowserState) -> Vec<GroupId> {
+    if let Action::TurnProfileIntoGroup { profile, .. } = action {
+        return s
+            .groups
+            .values()
+            .filter(|g| &g.profile_id == profile && g.pinned && g.parent_id.is_none())
+            .map(|g| g.id.clone())
+            .collect();
+    }
+    removed_group(action, s).into_iter().collect()
+}
+
 impl AppCoordinator {
     pub(crate) fn guard_shared_removal(&self, action: &Action) -> bool {
         if REMOVAL_CONFIRMED.with(std::cell::Cell::get)
@@ -2674,11 +2686,20 @@ impl AppCoordinator {
             return false;
         }
         let state = self.store.snapshot();
-        let Some(group) = removed_group(action, &state) else {
+        let candidates = removed_groups(action, &state);
+        if candidates.is_empty() {
             return false;
-        };
+        }
         let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(self) else {
             return self.hold_removal_until_folders_are_known(action);
+        };
+        let Some(group) = candidates
+            .iter()
+            .find(|g| shared_group_of(&state, &folders, g).is_some())
+            .or(candidates.first())
+            .cloned()
+        else {
+            return false;
         };
         if crate::close_warnings::warnings_paused() && folders.take_confirmed_removal(&group) {
             self.remove_confirmed(&folders, &group, action.clone());

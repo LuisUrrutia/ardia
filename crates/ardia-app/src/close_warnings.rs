@@ -164,6 +164,7 @@ pub fn may_warn(action: &Action) -> bool {
             | Action::MoveTabsToProfile { .. }
             | Action::DropTabsInProfile { .. }
             | Action::MoveGroupToProfile { .. }
+            | Action::TurnProfileIntoGroup { .. }
     )
 }
 
@@ -406,6 +407,30 @@ fn group_move_warning(
     })
 }
 
+fn turn_into_group_warning(
+    state: &BrowserState,
+    profile: &ProfileId,
+    into: &ProfileId,
+) -> Option<Warning> {
+    if !crosses_profiles(state, profile, into) {
+        return None;
+    }
+    let name = state.profile(into.as_str())?.name.as_str();
+    Some(Warning {
+        kind: WarningKind::MovingTabsToProfile,
+        window: state
+            .windows
+            .values()
+            .find(|w| &w.profile_id == profile)
+            .map(|w| w.id.clone()),
+        title: format!("Move Group to {name}?"),
+        message: MOVE_MESSAGE.to_owned(),
+        confirm: "Move Group".to_owned(),
+        suppression: MOVE_ASK_AGAIN,
+        closing: Vec::new(),
+    })
+}
+
 pub fn warning_for(state: &BrowserState, next: &BrowserState, action: &Action) -> Option<Warning> {
     match action {
         Action::CloseWindow { window } => window_warning(state, next, window),
@@ -415,6 +440,9 @@ pub fn warning_for(state: &BrowserState, next: &BrowserState, action: &Action) -
         | Action::DropTabsInProfile { tabs, profile, .. } => move_warning(state, tabs, profile),
         Action::MoveGroupToProfile { group, profile, .. } => {
             group_move_warning(state, group, profile)
+        }
+        Action::TurnProfileIntoGroup { profile, into } => {
+            turn_into_group_warning(state, profile, into)
         }
         _ => None,
     }

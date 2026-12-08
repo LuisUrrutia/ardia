@@ -225,6 +225,64 @@ fn a_folder_turned_into_a_profile_shares_its_data_and_keeps_its_order() {
     check_invariants(&w.state);
 }
 
+#[test]
+fn a_profile_turned_into_a_group_brings_everything_into_one_pinned_folder() {
+    let mut w = World::new();
+    let win = w.open();
+    let home = w.default_profile();
+    let work = work_profile(&mut w);
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work.clone(),
+    });
+    let app = w.open_tab(&win, "https://app.test/");
+    let row = w.open_tab(&win, "https://row.test/");
+    let c = w.open_tab(&win, "https://c.test/");
+    let d = w.open_tab(&win, "https://d.test/");
+    let open = w.open_tab(&win, "https://open.test/");
+    w.act(Action::PinTabs {
+        tabs: vec![app.clone()],
+        pin: Some(ardia_state::model::TabPin::TILE),
+    });
+    w.act(Action::DropPinnedRows {
+        tabs: vec![row.clone()],
+        before: None,
+    });
+    let docs = w
+        .act(Action::GroupTabs {
+            tabs: vec![c.clone(), d.clone()],
+            name: "Docs".into(),
+            pinned: false,
+        })
+        .group
+        .expect("docs");
+    w.act(Action::TurnProfileIntoGroup {
+        profile: work,
+        into: home.clone(),
+    });
+    for t in [&app, &row, &c, &d, &open] {
+        assert_eq!(w.state.tabs[t].profile_id, home, "{t} keeps its id");
+        assert!(w.state.tabs[t].pin.is_none());
+    }
+    assert!(!w.state.groups.contains_key(&docs));
+    let folder = w
+        .state
+        .groups
+        .values()
+        .find(|g| g.name == "Work")
+        .expect("the folder");
+    assert_eq!(folder.profile_id, home);
+    assert!(folder.pinned && folder.parent_id.is_none());
+    for t in [&app, &row, &c, &d, &open] {
+        assert!(folder.tab_ids.contains(t));
+    }
+    let nested = w.state.group_of(c.as_str()).expect("docs moves inside");
+    assert_eq!(nested.name, "Docs");
+    assert_eq!(nested.parent_id.as_ref(), Some(&folder.id));
+    assert_eq!(w.state.windows[&win].profile_id, home);
+    check_invariants(&w.state);
+}
+
 fn profile_order(
     w: &World,
     win: &ardia_state::WindowId,

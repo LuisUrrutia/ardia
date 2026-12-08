@@ -131,7 +131,7 @@ impl Tx<'_> {
         !rows.is_empty()
     }
 
-    fn home_pinned_members(&mut self, tabs: &[TabId]) {
+    pub(super) fn home_pinned_members(&mut self, tabs: &[TabId]) {
         for id in tabs {
             if let Some(t) = self.s.tabs.get(id)
                 && t.pin.is_none()

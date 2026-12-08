@@ -41,6 +41,31 @@ pub fn profile_item_menu(
                 .entry()
         })
         .collect();
+    let targets: Vec<MenuEntry> = state
+        .profile_order
+        .iter()
+        .filter(|id| *id != profile)
+        .filter_map(|id| state.profile(id.as_str()).map(|p| (id, p)))
+        .map(|(id, target)| {
+            MenuItem::new(format!("profile-into:{id}"), target.name.clone())
+                .swatch(Some(hsla(ardia_theme::profile_accent(target.look()))))
+                .msg(Msg::Store(Action::TurnProfileIntoGroup {
+                    profile: profile.clone(),
+                    into: id.clone(),
+                }))
+                .entry()
+        })
+        .collect();
+    let turning = if targets.is_empty() {
+        Vec::new()
+    } else {
+        vec![MenuEntry::submenu(
+            "profile-into",
+            "Turn into Group in",
+            Some(Icon::Folder),
+            targets,
+        )]
+    };
     sections(vec![
         vec![
             MenuItem::new("profile-rename", "Rename…")
@@ -57,6 +82,7 @@ pub fn profile_item_menu(
                 .entry(),
             MenuEntry::submenu("profile-color", "Color", Some(Icon::Palette), colors),
         ],
+        turning,
         vec![
             MenuItem::new("profile-settings", "Profile Settings…")
                 .icon(Icon::Gear)

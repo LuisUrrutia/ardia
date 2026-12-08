@@ -704,6 +704,9 @@ impl<'a> Tx<'a> {
                 place,
             } => self.move_group_to_profile(&group, &profile, background, place.as_ref()),
             Action::TurnGroupIntoProfile { group } => self.turn_group_into_profile(&group),
+            Action::TurnProfileIntoGroup { profile, into } => {
+                self.turn_profile_into_group(&profile, &into)
+            }
             Action::SplitTabs { tabs, orientation } => {
                 self.split_tabs(&tabs, orientation).map(|_| ())
             }

@@ -1695,6 +1695,10 @@ impl AppCoordinator {
             _ => None,
         };
         let arranged = self.arrangement_before(&action);
+        let emptied = match &action {
+            Action::TurnProfileIntoGroup { profile, .. } => Some(profile.clone()),
+            _ => None,
+        };
         let outcome = self.store.dispatch(action)?;
         if let Some(before) = arranged {
             self.remember_move(before);
@@ -1712,6 +1716,11 @@ impl AppCoordinator {
             ardia_telemetry::counts::add(field, by);
         }
         self.follow_through(intent, &outcome);
+        if let Some(profile) = emptied
+            && let Err(problem) = self.dispatch_action(Action::DeleteProfile { profile })
+        {
+            log::warn!("the profile turned into a group stayed: {problem}");
+        }
         self.retire_unloaded(&closing.unloaded);
         if self.side.is_owner() && self.is_started() {
             self.reconcile();

@@ -380,6 +380,10 @@ pub enum Action {
     TurnGroupIntoProfile {
         group: GroupId,
     },
+    TurnProfileIntoGroup {
+        profile: ProfileId,
+        into: ProfileId,
+    },
     SplitTabs {
         tabs: Vec<TabId>,
         orientation: Orientation,
