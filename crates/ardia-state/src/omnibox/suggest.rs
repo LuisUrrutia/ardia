@@ -985,7 +985,7 @@ pub fn build_suggestions(
                 s,
             };
             if by_segment {
-                let target = inline_target(&q, c).0.to_lowercase();
+                let target = inline_target(&q, c).0.trim_end_matches('/').to_lowercase();
                 let (visits, best) = segments.entry(target).or_insert((0, ranked.clone()));
                 *visits += u64::from(c.visits);
                 if s > best.s {
@@ -1671,6 +1671,23 @@ mod tests {
         );
         assert_eq!(result.completion, "beta/");
         assert_eq!(first_url(&result), Some("https://example.com/beta/"));
+    }
+
+    #[test]
+    fn a_folder_page_counts_its_own_visits_with_the_pages_under_it() {
+        let result = suggest_in(
+            "github.com/rust-lang/r",
+            &[
+                ("https://github.com/rust-lang/rust", 10),
+                ("https://github.com/rust-lang/rust/issues", 5),
+                ("https://github.com/rust-lang/rustlings/exercises", 12),
+            ],
+        );
+        assert_eq!(result.completion, "ust");
+        assert_eq!(
+            first_url(&result),
+            Some("https://github.com/rust-lang/rust")
+        );
     }
 
     #[test]
