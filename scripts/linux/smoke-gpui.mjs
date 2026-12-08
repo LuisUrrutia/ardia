@@ -980,6 +980,7 @@ export function texture({ width, pixels }, box) {
   }
   return pairs ? change / pairs : 0;
 }
+
 export const ESCAPE_KEYS = ["-s", "1000", "-k", "Escape"];
 
 export function libwaylandPaths(maps) {
