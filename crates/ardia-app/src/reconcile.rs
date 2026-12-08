@@ -1348,6 +1348,7 @@ impl AppCoordinator {
                 WindowTabs::Waiting
             };
         self.drop_stale_deferral(&window.id, window.active_tab());
+        let mut profile_activated: Option<TabId> = None;
         if let Some(engine_tab) = active {
             let (current, already_deferred) = {
                 let bridge = self.bridge.lock();
@@ -1394,7 +1395,7 @@ impl AppCoordinator {
                     );
                 } else {
                     self.bridge.lock().deferred_activate.remove(&window.id);
-                    self.activate_engine_tab(
+                    let shown = self.activate_engine_tab(
                         &window.id,
                         engine,
                         engine_window,
@@ -1403,6 +1404,9 @@ impl AppCoordinator {
                         current,
                         now,
                     );
+                    if shown && set {
+                        profile_activated = window.active_tab().cloned();
+                    }
                 }
             }
         }
@@ -1413,6 +1417,9 @@ impl AppCoordinator {
             .shown
             .insert(window.id.clone(), shown_now.clone())
             .unwrap_or_default();
+        if let Some(tab) = profile_activated {
+            self.ask_to_refocus_page(&tab);
+        }
         for (tab, engine_tab) in &live {
             if !before.contains(tab) {
                 let _ = engine.note_shown(*engine_tab, true);
@@ -3605,6 +3612,45 @@ mod little_frame_tests {
                 .active_tab(world.window.as_str())
                 .map(|t| t.id.clone()),
             Some(shown.0)
+        );
+    }
+
+    #[test]
+    fn switching_profiles_queues_a_refocus_for_the_newly_activated_profiles_page() {
+        let (app, _engine) = coordinator_with_backend(EngineBackend::Mac);
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .profile_id
+            .clone();
+        let work = create_profile(&app, "Work");
+        let home_tab = new_tab(&app, &window, "https://home.example/", Some(home.clone()));
+        pump_settled(&app);
+        switch_profile(&app, &window, &work);
+        let work_tab = new_tab(&app, &window, "https://work.example/", Some(work.clone()));
+        pump_settled(&app);
+        switch_profile(&app, &window, &home);
+        let _ = ardia_ui::UiHost::take_pages_to_refocus(app.as_ref(), &window);
+
+        switch_profile(&app, &window, &work);
+        assert_eq!(
+            ardia_ui::UiHost::take_pages_to_refocus(app.as_ref(), &window),
+            vec![work_tab],
+            "switching profiles queues an engine focus request for the new profile's active page"
+        );
+        assert!(
+            ardia_ui::UiHost::take_pages_to_refocus(app.as_ref(), &window).is_empty(),
+            "the queued refocus request is consumed once"
+        );
+
+        switch_profile(&app, &window, &home);
+        assert_eq!(
+            ardia_ui::UiHost::take_pages_to_refocus(app.as_ref(), &window),
+            vec![home_tab],
+            "switching back queues a refocus for the previous profile's active page"
         );
     }
 

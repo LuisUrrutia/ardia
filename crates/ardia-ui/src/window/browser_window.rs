@@ -1617,11 +1617,24 @@ impl BrowserWindowView {
             );
             return;
         }
+        let switching_profile = matches!(&msg, Msg::Store(Action::SwitchProfile { .. }));
+        if switching_profile && self.ui.rename.is_some() {
+            self.commit_rename(window, cx);
+        }
         if let Msg::Store(action) = &msg {
             note_nested_grouping(&self.state, action);
         }
         let Some(msg) = msg.deliver(&*self.host, Some(&self.window_id), cx) else {
             self.on_store(Topics::ALL, window, cx);
+            if switching_profile
+                && (!self.panel.is_open() || self.panel.is_hero())
+                && self.ui.rename.is_none()
+                && self.state.shown_peek(self.window_id.as_str()).is_none()
+                && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+                && !self.natives.holds_focus(window, cx)
+            {
+                self.refocus_page(window, cx);
+            }
             return;
         };
         match msg {
@@ -2005,7 +2018,7 @@ impl BrowserWindowView {
     fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_chrome_control = window.focused(cx).is_some_and(|focused| focused.tab_stop)
             && self.focus.contains_focused(window, cx);
-        if (self.focus.is_focused(window) || on_chrome_control)
+        if (window.focused(cx).is_none() || self.focus.is_focused(window) || on_chrome_control)
             && !self.panel.is_open()
             && self.ui.rename.is_none()
             && self.state.shown_peek(self.window_id.as_str()).is_none()

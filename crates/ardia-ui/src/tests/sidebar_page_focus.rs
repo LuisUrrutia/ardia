@@ -1,12 +1,29 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ardia_state::TabId;
+use ardia_state::{Action, ProfileId, TabId};
 use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 use super::support::{Browser, CLICK_REACH};
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
 
 const FRAME: Duration = Duration::from_micros(16_667);
+static NEXT_PAGE_VIEW: AtomicUsize = AtomicUsize::new(0x2000);
+
+fn attach_page(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    let raw = NEXT_PAGE_VIEW.fetch_add(0x10, Ordering::Relaxed);
+    browser.host.set_native_views(
+        tab.clone(),
+        Some(ardia_engine::NativeViewHandle(raw as *mut std::ffi::c_void)),
+        None,
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+}
+
+fn dot_selector(profile: &ProfileId) -> &'static str {
+    Box::leak(format!("profile-dot:{}", profile.as_str()).into_boxed_str())
+}
 
 fn frames(browser: &Browser, cx: &mut TestAppContext, count: usize) {
     for _ in 0..count {
@@ -208,4 +225,146 @@ fn a_press_away_from_a_rename_commits_it(cx: &mut TestAppContext) {
         "a press outside the rename field commits it, as the old OutsidePressArea did"
     );
     assert!(browser.bounds(cx, "rename-input").is_none());
+}
+
+#[gpui::test]
+fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let home_tab = browser.new_tab(cx, "https://home.example/");
+    attach_page(&browser, cx, &home_tab);
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    let work = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("work profile");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work.clone(),
+        },
+    );
+    let work_tab = browser.new_tab(cx, "https://work.example/");
+    attach_page(&browser, cx, &work_tab);
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: home.clone(),
+        },
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let retry = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 4;
+    frames(&browser, cx, retry);
+    assert!(
+        page_holds_focus(&browser, cx, &home_tab),
+        "the first profile's page has keyboard focus before switching"
+    );
+
+    let asks_before = browser.host.page_focus_asks().len();
+    press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), work_tab);
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "switching profiles via the sidebar footer leaves keyboard focus on the new profile's page"
+    );
+    let asks = browser.host.page_focus_asks().split_off(asks_before);
+    assert!(
+        asks.contains(&work_tab),
+        "switching profiles asks the engine to focus the new profile's page: {asks:?}"
+    );
+
+    let asks_before_same = browser.host.page_focus_asks().len();
+    press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
+    frames(&browser, cx, 4);
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "clicking the already-active profile dot keeps keyboard focus on its page"
+    );
+    let _ = asks_before_same;
+
+    let chrome_control = cx.update(|cx| cx.focus_handle().tab_stop(true));
+    browser
+        .handle
+        .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
+        .expect("the window is open");
+    press(&browser, cx, dot_selector(&home), 6.0, MouseButton::Left);
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), home_tab);
+    assert!(
+        page_holds_focus(&browser, cx, &home_tab),
+        "switching profiles via the footer moves keyboard focus to the new page even from a focused chrome control"
+    );
+
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    cx.executor().advance_clock(CLICK_REACH);
+    let row = browser
+        .bounds(cx, row_selector(&home_tab))
+        .expect("home row is on screen");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    for click_count in 1..=2 {
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: row.center(),
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: row.center(),
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        visual.run_until_parked();
+    }
+    assert!(
+        browser.bounds(cx, "rename-input").is_some(),
+        "double-clicking the home row opens its rename field"
+    );
+    browser.typed(cx, "Home Renamed");
+    frames(&browser, cx, 2);
+    let asks_before_rename_switch = browser.host.page_focus_asks().len();
+    press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), work_tab);
+    assert_eq!(
+        browser
+            .state()
+            .tab(home_tab.as_str())
+            .and_then(|t| t.custom_title.as_deref()),
+        Some("Home Renamed"),
+        "switching profiles commits an in-progress tab rename"
+    );
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "switching profiles from an open tab rename hands keyboard focus to the new profile's page"
+    );
+    let asks = browser
+        .host
+        .page_focus_asks()
+        .split_off(asks_before_rename_switch);
+    assert!(
+        asks.contains(&work_tab),
+        "switching profiles from an open rename asks the engine to focus the new profile's page: {asks:?}"
+    );
 }
