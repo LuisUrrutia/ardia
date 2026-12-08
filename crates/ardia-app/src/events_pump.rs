@@ -2584,7 +2584,6 @@ impl AppCoordinator {
             bridge.strip_follow.forget(&state_window);
             bridge.shown.remove(&state_window);
             bridge.window_profiles.remove(&state_window);
-            bridge.profile_switch_refocus.remove(&state_window);
             bridge.placeholders.remove(&state_window);
         }
         self.forget_closed_window(&state_window);

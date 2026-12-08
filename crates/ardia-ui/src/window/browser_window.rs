@@ -159,6 +159,7 @@ pub struct BrowserWindowView {
     extension_home_shown: Option<TabId>,
     clicked_page: Option<(TabId, String)>,
     rename_opened_by_press: bool,
+    rename_session: u64,
     title: String,
     toast_timers: HashMap<u64, Task<()>>,
     toast_armed: HashMap<u64, i64>,
@@ -556,6 +557,7 @@ impl BrowserWindowView {
             extension_home_shown: None,
             clicked_page: None,
             rename_opened_by_press: false,
+            rename_session: 0,
             title: String::new(),
             toast_timers: HashMap::new(),
             toast_armed: HashMap::new(),
@@ -1101,7 +1103,11 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::count("command_bar_closed_by_profile_switch");
                 cx.defer_in(window, |view, window, cx| view.close_panel(window, cx));
             }
-            let interrupted_rename = self.ui.rename.clone();
+            let interrupted_rename = self
+                .ui
+                .rename
+                .clone()
+                .map(|target| (target, self.rename_session));
             cx.defer_in(window, move |view, window, cx| {
                 view.give_keys_to_profile_page(interrupted_rename, window, cx)
             });
@@ -1211,7 +1217,7 @@ impl BrowserWindowView {
         }
         self.settle_focus(window, cx);
         self.follow_new_tab_linger(cx);
-        self.restore_page_focus(window, cx);
+        self.restore_page_focus(switched, window, cx);
         self.restore_focus_after_peek(window, cx);
         if quiet {
             self.card_pane.invalidate(cx);
@@ -2054,14 +2060,17 @@ impl BrowserWindowView {
 
     fn give_keys_to_profile_page(
         &mut self,
-        interrupted_rename: Option<RenameTarget>,
+        interrupted_rename: Option<(RenameTarget, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.removed {
             return;
         }
-        if interrupted_rename.is_some() && self.ui.rename == interrupted_rename {
+        if let Some((target, session)) = interrupted_rename
+            && self.ui.rename.as_ref() == Some(&target)
+            && self.rename_session == session
+        {
             self.commit_rename(window, cx);
         }
         let target = self.page_focus_target().map(|tab| tab.id.clone());
@@ -2079,15 +2088,18 @@ impl BrowserWindowView {
         });
         if page_has_keys
             || !self.chrome_free_for_page(window, cx)
-            || self.confirm_close
+            || self.prompt_holds_keys_over_switch()
             || (self.panel.is_open() && !self.panel.is_hero())
             || self.state.shown_peek(self.window_id.as_str()).is_some()
-            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
         {
             return;
         }
         ardia_telemetry::counts::count("page_focus_returns_after_profile_switch");
         self.refocus_page(window, cx);
+    }
+
+    fn prompt_holds_keys_over_switch(&self) -> bool {
+        self.confirm_close || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
     }
 
     fn pick_tab_into_group(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -2765,6 +2777,7 @@ impl BrowserWindowView {
         crate::primitives::text_input::focus_input(&self.rename_input, window, cx);
         self.rename_opened_by_press = true;
         cx.on_next_frame(window, |this, _, _| this.rename_opened_by_press = false);
+        self.rename_session = self.rename_session.wrapping_add(1);
         self.ui.rename = Some(target);
         cx.notify();
     }
@@ -3907,7 +3920,12 @@ impl BrowserWindowView {
         }));
     }
 
-    fn restore_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore_page_focus(
+        &mut self,
+        switched_profile: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let active = self.active_tab().map(|tab| tab.id.clone());
         if active == self.focus_tab {
             return;
@@ -3925,6 +3943,7 @@ impl BrowserWindowView {
         if self.focus_tab.is_some()
             && (!self.panel.is_open() || self.panel.is_hero())
             && self.state.shown_peek(self.window_id.as_str()).is_none()
+            && !(switched_profile && self.prompt_holds_keys_over_switch())
             && free
         {
             let restore = if webkit.is_some() {

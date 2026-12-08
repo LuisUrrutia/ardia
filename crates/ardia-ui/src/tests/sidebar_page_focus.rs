@@ -536,7 +536,7 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_profile_switch_leaves_keys_with_an_open_search_tabs_field(cx: &mut TestAppContext) {
+fn a_profile_switch_leaves_keys_with_search_tabs_or_a_close_prompt(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let home = browser
         .state()
@@ -574,7 +574,7 @@ fn a_profile_switch_leaves_keys_with_an_open_search_tabs_field(cx: &mut TestAppC
         cx,
         Action::SwitchProfile {
             window: browser.window.clone(),
-            profile: home,
+            profile: home.clone(),
         },
     );
     let retry = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 4;
@@ -615,5 +615,33 @@ fn a_profile_switch_leaves_keys_with_an_open_search_tabs_field(cx: &mut TestAppC
     assert!(
         search_has_keys,
         "the Search Tabs field still holds the keys after the switch"
+    );
+
+    crate::sidebar::search_tabs::close(browser.window.as_str());
+    browser
+        .handle
+        .update(cx, |view, window, cx| view.refocus_page(window, cx))
+        .expect("the window is open");
+    frames(&browser, cx, retry);
+    assert!(page_holds_focus(&browser, cx, &work_tab));
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.confirm_close = true;
+            cx.notify();
+        })
+        .expect("the window is open");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: home,
+        },
+    );
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), home_tab);
+    assert!(
+        !page_holds_focus(&browser, cx, &home_tab),
+        "a profile switch under an open close prompt leaves the keys with the prompt"
     );
 }

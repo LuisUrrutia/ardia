@@ -1392,7 +1392,6 @@ impl AppCoordinator {
                     self.defer_tab_switch(&window.id, engine_window, engine_tab, tab)
                 });
                 if let (Some(seq), Some(tab)) = (deferral, window.active_tab()) {
-                    self.bridge.lock().profile_switch_refocus.remove(&window.id);
                     self.note_front_tab(&window.id, tab);
                     let window_id = window.id.clone();
                     self.later_under(
@@ -1673,6 +1672,7 @@ impl AppCoordinator {
             std::time::Instant::now(),
         );
         if shown {
+            self.bridge.lock().profile_switch_refocus.remove(window_id);
             self.ask_to_refocus_page(&pending.2);
         }
     }
@@ -3053,6 +3053,7 @@ impl AppCoordinator {
         bridge.snapshots_pending.remove(window);
         bridge.pin_dialogs.remove(window);
         bridge.pages_to_refocus.remove(window);
+        bridge.profile_switch_refocus.remove(window);
     }
 }
 
