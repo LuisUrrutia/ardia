@@ -3304,7 +3304,11 @@ impl Render for TextInput {
         } else {
             crate::i18n::shared(self.placeholder.clone())
         };
-        let spoken = crate::i18n::shared(self.spoken_label().clone());
+        let spoken = if self.spoken_label.is_empty() {
+            placeholder.clone()
+        } else {
+            crate::i18n::shared(self.spoken_label.clone())
+        };
         let wraps = self.wraps();
         let line_height = if wraps {
             self.multiline_line_height
@@ -5206,5 +5210,60 @@ mod tests {
             })
         });
         assert_eq!(text_of(&input, cx), "one two\n");
+    }
+
+    #[gpui::test]
+    fn verbatim_placeholder_preserves_a11y_label_and_placeholder_in_chinese(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field(cx, false);
+        cx.update(|window, _| window.activate_a11y_for_tests());
+        crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+            input.update(cx, |i, cx| {
+                i.set_verbatim_placeholder(true);
+                i.set_placeholder("Ask", cx);
+            });
+            cx.refresh().expect("refresh");
+            cx.run_until_parked();
+            let (label, placeholder) = cx.update(|window, _| {
+                let tree = window
+                    .a11y_tree_for_tests()
+                    .expect("a11y tree when enabled");
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == gpui::accesskit::Role::TextInput)
+                    .expect("text input accessibility node");
+                (
+                    node.label().map(str::to_owned),
+                    node.placeholder().map(str::to_owned),
+                )
+            });
+            assert_eq!(label.as_deref(), Some("Ask"));
+            assert_eq!(placeholder.as_deref(), Some("Ask"));
+
+            input.update(cx, |i, cx| {
+                i.set_verbatim_placeholder(false);
+                i.set_placeholder("Ask", cx);
+            });
+            cx.refresh().expect("refresh");
+            cx.run_until_parked();
+            let (label, placeholder) = cx.update(|window, _| {
+                let tree = window
+                    .a11y_tree_for_tests()
+                    .expect("a11y tree when enabled");
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == gpui::accesskit::Role::TextInput)
+                    .expect("text input accessibility node");
+                (
+                    node.label().map(str::to_owned),
+                    node.placeholder().map(str::to_owned),
+                )
+            });
+            assert_eq!(label.as_deref(), Some("询问"));
+            assert_eq!(placeholder.as_deref(), Some("询问"));
+        });
     }
 }
