@@ -2,6 +2,7 @@ pub mod alert;
 pub mod bookmarks_bar;
 pub mod chrome_slots;
 pub mod content;
+pub mod file_prompt;
 pub mod host;
 pub mod host_data;
 pub mod icon_picker;
@@ -18,6 +19,7 @@ pub mod ntp;
 pub mod omnibox;
 pub mod onboarding;
 pub mod pages;
+pub mod platform_copy;
 pub mod plugins;
 pub mod popovers;
 pub mod press_telemetry;
@@ -51,7 +53,7 @@ pub use host::{
     DownloadSettings, HostTabView, LoginItemState, NativeMenuItem, OnboardingRecord,
     OnboardingSystem, OnboardingSystemChoice, OpenWindowTarget, PageCommand, PluginRow,
     ProfileFlagKind, ProfileFlags, TextPrompt, ThemePresetEvent, UiHost, UtilityWindowKind,
-    WindowCorner, bind_global_keybindings,
+    WindowCorner, bind_global_keybindings, prompt_confirmation,
 };
 pub use mock::{HostCall, MockUiHost};
 pub use pages::InternalPage;
@@ -252,6 +254,20 @@ pub fn bring_forward_utility(handle: AnyWindowHandle, activate: bool, cx: &mut A
             }
         })
         .is_ok()
+}
+
+pub fn open_plugin_inspector_window(cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+    let options = utility_options(
+        plugins::inspector::TITLE,
+        UtilityPlacement::centered(plugins::inspector::SIZE),
+        plugins::inspector::MIN_SIZE,
+        true,
+        cx,
+    );
+    let handle = cx.open_window(options, |_, cx| {
+        cx.new(plugins::inspector::PluginInspectorView::new)
+    })?;
+    Ok(handle.into())
 }
 
 pub fn open_import_window(host: Arc<dyn UiHost>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {

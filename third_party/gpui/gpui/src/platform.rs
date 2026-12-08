@@ -1494,6 +1494,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         true
     }
     #[allow(missing_docs)]
+    fn shades_foreign_windows(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
+    #[allow(missing_docs)]
     fn wake_native_view_behind(
         &self,
         _id: crate::NativeViewId,
@@ -3376,6 +3382,17 @@ impl PromptButton {
     }
 }
 
+#[allow(missing_docs)]
+pub fn default_prompt_answer(level: PromptLevel, answers: &[PromptButton]) -> usize {
+    match level {
+        PromptLevel::Critical => answers
+            .iter()
+            .position(PromptButton::is_cancel)
+            .unwrap_or(0),
+        PromptLevel::Info | PromptLevel::Warning => 0,
+    }
+}
+
 impl From<&str> for PromptButton {
     fn from(value: &str) -> Self {
         match value.to_lowercase().as_str() {
@@ -4507,5 +4524,24 @@ mod tests {
     #[test]
     fn test_window_button_layout_parse_all_invalid() {
         assert!(WindowButtonLayout::parse("asdfghjkl").is_err());
+    }
+}
+
+#[cfg(test)]
+mod prompt_answer_tests {
+    use super::*;
+
+    #[test]
+    fn enter_picks_cancel_on_a_critical_prompt_and_the_first_answer_otherwise() {
+        let destructive = [PromptButton::ok("Remove"), PromptButton::cancel("Cancel")];
+        assert_eq!(
+            default_prompt_answer(PromptLevel::Critical, &destructive),
+            1
+        );
+        assert_eq!(default_prompt_answer(PromptLevel::Warning, &destructive), 0);
+        assert_eq!(default_prompt_answer(PromptLevel::Info, &destructive), 0);
+        let no_cancel = [PromptButton::ok("Delete"), PromptButton::new("Keep")];
+        assert_eq!(default_prompt_answer(PromptLevel::Critical, &no_cancel), 0);
+        assert_eq!(default_prompt_answer(PromptLevel::Critical, &[]), 0);
     }
 }

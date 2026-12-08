@@ -628,7 +628,10 @@ pub fn site_controls_panel(
             "tv.and.mediabox",
             "Cast…",
             false,
-            close_then(c, vec![Msg::Cast(tab.id.clone())]),
+            close_then(
+                c,
+                vec![Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))],
+            ),
         ));
     }
     let columns = grid_columns(tiles.len());
@@ -787,7 +790,10 @@ pub fn site_controls_panel(
             body.push(
                 PanelRow::new("site-cast-row", "Cast…")
                     .icon("tv.and.mediabox")
-                    .on_click(close_then(c, vec![Msg::Cast(tab.id.clone())]))
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))],
+                    ))
                     .render(c),
             );
         }
@@ -804,6 +810,23 @@ pub fn site_controls_panel(
                     vec![Msg::Site(SiteMsg::TogglePageEngine(tab.id.clone()))],
                 ))
                 .render(c),
+            );
+        }
+        if origin.is_some()
+            && page_engine == ardia_state::model::PageEngine::Chromium
+            && !tab.profile_id.is_incognito()
+        {
+            body.push(
+                PanelRow::new("site-install-app", "Install Page as App…")
+                    .icon("square.and.arrow.down.on.square")
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Command(SharedString::from(format!(
+                            "installPageAsApp:{}",
+                            tab.id
+                        )))],
+                    ))
+                    .render(c),
             );
         }
         if origin.is_some() {
