@@ -188,10 +188,25 @@ impl BackdropGlobals {
                 (),
             ));
         }
-        let pixel = shm_pixel(rgb);
+        self.shm_pixel(shm_pixel(rgb), wl_shm::Format::Xrgb8888, qh)
+    }
+
+    fn clear_pixel(&self, qh: &QueueHandle<WaylandClientStatePtr>) -> Option<wl_buffer::WlBuffer> {
+        if let Some(single_pixel_buffer) = &self.single_pixel_buffer {
+            return Some(single_pixel_buffer.create_u32_rgba_buffer(0, 0, 0, 0, qh, ()));
+        }
+        self.shm_pixel([0; 4], wl_shm::Format::Argb8888, qh)
+    }
+
+    fn shm_pixel(
+        &self,
+        pixel: [u8; 4],
+        format: wl_shm::Format,
+        qh: &QueueHandle<WaylandClientStatePtr>,
+    ) -> Option<wl_buffer::WlBuffer> {
         let fd = shm_file(&pixel).log_err()?;
         let pool = self.shm.create_pool(fd.as_fd(), pixel.len() as i32, qh, ());
-        let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, qh, ());
+        let buffer = pool.create_buffer(0, 1, 1, 4, format, qh, ());
         pool.destroy();
         Some(buffer)
     }
@@ -231,6 +246,21 @@ impl Backdrop {
         if let Some((buffer, _)) = self.buffer {
             buffer.destroy();
         }
+    }
+}
+
+struct InputStop {
+    surface: wl_surface::WlSurface,
+    subsurface: wl_subsurface::WlSubsurface,
+    buffer: wl_buffer::WlBuffer,
+    mapped: bool,
+}
+
+impl InputStop {
+    fn destroy(self) {
+        self.subsurface.destroy();
+        self.surface.destroy();
+        self.buffer.destroy();
     }
 }
 
@@ -417,6 +447,7 @@ pub(crate) struct WaylandNativeViews {
     host: Option<Rc<dyn HostLoop>>,
     backdrop_globals: Option<BackdropGlobals>,
     backdrop: RefCell<Option<Backdrop>>,
+    input_stop: RefCell<Option<InputStop>>,
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
     focused: Cell<Option<NativeViewId>>,
@@ -461,6 +492,7 @@ impl WaylandNativeViews {
             host,
             backdrop_globals,
             backdrop: RefCell::default(),
+            input_stop: RefCell::default(),
             views: RefCell::default(),
             stacked: RefCell::default(),
             focused: Cell::new(None),
@@ -672,6 +704,9 @@ impl WaylandNativeViews {
         if let Some(backdrop) = self.backdrop.borrow_mut().take() {
             backdrop.destroy();
         }
+        if let Some(input_stop) = self.input_stop.borrow_mut().take() {
+            input_stop.destroy();
+        }
     }
 
     pub(crate) fn has_views(&self) -> bool {
@@ -798,6 +833,7 @@ impl WaylandNativeViews {
     pub(crate) fn place(&self, scene: &Scene) -> Vec<NativeViewId> {
         if self.views.borrow().is_empty() {
             self.place_backdrop(None, Hsla::default());
+            self.place_input_stop(false);
             return Vec::new();
         }
         self.place_pages(self.page_placements(scene))
@@ -887,6 +923,7 @@ impl WaylandNativeViews {
         }
         let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
         let backdrop_created = self.place_backdrop(area, background.unwrap_or_default());
+        let input_stop_created = self.place_input_stop(area.is_some());
         let mut mapped_a_page = false;
         for attached in self.views.borrow_mut().iter_mut() {
             if let (Some(placement), None) = (attached.placement, &attached.subsurface) {
@@ -897,7 +934,11 @@ impl WaylandNativeViews {
                 mapped_a_page = true;
             }
         }
-        if backdrop_created || mapped_a_page || *self.stacked.borrow() != shown_order {
+        if backdrop_created
+            || input_stop_created
+            || mapped_a_page
+            || *self.stacked.borrow() != shown_order
+        {
             if let Some(backdrop) = self.backdrop.borrow().as_ref() {
                 backdrop.subsurface.place_below(&self.parent);
             }
@@ -912,9 +953,52 @@ impl WaylandNativeViews {
                     subsurface.place_below(&self.parent);
                 }
             }
+            if let Some(input_stop) = self.input_stop.borrow().as_ref() {
+                input_stop.subsurface.place_below(&self.parent);
+            }
             *self.stacked.borrow_mut() = shown_order.clone();
         }
         shown_order
+    }
+
+    fn place_input_stop(&self, pages_shown: bool) -> bool {
+        let (Some(globals), Some(subcompositor)) = (&self.backdrop_globals, &self.subcompositor)
+        else {
+            return false;
+        };
+        let mut input_stop = self.input_stop.borrow_mut();
+        let created = input_stop.is_none() && pages_shown;
+        if created {
+            let Some(buffer) = globals.clear_pixel(&self.qh) else {
+                return false;
+            };
+            let surface = globals.compositor.create_surface(&self.qh, ());
+            let subsurface = subcompositor.get_subsurface(&surface, &self.parent, &self.qh, ());
+            subsurface.set_sync();
+            let no_input = globals.compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&no_input));
+            no_input.destroy();
+            *input_stop = Some(InputStop {
+                surface,
+                subsurface,
+                buffer,
+                mapped: false,
+            });
+        }
+        let Some(input_stop) = input_stop.as_mut() else {
+            return false;
+        };
+        if input_stop.mapped != pages_shown {
+            input_stop
+                .surface
+                .attach(pages_shown.then_some(&input_stop.buffer), 0, 0);
+            if pages_shown {
+                input_stop.surface.damage(0, 0, 1, 1);
+            }
+            input_stop.surface.commit();
+            input_stop.mapped = pages_shown;
+        }
+        created
     }
 
     fn place_backdrop(&self, area: Option<Bounds<i32>>, background: Hsla) -> bool {
@@ -1819,6 +1903,168 @@ mod tests {
             [true, false, true, false],
             "the backdrop drops its pixel while no page shows and takes it back after"
         );
+    }
+
+    struct SurfaceTree {
+        surfaces: std::collections::HashSet<u32>,
+        regions: std::collections::HashSet<u32>,
+        regions_with_area: std::collections::HashSet<u32>,
+        subsurfaces: HashMap<u32, u32>,
+        input: HashMap<u32, u32>,
+        attached: HashMap<u32, bool>,
+        stack: Vec<u32>,
+    }
+
+    impl SurfaceTree {
+        fn replay(
+            requests: &[(u32, u32, Vec<u32>)],
+            compositor: u32,
+            subcompositor: u32,
+            parent: u32,
+        ) -> Self {
+            let mut tree = Self {
+                surfaces: std::collections::HashSet::new(),
+                regions: std::collections::HashSet::new(),
+                regions_with_area: std::collections::HashSet::new(),
+                subsurfaces: HashMap::new(),
+                input: HashMap::new(),
+                attached: HashMap::new(),
+                stack: vec![parent],
+            };
+            for (object, opcode, args) in requests {
+                let (object, opcode) = (*object, *opcode);
+                if object == compositor && opcode == 0 {
+                    tree.surfaces.insert(args[0]);
+                } else if object == compositor && opcode == 1 {
+                    tree.regions.insert(args[0]);
+                } else if object == subcompositor && opcode == 1 {
+                    tree.subsurfaces.insert(args[0], args[1]);
+                    tree.stack.push(args[1]);
+                } else if tree.regions.contains(&object) && opcode == 1 {
+                    tree.regions_with_area.insert(object);
+                } else if let Some(&surface) = tree.subsurfaces.get(&object) {
+                    match opcode {
+                        0 => tree.stack.retain(|stacked| *stacked != surface),
+                        3 => {
+                            tree.stack.retain(|stacked| *stacked != surface);
+                            let sibling = tree
+                                .stack
+                                .iter()
+                                .position(|stacked| *stacked == args[0])
+                                .expect("placed below a surface in the same tree");
+                            tree.stack.insert(sibling, surface);
+                        }
+                        _ => {}
+                    }
+                } else if tree.surfaces.contains(&object) {
+                    match opcode {
+                        1 => {
+                            tree.attached.insert(object, args[0] != 0);
+                        }
+                        5 if args[0] == 0 => {
+                            tree.input.remove(&object);
+                        }
+                        5 => {
+                            tree.input.insert(object, args[0]);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            tree
+        }
+
+        fn smithay_surface_under(
+            &self,
+            parent: u32,
+            drawn_by_chromium: &[u32],
+            window_takes_point: bool,
+        ) -> Option<u32> {
+            let mut found = None;
+            for &surface in self.stack.iter().rev() {
+                if surface == parent {
+                    if window_takes_point {
+                        found = Some(parent);
+                    }
+                    continue;
+                }
+                let mapped = drawn_by_chromium.contains(&surface)
+                    || self.attached.get(&surface) == Some(&true);
+                if !mapped {
+                    continue;
+                }
+                let takes_point = self
+                    .input
+                    .get(&surface)
+                    .is_none_or(|region| self.regions_with_area.contains(region));
+                if takes_point {
+                    found = Some(surface);
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            found
+        }
+    }
+
+    #[test]
+    fn a_press_the_window_takes_over_a_page_never_falls_through_to_the_page_beneath() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let registry_queue = connection.new_event_queue::<RegistryOnly>();
+        let queue = connection.new_event_queue::<WaylandClientStatePtr>();
+        let qh = queue.handle();
+        let registry = connection
+            .display()
+            .get_registry(&registry_queue.handle(), ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
+        let subcompositor: wl_subcompositor::WlSubcompositor = registry.bind(2, 1, &qh, ());
+        let viewporter: wp_viewporter::WpViewporter = registry.bind(3, 1, &qh, ());
+        let shm: wl_shm::WlShm = registry.bind(4, 1, &qh, ());
+        let parent = compositor.create_surface(&qh, ());
+        let page = compositor.create_surface(&qh, ());
+        let views = WaylandNativeViews::new(
+            connection.clone(),
+            parent.clone(),
+            Some(subcompositor.clone()),
+            qh,
+            None,
+            Some(BackdropGlobals {
+                compositor: compositor.clone(),
+                viewporter,
+                single_pixel_buffer: None,
+                shm,
+            }),
+        );
+        let id = NativeViewId::for_test(1);
+        let attachment = views
+            .attach(id, NonNull::new(page.id().as_ptr().cast()).unwrap())
+            .unwrap();
+        let (compositor, subcompositor) = (
+            compositor.id().protocol_id(),
+            subcompositor.id().protocol_id(),
+        );
+        let (parent, page) = (parent.id().protocol_id(), page.id().protocol_id());
+        let mut requests = Vec::new();
+        for showing in 0..2 {
+            views.place_pages(placed_at(id, 800));
+            connection.flush().unwrap();
+            requests.extend(requests_sent(&mut server));
+            let tree = SurfaceTree::replay(&requests, compositor, subcompositor, parent);
+            assert_eq!(
+                tree.smithay_surface_under(parent, &[page], true),
+                Some(parent),
+                "showing {showing}: a menu drawn over the page takes the press on niri"
+            );
+            assert_eq!(
+                tree.smithay_surface_under(parent, &[page], false),
+                Some(page),
+                "showing {showing}: the page still takes a press through its hole"
+            );
+            views.place_pages(Vec::new());
+        }
+        drop(attachment);
     }
 
     #[test]
