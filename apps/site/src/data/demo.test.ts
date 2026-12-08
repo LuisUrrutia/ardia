@@ -14,24 +14,35 @@ test("public /demo/ serves the GPUI WASM demo without a redirect page shadowing 
   assert.equal(existsSync(new URL(`public/demo/${wasmMatch[1]}`, site)), false);
 });
 
-test("nginx proxies the content-hashed GPUI demo WASM with redirect handling and large header buffers", () => {
+test("nginx caches and throttles the exact GPUI demo WASM before contacting GitHub", () => {
   const html = readFileSync(new URL("public/demo/index.html", site), "utf8");
   const wasmName = html.match(/module_or_path:\s*"\.\/(ardia_web_demo_bg\.[0-9a-f]{8}\.wasm)"/)?.[1];
   assert.ok(wasmName);
+  const escaped = wasmName.replaceAll(".", "\\.");
 
   const nginx = readFileSync(new URL("infra/site/nginx.conf", root), "utf8");
-  const locationMatch = nginx.match(/location ~ "\^\/demo\/\(\?<demo_wasm>([^"]+?)\)\$" \{(.*?)\n  \}/s);
-  assert.ok(locationMatch, "demo wasm regex location in infra/site/nginx.conf");
-  assert.match(wasmName, new RegExp(`^${locationMatch[1]}$`));
-  assert.match(locationMatch[2], /proxy_buffer_size 16k;/);
-  assert.match(locationMatch[2], /error_page 301 302 307 = @demo_wasm_redirect;/);
+  const publicMatch = nginx.match(new RegExp(`location = /demo/${escaped} \\{(.*?)\\n  \\}`, "s"));
+  assert.ok(publicMatch, `exact public location for /demo/${wasmName} in infra/site/nginx.conf`);
+  assert.match(publicMatch[1], /limit_req zone=demo_wasm_req\b/);
+  assert.match(publicMatch[1], /proxy_cache demo_wasm;/);
+  assert.match(publicMatch[1], /proxy_cache_use_stale error timeout updating/);
+  assert.match(publicMatch[1], /add_header Content-Type application\/wasm;/);
+
+  const escapedLiteral = wasmName.replaceAll(".", "\\\\.");
+  const fetchMatch = nginx.match(new RegExp(`location ~ "\\^/_demo_wasm_fetch/\\(\\?<demo_wasm>${escapedLiteral}\\(\\?:\\\\\\.gz\\)\\?\\)\\$" \\{(.*?)\\n  \\}`, "s"));
+  assert.ok(fetchMatch, "internal loopback fetch location in infra/site/nginx.conf");
+  assert.match(fetchMatch[1], /allow 127\.0\.0\.1;/);
+  assert.match(fetchMatch[1], /deny all;/);
+  assert.match(fetchMatch[1], /proxy_buffer_size 16k;/);
+  assert.match(fetchMatch[1], /error_page 301 302 307 = @demo_wasm_redirect;/);
 
   const redirectMatch = nginx.match(/location @demo_wasm_redirect \{(.*?)\n  \}/s);
   assert.ok(redirectMatch, "@demo_wasm_redirect location in infra/site/nginx.conf");
   assert.match(redirectMatch[1], /set \$saved_redirect_location '\$upstream_http_location';/);
-  assert.match(redirectMatch[1], /proxy_cache demo_wasm;/);
-  assert.match(redirectMatch[1], /add_header Content-Type application\/wasm;/);
 
   const deploy = readFileSync(new URL("infra/site/deploy.sh", root), "utf8");
   assert.match(deploy, /--exclude 'demo\/\*\.wasm'/);
+
+  const astroConfig = readFileSync(new URL("astro.config.mjs", site), "utf8");
+  assert.match(astroConfig, /demoWasmProxy/);
 });
