@@ -1730,11 +1730,9 @@ impl AppCoordinator {
         match intent {
             Intent::None => {}
             Intent::ShowsProfile => self.password_app_profile_shown(),
-            Intent::MayReopenWindow => {
-                if matches!(
-                    outcome.reopened,
-                    Some(ardia_state::actions::Reopened::Window(_))
-                ) {
+            Intent::MayRevealProfile(before) => {
+                let after = self.store.read(crate::password_app_pairing::shown_profiles);
+                if after.iter().any(|profile| !before.contains(profile)) {
                     self.password_app_profile_shown();
                 }
             }
@@ -3925,7 +3923,7 @@ enum Intent {
         previous_engine: Option<EngineProfileId>,
     },
     ShowsProfile,
-    MayReopenWindow,
+    MayRevealProfile(Vec<ProfileId>),
 }
 
 impl Intent {
@@ -3935,7 +3933,11 @@ impl Intent {
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
-            Action::ReopenClosed { .. } | Action::RestoreClosed { .. } => Intent::MayReopenWindow,
+            Action::ReopenClosed { .. } | Action::RestoreClosed { .. } => Intent::MayRevealProfile(
+                coordinator
+                    .store
+                    .read(crate::password_app_pairing::shown_profiles),
+            ),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
                 let folder = crate::reconcile::canonical_profile_folder(&state, profile);

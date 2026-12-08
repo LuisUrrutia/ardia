@@ -1487,11 +1487,7 @@ pub fn in_applications_folder() -> bool {
 }
 
 pub fn linux_allow_script(dir: &str, as_root: bool) -> String {
-    let own_dir = if as_root {
-        " && chown root:root \"$d\""
-    } else {
-        ""
-    };
+    let own_dir = if as_root { " -o root -g root" } else { "" };
     let own_file = if as_root {
         "chown root:root \"$f\" && "
     } else {
@@ -1501,12 +1497,9 @@ pub fn linux_allow_script(dir: &str, as_root: bool) -> String {
         "d={dir}; f=$d/{LINUX_ALLOWED_BROWSERS_FILE}; u=$(id -u) || exit 1; \
          refuse() {{ echo \"refusing $1\" >&2; exit 1; }}; \
          safe() {{ [ \"$(find \"$1\" -prune -type \"$2\" -user \"$u\" ! -perm -020 ! -perm -002 -links \"$3\" -print)\" = \"$1\" ]; }}; \
-         if [ -L \"$d\" ] || {{ [ -e \"$d\" ] && [ ! -d \"$d\" ]; }}; then refuse \"$d\"; fi; \
-         trusted=0; if [ -d \"$d\" ] && safe \"$d\" d +0; then trusted=1; fi; \
-         install -d -m 0755 \"$d\"{own_dir} && chmod 0755 \"$d\" || refuse \"$d\"; \
-         if [ -L \"$d\" ] || [ ! -d \"$d\" ]; then refuse \"$d\"; fi; \
-         if [ -L \"$f\" ] || [ -e \"$f\" ]; then \
-         [ \"$trusted\" = 1 ] && safe \"$f\" f 1 || refuse \"$f\"; fi; \
+         if [ -L \"$d\" ] || [ -e \"$d\" ]; then safe \"$d\" d +0 || refuse \"$d\"; \
+         else install -d{own_dir} -m 0755 \"$d\" && safe \"$d\" d +0 || refuse \"$d\"; fi; \
+         if [ -L \"$f\" ] || [ -e \"$f\" ]; then safe \"$f\" f 1 || refuse \"$f\"; fi; \
          touch \"$f\" && \
          if ! grep -qx {LINUX_BROWSER_NAME} \"$f\"; then \
          if [ -s \"$f\" ] && [ \"$(tail -c 1 \"$f\" | od -An -tx1 | tr -d \" \\n\")\" != 0a ]; then echo >> \"$f\"; fi; \
@@ -1907,16 +1900,16 @@ mod tests {
         let command = linux_allow_command();
         assert!(command.starts_with("sudo sh -c 'd=/etc/1password; "));
         assert!(command.ends_with("chown root:root \"$f\" && chmod 0644 \"$f\"'"));
+        assert!(command.contains("install -d -o root -g root -m 0755 \"$d\""));
         assert!(
-            command.contains(
-                "install -d -m 0755 \"$d\" && chown root:root \"$d\" && chmod 0755 \"$d\""
-            )
+            !command.contains("chmod 0755"),
+            "an existing folder is never changed"
         );
-        let secured = command.find("chmod 0755").expect("secures the folder");
+        let folder_checked = command.find("safe \"$d\" d").expect("checks the folder");
         let first_file_look = command.find("[ -L \"$f\" ]").expect("checks the file");
         assert!(
-            secured < first_file_look,
-            "the folder is root-owned before its entries are trusted"
+            folder_checked < first_file_look,
+            "the folder is trusted before its entries are"
         );
         assert_eq!(command.matches('\'').count(), 2);
     }

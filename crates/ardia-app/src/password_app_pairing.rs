@@ -164,6 +164,15 @@ pub fn pairing_toast_on(platform: Platform, now: i64, in_applications: bool) -> 
     }
 }
 
+pub(crate) fn shown_profiles(state: &BrowserState) -> Vec<ProfileId> {
+    state
+        .windows
+        .values()
+        .filter(|window| window.kind.has_tabs())
+        .map(|window| window.profile_id.clone())
+        .collect()
+}
+
 fn extension_folder(state: &BrowserState, profile: &ProfileId) -> String {
     let original = if profile.is_incognito() {
         profile.incognito_original()
@@ -727,9 +736,13 @@ mod tests {
         assert_eq!(mode(&outside), 0o600);
         std::fs::remove_file(&file).expect("unlink");
 
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
-        assert!(run_allow_script(&dir));
-        assert_eq!(mode(&dir), 0o755, "the folder is locked down first");
+        for loose in [0o777, 0o775, 0o757] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(loose)).expect("chmod");
+            assert!(!run_allow_script(&dir), "a {loose:o} folder is refused");
+            assert_eq!(mode(&dir), loose, "a refused folder is left as it was");
+            assert!(!file.exists(), "nothing is made inside it");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let plain = root.path().join("plain");
         std::fs::write(&plain, "").expect("write");
@@ -764,16 +777,20 @@ mod tests {
 
         chmod(&file, 0o644);
         chmod(&dir, 0o777);
-        assert!(
-            !run_allow_script(&dir),
-            "a file from a folder others could write to is refused"
-        );
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "brave\n");
-        assert_eq!(mode(&dir), 0o755, "the folder is still locked down");
+        for attempt in ["first", "second"] {
+            assert!(
+                !run_allow_script(&dir),
+                "a folder others could write to is refused on the {attempt} run"
+            );
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "brave\n");
+            assert_eq!(mode(&dir), 0o777, "the refused folder is left as it was");
+            assert_eq!(mode(&file), 0o644);
+        }
 
+        chmod(&dir, 0o755);
         assert!(
             run_allow_script(&dir),
-            "the locked folder's file is trusted next time"
+            "once its owner locks the folder down, its file is trusted"
         );
         assert_eq!(
             std::fs::read_to_string(&file).expect("read"),
@@ -1059,6 +1076,179 @@ mod tests {
             "asked in the restored window"
         );
         assert!(pairing_toasts(app, &first).is_empty());
+        assert_eq!(shown_counts(), (0, 1));
+
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
+        app.bridge.lock().extension_lists.clear();
+        app.with_asked(|asked| asked.clear());
+    }
+
+    fn work_profile(app: &AppCoordinator) -> ProfileId {
+        app.dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("created")
+        .profile
+        .expect("a profile")
+    }
+
+    fn closed_tab_entry(
+        world: &crate::tab_lifecycle::tests::World,
+        window: &WindowId,
+        url: &str,
+    ) -> ardia_state::EntryId {
+        let app = &world.app;
+        let tab = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some(url.into()),
+                    ..Default::default()
+                },
+            })
+            .expect("tab")
+            .tab
+            .expect("a tab");
+        world.pump();
+        app.dispatch_action(Action::CloseTabs {
+            tabs: vec![tab],
+            last_closes_window: false,
+        })
+        .expect("closed");
+        world.pump();
+        app.store()
+            .snapshot()
+            .closed
+            .tabs
+            .iter()
+            .find(|closed| closed.tab.url == url)
+            .map(|closed| closed.id.clone())
+            .expect("a closed tab")
+    }
+
+    fn all_pairing_toasts(app: &AppCoordinator) -> usize {
+        let state = app.store().snapshot();
+        state
+            .window_order
+            .iter()
+            .map(|window| pairing_toasts(app, window).len())
+            .sum()
+    }
+
+    #[test]
+    fn restoring_a_closed_window_by_its_entry_asks_there() {
+        let _started = crate::telemetry::test_client::start(true);
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(Some(true)));
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let work = work_profile(app);
+        let work_window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(work.clone()),
+                url: Some("https://example.com/".into()),
+                frame: None,
+            })
+            .expect("opened")
+            .window
+            .expect("a window");
+        world.pump();
+        app.dispatch_action(Action::CloseWindow {
+            window: work_window,
+        })
+        .expect("closed");
+        world.pump();
+        let entry = app
+            .store()
+            .snapshot()
+            .closed
+            .windows
+            .iter()
+            .find(|closed| closed.window.profile_id.as_ref() == Some(&work))
+            .map(|closed| closed.id.clone())
+            .expect("the closed Work window");
+        shown_counts();
+
+        app.bridge
+            .lock()
+            .extension_lists
+            .insert(work, vec![item(ONE_PASSWORD, true)]);
+        app.password_app_lists_changed();
+        assert_eq!(shown_counts(), (0, 0), "no window shows Work yet");
+
+        app.dispatch_action(Action::RestoreClosed {
+            id: entry,
+            window: None,
+        })
+        .expect("restored");
+        world.pump();
+        assert_eq!(all_pairing_toasts(app), 1, "asked in the restored window");
+        assert_eq!(shown_counts(), (0, 1));
+
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
+        app.bridge.lock().extension_lists.clear();
+        app.with_asked(|asked| asked.clear());
+    }
+
+    #[test]
+    fn restoring_a_tab_asks_only_when_it_brings_another_profile_into_view() {
+        let _started = crate::telemetry::test_client::start(true);
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(Some(true)));
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let first = app.window_of(&world.front).expect("a window");
+        let home = app
+            .store()
+            .snapshot()
+            .tab(world.front.as_str())
+            .expect("tab")
+            .profile_id
+            .clone();
+        let work = work_profile(app);
+        app.dispatch_action(Action::SwitchProfile {
+            window: first.clone(),
+            profile: work.clone(),
+        })
+        .expect("switched");
+        world.pump();
+        let work_entry = closed_tab_entry(&world, &first, "https://example.net/");
+        app.dispatch_action(Action::SwitchProfile {
+            window: first.clone(),
+            profile: home,
+        })
+        .expect("switched back");
+        world.pump();
+        let home_entry = closed_tab_entry(&world, &first, "https://example.org/");
+        shown_counts();
+
+        app.bridge
+            .lock()
+            .extension_lists
+            .insert(work, vec![item(ONE_PASSWORD, true)]);
+        app.password_app_lists_changed();
+        assert_eq!(shown_counts(), (0, 0), "no window shows Work yet");
+
+        app.dispatch_action(Action::RestoreClosed {
+            id: home_entry,
+            window: Some(first.clone()),
+        })
+        .expect("restored");
+        world.pump();
+        assert_eq!(
+            shown_counts(),
+            (0, 0),
+            "a tab of the shown profile asks nothing"
+        );
+
+        app.dispatch_action(Action::RestoreClosed {
+            id: work_entry,
+            window: Some(first),
+        })
+        .expect("restored");
+        world.pump();
+        assert_eq!(all_pairing_toasts(app), 1, "asked where Work now shows");
         assert_eq!(shown_counts(), (0, 1));
 
         APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
