@@ -13,6 +13,7 @@ use crate::omnibox::url::{
     spaced_address_guess,
 };
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 const DAY_MS: f64 = 86_400_000.0;
@@ -664,40 +665,38 @@ fn inline_target(q: &str, c: &Candidate) -> (String, String) {
         .next()
         .unwrap_or("")
         .to_owned();
-    match &c.origin {
-        Some(origin) if host.to_lowercase().starts_with(q) => (host, format!("{origin}/")),
-        Some(origin) => next_segment(q, c, host.len(), origin)
-            .unwrap_or_else(|| (c.shown.clone(), c.url.clone())),
-        None => (c.shown.clone(), c.url.clone()),
+    match (&c.origin, segment_end(q, c)) {
+        (Some(origin), _) if host.to_lowercase().starts_with(q) => (host, format!("{origin}/")),
+        (Some(origin), Some(slash)) => (
+            c.shown[..=slash].to_owned(),
+            format!("{origin}{}", &c.shown[host.len()..=slash]),
+        ),
+        _ => (c.shown.clone(), c.url.clone()),
     }
 }
 
-fn next_segment(q: &str, c: &Candidate, host_len: usize, origin: &str) -> Option<(String, String)> {
-    let typed = c
-        .shown
-        .char_indices()
-        .nth(q.chars().count())
-        .map(|(at, _)| at)?;
-    let from = typed + usize::from(c.shown[typed..].starts_with('/'));
-    let slash = from + c.shown.get(from..)?.find('/')?;
-    if slash + 1 >= c.shown.len() {
-        return None;
+fn typed_end(text: &str, q: &str) -> Option<usize> {
+    let mut lowered = 0;
+    for (at, ch) in text.char_indices() {
+        if lowered >= q.len() {
+            return (lowered == q.len()).then_some(at);
+        }
+        lowered += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
     }
-    let text = &c.shown[..=slash];
-    let depth = text.get(host_len..)?.matches('/').count();
-    let path = c.url.strip_prefix(origin)?;
-    let cut = path.match_indices('/').nth(depth.checked_sub(1)?)?.0;
-    Some((text.to_owned(), format!("{origin}{}", &path[..=cut])))
+    (lowered == q.len()).then_some(text.len())
 }
 
-fn segment_key(shown: &str) -> String {
-    let folder = shown.trim_end_matches('/');
-    let host_end = folder.find('/').unwrap_or(folder.len());
-    format!(
-        "{}{}",
-        folder[..host_end].to_lowercase(),
-        &folder[host_end..]
-    )
+fn segment_end(q: &str, c: &Candidate) -> Option<usize> {
+    let path = c.url.strip_prefix(c.origin.as_deref()?)?;
+    let host_len = c.shown.find('/')?;
+    let typed = typed_end(&c.shown, q)?;
+    let slash = typed + c.shown[typed..].find('/')?;
+    (slash + 1 < c.shown.len() && path.starts_with(&c.shown[host_len..=slash])).then_some(slash)
+}
+
+fn segment_path<'c>(q: &str, c: &'c Candidate) -> &'c str {
+    let folder = c.shown[..segment_end(q, c).unwrap_or(c.shown.len())].trim_end_matches('/');
+    &folder[folder.find('/').unwrap_or(folder.len())..]
 }
 
 fn typed_is_page(c: &Candidate, q: &str) -> bool {
@@ -937,7 +936,7 @@ pub fn build_suggestions(
     let mut tab_rows: Vec<Ranked<'_>> = Vec::new();
     let mut inline: Option<Ranked<'_>> = None;
     let by_segment = q.contains('/');
-    let mut segments: HashMap<String, (u64, Ranked<'_>)> = HashMap::new();
+    let mut segments: HashMap<&str, (u64, Ranked<'_>)> = HashMap::new();
     let mut segment_counted_pages: HashSet<&str> = HashSet::new();
     let mut order = 0usize;
     let has_renamed = !renamed_keys.is_empty();
@@ -996,13 +995,22 @@ pub fn build_suggestions(
                 s,
             };
             if by_segment {
-                let target = segment_key(&inline_target(&q, c).0);
-                let (visits, best) = segments.entry(target).or_insert((0, ranked.clone()));
-                if segment_counted_pages.insert(c.key.as_str()) {
-                    *visits += u64::from(c.visits);
-                }
-                if s > best.s {
-                    *best = ranked;
+                let visits = if segment_counted_pages.insert(c.key.as_str()) {
+                    u64::from(c.visits)
+                } else {
+                    0
+                };
+                match segments.entry(segment_path(&q, c)) {
+                    Entry::Vacant(slot) => {
+                        slot.insert((visits, ranked));
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let (total, best) = slot.get_mut();
+                        *total += visits;
+                        if s > best.s {
+                            *best = ranked;
+                        }
+                    }
                 }
             } else if inline.as_ref().is_none_or(|i| s > i.s) {
                 inline = Some(ranked);
@@ -1106,7 +1114,7 @@ pub fn build_suggestions(
     let target = inline.as_ref().map(|i| inline_target(&q, i.c));
     let completion: String = target
         .as_ref()
-        .map(|(text, _)| text.chars().skip(bare.chars().count()).collect())
+        .and_then(|(text, _)| Some(text[typed_end(text, &q)?..].to_owned()))
         .unwrap_or_default();
 
     let open_tab_at = |url: &str| -> Option<Suggestion> {
@@ -1674,9 +1682,55 @@ mod tests {
     }
 
     #[test]
-    fn a_path_typed_up_to_a_slash_completes_the_segment_after_it() {
-        let result = suggest_in("github.com/rust-lang", REPO_PAGES);
-        assert_eq!(result.completion, "/rust/");
+    fn a_segment_typed_in_full_completes_only_its_slash() {
+        let org = suggest_in("github.com/rust-lang", REPO_PAGES);
+        assert_eq!(org.completion, "/");
+        assert_eq!(first_url(&org), Some("https://github.com/rust-lang/"));
+
+        let typed_slash = suggest_in("github.com/rust-lang/", REPO_PAGES);
+        assert_eq!(typed_slash.completion, "rust/");
+    }
+
+    #[test]
+    fn a_segment_opens_the_saved_address_up_to_it() {
+        let pages = &[("https://www.example.com:8443/a%2Fb/Docs/page", 4)];
+        let first = suggest_in("example.com:8443/a", pages);
+        assert_eq!(first.completion, "%2Fb/");
+        assert_eq!(
+            first_url(&first),
+            Some("https://www.example.com:8443/a%2Fb/")
+        );
+
+        let second = suggest_in("Example.com:8443/a%2fb/d", pages);
+        assert_eq!(second.completion, "ocs/");
+        assert_eq!(
+            first_url(&second),
+            Some("https://www.example.com:8443/a%2Fb/Docs/")
+        );
+    }
+
+    #[test]
+    fn a_segment_after_a_non_ascii_path_stops_at_the_next_slash() {
+        let pages = &[("https://example.com/İ/one/two", 4)];
+        let result = suggest_in("example.com/İ", pages);
+        assert_eq!(result.completion, "/");
+        assert_eq!(first_url(&result), Some("https://example.com/İ/"));
+
+        let next = suggest_in("example.com/İ/o", pages);
+        assert_eq!(next.completion, "ne/");
+    }
+
+    #[test]
+    fn segments_with_equal_visits_go_to_the_better_scoring_page() {
+        let result = suggest_in(
+            "example.com/",
+            &[
+                ("https://example.com/beta/one", 6),
+                ("https://example.com/alpha/one", 3),
+                ("https://example.com/alpha/two", 3),
+            ],
+        );
+        assert_eq!(result.completion, "beta/");
     }
 
     #[test]
