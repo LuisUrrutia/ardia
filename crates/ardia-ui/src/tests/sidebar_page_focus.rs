@@ -292,16 +292,26 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "switching profiles asks the engine to focus the new profile's page: {asks:?}"
     );
 
+    let chrome_control = cx.update(|cx| cx.focus_handle().tab_stop(true));
+    browser
+        .handle
+        .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
+        .expect("the window is open");
+    assert!(!page_holds_focus(&browser, cx, &work_tab));
     let asks_before_same = browser.host.page_focus_asks().len();
     press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
-    frames(&browser, cx, 4);
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), work_tab);
     assert!(
         page_holds_focus(&browser, cx, &work_tab),
-        "clicking the already-active profile dot keeps keyboard focus on its page"
+        "clicking the already-active profile dot returns keyboard focus to its page"
     );
-    let _ = asks_before_same;
+    let asks = browser.host.page_focus_asks().split_off(asks_before_same);
+    assert!(
+        asks.contains(&work_tab),
+        "clicking the already-active profile dot asks the engine to focus its page: {asks:?}"
+    );
 
-    let chrome_control = cx.update(|cx| cx.focus_handle().tab_stop(true));
     browser
         .handle
         .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
