@@ -95,12 +95,6 @@ impl Manager {
         if installed.as_ref().err().map(String::as_str) == Some(CANCELLED) {
             ardia_telemetry::counts::count("plugin_v3_official_cancelled");
         }
-        if let Ok(done) = &installed
-            && let Some(receipt) = self.official_receipt(name)
-            && let Some(stamp) = official::tree_stamp(&done.folder)
-        {
-            self.record_intact(name, receipt.digest, stamp, true);
-        }
         self.discover_locked();
         let wanted = self
             .effective(name)

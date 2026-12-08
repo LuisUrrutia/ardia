@@ -72,6 +72,21 @@ struct IntactCacheEntry {
     digest: String,
     stamp: super::official::TreeStamp,
     intact: bool,
+    verified_at: Instant,
+}
+
+impl IntactCacheEntry {
+    fn is_fresh(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let _ = self.verified_at;
+            true
+        }
+        #[cfg(not(unix))]
+        {
+            self.verified_at.elapsed() < std::time::Duration::from_secs(30)
+        }
+    }
 }
 
 pub struct Manager {

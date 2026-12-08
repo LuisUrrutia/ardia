@@ -92,14 +92,19 @@ impl Manager {
             return Ok(manifest);
         }
         let receipts = official::read_receipts(&self.config.data_dir);
+        let before = (dir == self.official_root().join(id))
+            .then(|| official::tree_stamp(dir))
+            .flatten();
         let verified = (dir == self.official_root().join(id))
             .then(|| official::verified_manifest(&self.official_catalog(), &receipts, id, dir))
             .flatten();
         if verified.is_some()
             && let Some(receipt) = receipts.get(id)
-            && let Some(stamp) = official::tree_stamp(dir)
         {
-            self.record_intact(id, receipt.digest.clone(), stamp, true);
+            match before.filter(|stamp| official::tree_stamp(dir).as_ref() == Some(stamp)) {
+                Some(stamp) => self.record_intact(id, receipt.digest.clone(), stamp, true),
+                None => self.invalidate_intact(id),
+            }
         }
         verified.ok_or_else(|| {
             self.invalidate_intact(id);
@@ -201,6 +206,7 @@ impl Manager {
                 digest,
                 stamp,
                 intact,
+                verified_at: std::time::Instant::now(),
             },
         );
     }
@@ -239,6 +245,7 @@ impl Manager {
         if let Some(cached) = self.intact_cache.lock().get(name)
             && cached.digest == receipt.digest
             && cached.stamp == stamp
+            && cached.is_fresh()
         {
             return cached.intact;
         }
