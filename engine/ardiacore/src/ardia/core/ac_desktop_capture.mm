@@ -38,9 +38,23 @@ bool IsNativeDisplayCapture(blink::mojom::MediaStreamType type) {
          type == blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE_SET;
 }
 
+void CloseNativeSessionIfNeeded(const std::string& source) {
+  if (source.empty()) {
+    return;
+  }
+  const content::DesktopMediaID media_id = content::DesktopMediaID::Parse(source);
+  if (media_id.is_null() ||
+      media_id.id_type != content::DesktopMediaID::IdType::kNativePickerSession) {
+    return;
+  }
+  content::GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(&content::desktop_capture::CloseNativeScreenCapturePicker, media_id));
+}
+
 class DesktopCaptureGrant : public content::WebContentsUserData<DesktopCaptureGrant> {
  public:
-  ~DesktopCaptureGrant() override = default;
+  ~DesktopCaptureGrant() override { CloseNativeSessionIfNeeded(source); }
 
   std::string source;
   std::string frame_id;
@@ -138,9 +152,11 @@ void PickNativeDisplaySource(bool window, base::OnceCallback<void(std::string)> 
          scoped_refptr<base::RefCountedData<content::DesktopMediaID::Id>> session,
          base::OnceCallback<void(std::string)> done) {
         if (session->data != content::DesktopMediaID::kNullId) {
+          content::DesktopMediaID media_id(type, session->data);
+          media_id.id_type = content::DesktopMediaID::IdType::kNativePickerSession;
           content::GetIOThreadTaskRunner({})->PostTask(
-              FROM_HERE, base::BindOnce(&content::desktop_capture::CloseNativeScreenCapturePicker,
-                                        content::DesktopMediaID(type, session->data)));
+              FROM_HERE,
+              base::BindOnce(&content::desktop_capture::CloseNativeScreenCapturePicker, media_id));
         }
         std::move(done).Run(std::string());
       },
@@ -170,6 +186,10 @@ void PickNativeDisplaySource(bool window, base::OnceCallback<void(std::string)> 
           base::BindPostTask(ui, std::move(failed))));
 }
 
+void CloseNativeDisplaySource(const std::string& source) {
+  CloseNativeSessionIfNeeded(source);
+}
+
 void AllowDesktopCapture(content::WebContents* contents,
                          const std::string& source,
                          const std::string& frame_id,
@@ -180,6 +200,9 @@ void AllowDesktopCapture(content::WebContents* contents,
   }
   DesktopCaptureGrant::CreateForWebContents(contents);
   DesktopCaptureGrant* grant = DesktopCaptureGrant::FromWebContents(contents);
+  if (grant->source != source) {
+    CloseNativeSessionIfNeeded(grant->source);
+  }
   grant->source = source;
   grant->frame_id = frame_id;
   grant->origin = origin;
@@ -199,11 +222,12 @@ void ApplyDesktopCaptureGrant(content::WebContents* contents,
   if (!found) {
     return;
   }
-  const std::string source = found->source;
-  const std::string frame_id = found->frame_id;
-  const std::string origin = found->origin;
-  const std::string audio = found->audio;
+  const std::string source = std::move(found->source);
+  const std::string frame_id = std::move(found->frame_id);
+  const std::string origin = std::move(found->origin);
+  const std::string audio = std::move(found->audio);
   const base::TimeTicks granted_at = found->granted_at;
+  found->source.clear();
   contents->RemoveUserData(DesktopCaptureGrant::UserDataKey());
 
   const std::string& requested = request.requested_video_device_ids.front();
@@ -217,6 +241,7 @@ void ApplyDesktopCaptureGrant(content::WebContents* contents,
       (origin.empty() || request_origin.Serialize() == origin);
   content::DesktopMediaID media_id = content::DesktopMediaID::Parse(source);
   if (!allowed || media_id.is_null()) {
+    CloseNativeSessionIfNeeded(source);
     LOG(WARNING) << "ArdiaCore: refused desktop capture of " << requested
                  << " (approved " << source << ")";
     return;

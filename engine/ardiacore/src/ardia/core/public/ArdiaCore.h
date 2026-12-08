@@ -99,6 +99,7 @@ ARDIACORE_EXPORT
 @property(class, readonly) BOOL nativeDisplayPicker;
 + (void)pickNativeDisplaySource:(BOOL)window
                      completion:(void (^)(NSString* _Nullable sourceId))completion;
++ (void)closeNativeDisplaySource:(NSString*)sourceId;
 - (void)offTheRecordProfileFor:(ArdiaCoreProfile*)profile
                     completion:(void (^)(ArdiaCoreProfile* _Nullable offTheRecord,
                                          NSString* _Nullable error))completion;

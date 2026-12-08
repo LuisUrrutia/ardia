@@ -455,6 +455,13 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
                   completion));
 }
 
++ (void)closeNativeDisplaySource:(NSString*)sourceId {
+  if (!sourceId.length) {
+    return;
+  }
+  ardiacore::CloseNativeDisplaySource(base::SysNSStringToUTF8(sourceId));
+}
+
 + (NSDictionary<NSString*, NSNumber*>*)desktopCaptureAudio {
   return @{
     @"system" : @(ardiacore::IsDesktopCaptureSystemAudioSupported()),

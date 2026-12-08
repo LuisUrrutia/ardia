@@ -24,6 +24,7 @@ pub struct ShareState {
     requests: HashMap<TabId, Pending>,
     pub shares: HashMap<TabId, TabShare>,
     picker_set: bool,
+    native_picker: Option<bool>,
     capturing: HashSet<TabId>,
     previews: HashMap<TabId, (std::sync::Arc<gpui::Image>, std::time::Instant)>,
     previewing: HashSet<TabId>,
@@ -349,19 +350,38 @@ impl AppCoordinator {
     }
 
     pub(crate) fn native_display_picker(&self, tab: &TabId) -> bool {
-        let webkit = self
-            .bridge
-            .lock()
-            .share
-            .requests
-            .get(tab)
-            .is_some_and(|p| p.webkit);
-        !webkit
-            && self
-                .engine()
-                .and_then(|engine| engine.query(EngineQuery::NativeDisplayPicker).ok())
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false)
+        let (webkit, cached) = {
+            let bridge = self.bridge.lock();
+            (
+                bridge.share.requests.get(tab).is_some_and(|p| p.webkit),
+                bridge.share.native_picker,
+            )
+        };
+        if webkit {
+            return false;
+        }
+        if let Some(available) = cached {
+            return available;
+        }
+        let Some(engine) = self.engine() else {
+            return false;
+        };
+        let available = engine
+            .query(EngineQuery::NativeDisplayPicker)
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        self.bridge.lock().share.native_picker = Some(available);
+        available
+    }
+
+    fn tab_still_on_request_page(&self, tab: &TabId, request: &Pending) -> bool {
+        self.store
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|shown| {
+                without_fragment(&shown.url) == without_fragment(&request.page_url)
+            })
     }
 
     fn pick_natively(&self, tab: TabId, request: Pending, window: bool, share_audio: bool) {
@@ -369,14 +389,44 @@ impl AppCoordinator {
             self.answer_with(&tab, request, None, false);
             return;
         };
+        let consent = crate::counted::token();
         let reply = engine.pick_native_display_source(window);
         self.signal.emit(HostTopics::PAGE);
         let me = self.weak();
         self.spawn(async move {
             let picked = reply.await.ok().flatten();
-            if let Some(me) = me.upgrade() {
-                me.answer_with(&tab, request, picked, share_audio);
+            let Some(me) = me.upgrade() else {
+                if let Some(source_id) = picked {
+                    let _ = engine.global(GlobalCommand::CloseNativeDisplaySource { source_id });
+                }
+                return;
+            };
+            if !me.tab_still_on_request_page(&tab, &request) {
+                if let Some(source_id) = picked {
+                    let _ = engine.global(GlobalCommand::CloseNativeDisplaySource { source_id });
+                }
+                me.answer_with(&tab, request, None, false);
+                return;
             }
+            if picked.is_some() {
+                ardia_telemetry::counts::add_for(
+                    consent.as_ref(),
+                    if window {
+                        "shares_picked_window"
+                    } else {
+                        "shares_picked_screen"
+                    },
+                    1,
+                );
+                if request.view.controller {
+                    ardia_telemetry::counts::add_for(
+                        consent.as_ref(),
+                        "shares_with_capture_controller",
+                        1,
+                    );
+                }
+            }
+            me.answer_with(&tab, request, picked, share_audio);
         });
     }
 
@@ -604,5 +654,151 @@ mod tests {
             Some(false)
         );
         assert_eq!(native_pick("screen:1:0"), None);
+    }
+
+    fn share_test_app() -> (
+        std::sync::Arc<AppCoordinator>,
+        std::sync::Arc<ardia_engine::MockBrowserEngine>,
+        TabId,
+    ) {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("shares"),
+        ));
+        let engine = std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let shared: std::sync::Arc<dyn ardia_engine::BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        pump_share(&app);
+        let tab = app
+            .store
+            .snapshot()
+            .tabs
+            .keys()
+            .next()
+            .cloned()
+            .expect("initial tab");
+        app.dispatch_quietly(ardia_state::actions::Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some("https://meet.example/call".into()),
+                ..Default::default()
+            },
+        });
+        (app, engine, tab)
+    }
+
+    fn pump_share(app: &AppCoordinator) {
+        for _ in 0..24 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+    }
+
+    fn send_display_request(app: &AppCoordinator, tab: &TabId, id: u32) {
+        app.share_page_message(
+            tab,
+            &PageMessage {
+                kind: "displayMedia".into(),
+                json: json!({
+                    "id": id,
+                    "audio": true,
+                    "systemAudio": true,
+                    "windowAudio": "window",
+                    "controller": true
+                })
+                .to_string(),
+                frame_id: "frame-1".into(),
+                origin: Some("https://meet.example".into()),
+                main_frame: true,
+            },
+        );
+    }
+
+    #[test]
+    fn native_pick_grants_and_answers_on_pick_and_cancels_cleanly() {
+        let (app, engine, tab) = share_test_app();
+        engine.set_native_display_picker(true);
+        send_display_request(&app, &tab, 1);
+        assert!(app.native_display_picker(&tab));
+
+        engine.push_native_display_pick(Some("window:42:0:s".into()));
+        app.answer_display_request(
+            &tab,
+            Some(ardia_ui::media::share::NATIVE_WINDOW_PICK.into()),
+            false,
+        );
+        pump_share(&app);
+        let calls = engine.calls();
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::PickNativeDisplaySource { window: true }
+        )));
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::AllowDesktopCapture {
+                source_id,
+                ..
+            }) if source_id == "window:42:0:s"
+        )));
+
+        send_display_request(&app, &tab, 2);
+        engine.push_native_display_pick(None);
+        app.answer_display_request(
+            &tab,
+            Some(ardia_ui::media::share::NATIVE_SCREEN_PICK.into()),
+            false,
+        );
+        pump_share(&app);
+        let grants = engine
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    ardia_engine::mock::MockCall::Global(GlobalCommand::AllowDesktopCapture { .. })
+                )
+            })
+            .count();
+        assert_eq!(grants, 1);
+    }
+
+    #[test]
+    fn native_pick_closes_session_without_grant_when_tab_navigates() {
+        let (app, engine, tab) = share_test_app();
+        engine.set_native_display_picker(true);
+        engine.hold_native_display_picks(true);
+        send_display_request(&app, &tab, 7);
+        app.answer_display_request(
+            &tab,
+            Some(ardia_ui::media::share::NATIVE_WINDOW_PICK.into()),
+            false,
+        );
+        app.dispatch_quietly(ardia_state::actions::Action::UpdatePage {
+            tab,
+            update: ardia_state::PageUpdate {
+                url: Some("https://other.example/next".into()),
+                ..Default::default()
+            },
+        });
+        assert!(engine.finish_native_display_pick(Some("window:99:0:s".into())));
+        pump_share(&app);
+        let calls = engine.calls();
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::CloseNativeDisplaySource { source_id })
+                if source_id == "window:99:0:s"
+        )));
+        assert!(!calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::AllowDesktopCapture { .. })
+        )));
     }
 }

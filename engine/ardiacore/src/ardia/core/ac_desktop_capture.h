@@ -25,6 +25,7 @@ bool IsDesktopCaptureApplicationAudioSupported();
 
 bool IsNativeDisplayPickerAvailable();
 void PickNativeDisplaySource(bool window, base::OnceCallback<void(std::string)> done);
+void CloseNativeDisplaySource(const std::string& source);
 
 void ApplyDesktopCaptureGrant(content::WebContents* contents,
                               content::MediaStreamRequest& request);

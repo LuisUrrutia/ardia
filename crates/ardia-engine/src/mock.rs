@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +49,9 @@ pub enum MockCall {
         peek: String,
         split: String,
         tabs_open: usize,
+    },
+    PickNativeDisplaySource {
+        window: bool,
     },
 }
 
@@ -113,6 +116,10 @@ struct MockState {
     unlistable_windows: HashSet<EngineWindowId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
+    native_display_picker: bool,
+    native_display_picks: VecDeque<Option<String>>,
+    hold_native_display_picks: bool,
+    held_native_display_picks: Vec<Responder<Option<String>>>,
     tracing: bool,
     extension_popups: BTreeMap<String, String>,
     side_panels_on_action_click: HashSet<String>,
@@ -493,6 +500,35 @@ impl MockBrowserEngine {
         evaluator: impl Fn(EngineTabId, &str) -> EngineResult<Option<Value>> + Send + Sync + 'static,
     ) {
         *self.evaluator.write() = Some(Arc::new(evaluator));
+    }
+
+    pub fn set_native_display_picker(&self, enabled: bool) {
+        self.state.lock().native_display_picker = enabled;
+    }
+
+    pub fn push_native_display_pick(&self, source: Option<String>) {
+        self.state.lock().native_display_picks.push_back(source);
+    }
+
+    pub fn hold_native_display_picks(&self, hold: bool) {
+        self.state.lock().hold_native_display_picks = hold;
+    }
+
+    pub fn finish_native_display_pick(&self, source: Option<String>) -> bool {
+        let pending = {
+            let mut state = self.state.lock();
+            if state.held_native_display_picks.is_empty() {
+                None
+            } else {
+                Some(state.held_native_display_picks.remove(0))
+            }
+        };
+        if let Some(responder) = pending {
+            responder.send(Ok(source));
+            true
+        } else {
+            false
+        }
     }
 
     pub fn calls(&self) -> Vec<MockCall> {
@@ -1205,7 +1241,7 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::VideoUpscalingState => json!({ "enabled": state.video_upscaling }),
             EngineQuery::DesktopCaptureAudio => json!({ "system": false, "application": false }),
             EngineQuery::PagesPickDisplayMedia => json!(state.pages_pick_display_media),
-            EngineQuery::NativeDisplayPicker => json!(false),
+            EngineQuery::NativeDisplayPicker => json!(state.native_display_picker),
             EngineQuery::IsTracing => json!(state.tracing),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
@@ -1273,6 +1309,20 @@ impl BrowserEngine for MockBrowserEngine {
         let mut state = self.state.lock();
         let was = std::mem::replace(&mut state.tracing, false);
         Reply::ok((was && keep).then(|| "/mock/trace.json".to_owned()))
+    }
+
+    fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {
+        let mut state = self.state.lock();
+        state
+            .calls
+            .push(MockCall::PickNativeDisplaySource { window });
+        if state.hold_native_display_picks {
+            let (responder, reply) = Reply::channel();
+            state.held_native_display_picks.push(responder);
+            return reply;
+        }
+        let next = state.native_display_picks.pop_front().flatten();
+        Reply::ok(next)
     }
 
     fn default_profile(&self) -> EngineResult<EngineProfileId> {
