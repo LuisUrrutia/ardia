@@ -486,3 +486,274 @@ fn a_grainy_window_with_native_materials_leaves_the_grain_to_them(cx: &mut TestA
     assert_no_fallback(&painted, "a grainy browser window on macOS");
     assert!(painted.grain.is_none());
 }
+
+struct PanelScene {
+    panel: Bounds<gpui::ScaledPixels>,
+    radius: f32,
+    scale: f32,
+    backdrop: Option<FallbackBackdrop>,
+    grain: Option<crate::window::backdrop_fallback::GrainKey>,
+    window_raster: Option<gpui::PolychromeSprite>,
+    sprites: Vec<gpui::PolychromeSprite>,
+    fill_order: Option<u32>,
+    opaque_quads: Vec<(u32, Bounds<gpui::ScaledPixels>)>,
+}
+
+fn inside(outer: Bounds<gpui::ScaledPixels>, inner: Bounds<gpui::ScaledPixels>) -> bool {
+    inner.origin.x.0 >= outer.origin.x.0 - 0.5
+        && inner.origin.y.0 >= outer.origin.y.0 - 0.5
+        && inner.origin.x.0 + inner.size.width.0 <= outer.origin.x.0 + outer.size.width.0 + 0.5
+        && inner.origin.y.0 + inner.size.height.0 <= outer.origin.y.0 + outer.size.height.0 + 0.5
+}
+
+fn area(bounds: Bounds<gpui::ScaledPixels>) -> f32 {
+    bounds.size.width.0.max(0.0) * bounds.size.height.0.max(0.0)
+}
+
+fn panel_scene(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> PanelScene {
+    draw(browser.handle, cx);
+    let panel = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("the {selector} is shown"));
+    let radius = browser.view(cx, |view| {
+        view.chrome_layout()
+            .map(|layout| layout.frame.peek.radius)
+            .unwrap_or_default()
+    });
+    browser
+        .handle
+        .update(cx, |view, window, _| {
+            let scale = window.scale_factor();
+            let panel = panel.scale(scale);
+            let full = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()).scale(scale);
+            let scene = window.rendered_scene().flatten_groups();
+            let window_raster = scene
+                .polychrome_sprites
+                .iter()
+                .find(|sprite| near(sprite.bounds, full))
+                .cloned();
+            let fill_order = scene
+                .quads
+                .iter()
+                .filter(|quad| near(quad.bounds, panel) && !quad.background.is_transparent())
+                .map(|quad| quad.order)
+                .max();
+            let opaque_quads = scene
+                .quads
+                .iter()
+                .filter(|quad| {
+                    quad.background
+                        .as_solid()
+                        .is_some_and(|solid| solid.a >= 0.99)
+                })
+                .map(|quad| (quad.order, quad.bounds))
+                .collect();
+            PanelScene {
+                panel,
+                radius,
+                scale,
+                backdrop: view.backdrop().fallback_backdrop(window),
+                grain: view.backdrop().fallback_grain().map(|(key, _)| key),
+                window_raster,
+                sprites: scene
+                    .polychrome_sprites
+                    .iter()
+                    .filter(|sprite| inside(panel, sprite.bounds))
+                    .cloned()
+                    .collect(),
+                fill_order,
+                opaque_quads,
+            }
+        })
+        .expect("the window is open")
+}
+
+fn open_floating_sidebar(browser: &Browser, cx: &mut TestAppContext) {
+    let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_resize(gpui::size(px(1150.0), px(820.0)));
+    browser.keys(cx, "cmd-s");
+    browser
+        .handle
+        .update(cx, |view, _, _| view.dock.snap(0.0))
+        .expect("open");
+    browser.redraw(cx);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(point(px(300.), px(400.)), None, gpui::Modifiers::none());
+    visual.simulate_mouse_move(point(px(1.), px(400.)), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    browser
+        .handle
+        .update(cx, |view, _, _| view.peek.snap(1.0))
+        .expect("open");
+    browser.redraw(cx);
+}
+
+fn grain_sprites<'a>(
+    scene: &'a PanelScene,
+    over: &gpui::PolychromeSprite,
+) -> Vec<&'a gpui::PolychromeSprite> {
+    let side = scene.grain.map(|key| key.side as f32).unwrap_or(0.0);
+    let whole = |sprite: &gpui::PolychromeSprite| {
+        (sprite.bounds.size.width.0 - side).abs() < 0.5
+            && (sprite.bounds.size.height.0 - side).abs() < 0.5
+    };
+    let Some(grain) = scene
+        .sprites
+        .iter()
+        .find(|sprite| whole(sprite))
+        .map(|sprite| sprite.tile.tile_id)
+    else {
+        return Vec::new();
+    };
+    scene
+        .sprites
+        .iter()
+        .filter(|sprite| sprite.order > over.order && sprite.tile.tile_id == grain)
+        .collect()
+}
+
+#[gpui::test]
+fn the_floating_sidebar_paints_the_theme_gradient_and_grain_without_native_materials(
+    cx: &mut TestAppContext,
+) {
+    for appearance in ["light", "dark"] {
+        let browser = Browser::open_with(cx, |host| grainy_green_space(host, appearance, 0.8));
+        open_floating_sidebar(&browser, cx);
+        let scene = panel_scene(&browser, cx, "peek-sidebar");
+        let backdrop = scene
+            .backdrop
+            .unwrap_or_else(|| panic!("a {appearance} window without native materials"));
+        let raster = scene
+            .window_raster
+            .expect("the window paints its theme raster");
+        let fill = scene
+            .fill_order
+            .expect("the floating sidebar keeps its solid under-fill");
+        let gradient = scene
+            .sprites
+            .iter()
+            .find(|sprite| {
+                near(sprite.bounds, scene.panel) && sprite.tile.tile_id == raster.tile.tile_id
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the {appearance} floating sidebar paints the window's theme gradient across \
+                     itself, not a flat fill: {:?}",
+                    scene.sprites.iter().map(|s| s.bounds).collect::<Vec<_>>()
+                )
+            });
+        assert!(gradient.order > fill, "{appearance} gradient over the fill");
+        let corner = scene.radius * scene.scale;
+        for radius in [
+            gradient.corner_radii.top_left,
+            gradient.corner_radii.top_right,
+            gradient.corner_radii.bottom_right,
+            gradient.corner_radii.bottom_left,
+        ] {
+            assert!(
+                (radius.0 - corner).abs() < 0.5,
+                "the {appearance} gradient follows the panel's {corner} corners, not {radius:?}"
+            );
+        }
+        let key = scene
+            .grain
+            .unwrap_or_else(|| panic!("a {appearance} grainy window rasterizes its grain"));
+        let tiles = grain_sprites(&scene, gradient);
+        assert!(
+            !tiles.is_empty(),
+            "the {appearance} floating sidebar paints the theme's grain"
+        );
+        let covered: f32 = tiles.iter().map(|tile| area(tile.bounds)).sum();
+        assert!(
+            (covered - area(scene.panel)).abs() <= area(scene.panel) * 0.01,
+            "the {appearance} grain covers the floating sidebar once: {covered} of {}",
+            area(scene.panel)
+        );
+        let opacity = backdrop.grain_opacity();
+        for tile in &tiles {
+            assert!(
+                (tile.opacity - opacity).abs() < 1e-3,
+                "the {appearance} grain shows at {opacity}, not {}",
+                tile.opacity
+            );
+            assert!(
+                tile.bounds.size.width.0 >= (key.side as f32) / 2.0 - 0.5
+                    && tile.bounds.size.height.0 >= (key.side as f32) / 2.0 - 0.5,
+                "no {appearance} grain sliver is narrower than half a tile, so the corners stay round: {:?}",
+                tile.bounds
+            );
+        }
+        let rounded = tiles
+            .iter()
+            .filter(|tile| {
+                [
+                    tile.corner_radii.top_left,
+                    tile.corner_radii.top_right,
+                    tile.corner_radii.bottom_right,
+                    tile.corner_radii.bottom_left,
+                ]
+                .iter()
+                .any(|radius| (radius.0 - corner).abs() < 0.5)
+            })
+            .count();
+        assert!(
+            rounded >= 1,
+            "the {appearance} grain is clipped to the panel's rounded corners"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_floating_sidebar_leaves_the_theme_to_native_materials(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| grainy_green_space(host, "dark", 0.8));
+    VisualTestContext::from_window(browser.handle.into(), cx).set_composites_visual_effects(true);
+    open_floating_sidebar(&browser, cx);
+    let scene = panel_scene(&browser, cx, "peek-sidebar");
+    assert!(scene.backdrop.is_none());
+    assert!(
+        scene
+            .sprites
+            .iter()
+            .all(|sprite| !near(sprite.bounds, scene.panel)),
+        "the floating sidebar paints no raster over its native material"
+    );
+    assert!(scene.grain.is_none());
+}
+
+#[gpui::test]
+fn the_docked_sidebar_shows_the_window_grain_without_native_materials(cx: &mut TestAppContext) {
+    for appearance in ["light", "dark"] {
+        let browser = Browser::open_with(cx, |host| grainy_green_space(host, appearance, 0.8));
+        let scene = panel_scene(&browser, cx, "sidebar");
+        assert!(scene.backdrop.is_some(), "{appearance}");
+        let key = scene
+            .grain
+            .unwrap_or_else(|| panic!("a {appearance} grainy window rasterizes its grain"));
+        let side = key.side as f32;
+        let tiles: Vec<_> = scene
+            .sprites
+            .iter()
+            .filter(|sprite| {
+                (sprite.bounds.size.width.0 - side).abs() < 0.5
+                    && (sprite.bounds.size.height.0 - side).abs() < 0.5
+            })
+            .collect();
+        assert!(
+            !tiles.is_empty(),
+            "the {appearance} docked sidebar sits over the window's grain"
+        );
+        let grain_order = tiles.iter().map(|tile| tile.order).max().expect("tiles");
+        let hidden = scene
+            .opaque_quads
+            .iter()
+            .filter(|(order, bounds)| {
+                *order > grain_order
+                    && area(bounds.intersect(&scene.panel)) > area(scene.panel) / 4.0
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            hidden.is_empty(),
+            "nothing opaque covers the {appearance} docked sidebar's grain: {hidden:?}"
+        );
+    }
+}
