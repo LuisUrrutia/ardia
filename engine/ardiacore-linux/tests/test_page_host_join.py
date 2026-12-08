@@ -196,7 +196,7 @@ class ShellHostView {
     children.erase(found);
     return owned;
   }
-  ~ShellHostView() { weak_factory_.InvalidateWeakPtrs(); ardiacore::linux_tab_bindings::DropAllBindings(bindings_, devtools_had_focus_); }
+  ~ShellHostView() { weak_factory_.InvalidateWeakPtrs(); bindings_.clear(); }
   base::WeakPtrFactory<ShellHostView> weak_factory_{this};
 };
 '''
