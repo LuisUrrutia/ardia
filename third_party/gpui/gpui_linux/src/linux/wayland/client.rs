@@ -414,6 +414,8 @@ pub(crate) struct WaylandClientState {
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    keyboard_focused_surface: Option<ObjectId>,
+    pending_keyboard_leave: Option<WaylandWindowStatePtr>,
     last_active_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
@@ -430,6 +432,9 @@ pub(crate) struct WaylandClientState {
     pub common: Rc<RefCell<LinuxCommon>>,
     ime_enabled: Option<bool>,
     text_input_entered: bool,
+    text_input_entered_surface: Option<ObjectId>,
+    ime_release_wait_generation: u64,
+    ime_waiting_for_host_release: bool,
     keyboard_moved_in_batch: bool,
     host: Option<HostDisplay>,
     pointer_native_view: Option<(Rc<super::WaylandNativeViews>, gpui::NativeViewId)>,
@@ -452,6 +457,7 @@ fn dispatch_host_queue(queue: &HostQueue, client: &WaylandClientStatePtr) {
     client.set_keyboard_moved_in_batch(false);
     let mut dispatching = client.clone();
     queue.dispatch_pending(&mut dispatching).log_err();
+    client.flush_pending_keyboard_leave();
     client.set_keyboard_moved_in_batch(false);
 }
 
@@ -518,19 +524,67 @@ fn arm_flush_retry(
     }
 }
 
+fn flush_state_host(state: &WaylandClientState) {
+    if let Some(host) = &state.host {
+        flush_host(&host.host, &host.connection, &host.flush_retry);
+    }
+}
+
 pub(crate) fn ime_waits_for_host_turn(host_attached: bool) -> bool {
     host_attached
 }
 
-pub(crate) fn reenables_ime(text_input_entered: bool, focused_page_has_keyboard: bool) -> bool {
-    text_input_entered && !focused_page_has_keyboard
+pub(crate) fn should_sync_ime_for_window(
+    window_active: bool,
+    page_has_keyboard: bool,
+    waiting_for_host_release: bool,
+    text_input_entered: bool,
+) -> bool {
+    window_active && !page_has_keyboard && !waiting_for_host_release && text_input_entered
 }
 
-pub(crate) fn enables_ime_on_text_input_enter(
-    entered_surface_is_gpui_window: bool,
-    entered_window_page_has_keyboard: bool,
+fn text_input_leave_matches<T: PartialEq>(
+    entered_surface: Option<&T>,
+    leaving_surface: &T,
 ) -> bool {
-    entered_surface_is_gpui_window && !entered_window_page_has_keyboard
+    entered_surface.is_none_or(|entered| entered == leaving_surface)
+}
+
+fn resolve_leave_window<T: PartialEq, W: Clone>(
+    resolved: Option<W>,
+    tracked_surface: Option<&T>,
+    tracked_window: Option<&W>,
+    leaving_surface: &T,
+) -> Option<W> {
+    resolved.or_else(|| {
+        (tracked_surface == Some(leaving_surface))
+            .then(|| tracked_window.cloned())
+            .flatten()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyboardEnterTransition {
+    SameWindow,
+    Switch {
+        blur_previous: bool,
+        focus_next: bool,
+    },
+}
+
+fn plan_keyboard_enter_transition(
+    same_window: bool,
+    has_previous: bool,
+    has_next: bool,
+) -> KeyboardEnterTransition {
+    if same_window {
+        KeyboardEnterTransition::SameWindow
+    } else {
+        KeyboardEnterTransition::Switch {
+            blur_previous: has_previous,
+            focus_next: has_next,
+        }
+    }
 }
 
 pub(crate) fn claims_key(
@@ -1128,16 +1182,19 @@ impl WaylandClientStatePtr {
         text_input.commit();
         state.last_ime_cursor_rectangle = cursor_rectangle;
         state.text_input = Some(text_input);
+        flush_state_host(&state);
     }
 
     pub fn disable_ime(&self) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
+        let was_enabled = state.ime_enabled == Some(true);
         state.ime_enabled = Some(false);
         state.composing = false;
-        if let Some(text_input) = &state.text_input {
+        if was_enabled && let Some(text_input) = &state.text_input {
             text_input.disable();
             text_input.commit();
+            flush_state_host(&state);
         }
     }
 
@@ -1148,6 +1205,8 @@ impl WaylandClientStatePtr {
         let Ok(mut state) = client.try_borrow_mut() else {
             return;
         };
+        state.ime_release_wait_generation = state.ime_release_wait_generation.wrapping_add(1);
+        state.ime_waiting_for_host_release = false;
         state.repeat.current_id += 1;
         state.repeat.current_keycode = None;
         if let Some(compose) = state.compose_state.as_mut() {
@@ -1161,6 +1220,7 @@ impl WaylandClientStatePtr {
             if let Some(text_input) = &state.text_input {
                 text_input.disable();
                 text_input.commit();
+                flush_state_host(&state);
             }
         }
     }
@@ -1267,35 +1327,101 @@ impl WaylandClientStatePtr {
         if ime_waits_for_host_turn(host.is_some())
             && let Some(host) = host
         {
+            let generation = self.0.upgrade().and_then(|client| {
+                client.try_borrow_mut().ok().map(|mut state| {
+                    state.ime_release_wait_generation =
+                        state.ime_release_wait_generation.wrapping_add(1);
+                    state.ime_waiting_for_host_release = true;
+                    state.ime_release_wait_generation
+                })
+            });
+            let Some(generation) = generation else {
+                return;
+            };
             let client = self.clone();
             host.post_task(
                 Duration::ZERO,
-                Box::new(move || client.reenable_ime_if_wanted()),
+                Box::new(move || client.finish_ime_host_release_wait(generation)),
             );
             return;
         }
-        self.reenable_ime_if_wanted();
+        self.sync_ime_for_focused_window();
     }
 
-    fn reenable_ime_if_wanted(&self) {
-        let reenable = self
+    fn finish_ime_host_release_wait(&self, generation: u64) {
+        let matched = self
             .0
             .upgrade()
             .and_then(|client| {
-                client.try_borrow_mut().ok().map(|state| {
-                    reenables_ime(
-                        state.text_input_entered,
-                        state
-                            .keyboard_focused_window
-                            .as_ref()
-                            .is_some_and(|window| window.native_keyboard()),
-                    )
+                client.try_borrow_mut().ok().map(|mut state| {
+                    if state.ime_release_wait_generation != generation {
+                        return false;
+                    }
+                    state.ime_waiting_for_host_release = false;
+                    true
                 })
             })
             .unwrap_or(false);
-        if reenable {
-            self.enable_ime();
+        if matched {
+            self.sync_ime_for_focused_window();
         }
+    }
+
+    fn sync_ime_for_focused_window(&self) {
+        let window = self.0.upgrade().and_then(|client| {
+            client
+                .try_borrow()
+                .ok()
+                .and_then(|state| state.keyboard_focused_window.clone())
+        });
+        if let Some(window) = window {
+            window.update_ime_enabled();
+        }
+    }
+
+    pub(crate) fn flush_pending_keyboard_leave(&self) {
+        let Some(client) = self.0.upgrade() else {
+            return;
+        };
+        let leaving = {
+            let Ok(mut state) = client.try_borrow_mut() else {
+                return;
+            };
+            let Some(window) = state.pending_keyboard_leave.take() else {
+                return;
+            };
+            if let Some(ref mut compose) = state.compose_state {
+                compose.reset();
+            }
+            state.pre_edit_text.take();
+            window
+        };
+        leaving.handle_ime(ImeInput::DeleteText);
+        leaving.set_focused(false);
+    }
+
+    pub(crate) fn ime_waiting_for_host_release(&self) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|client| {
+                client
+                    .try_borrow()
+                    .ok()
+                    .map(|state| state.ime_waiting_for_host_release)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn text_input_entered(&self) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|client| {
+                client
+                    .try_borrow()
+                    .ok()
+                    .map(|state| state.text_input_entered)
+            })
+            .unwrap_or(false)
     }
 
     pub fn ime_enabled(&self) -> Option<bool> {
@@ -1306,13 +1432,20 @@ impl WaylandClientStatePtr {
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
-        if state.pre_edit_text.is_some() {
+        if state.pre_edit_text.is_some()
+            || state.ime_enabled != Some(true)
+            || state.ime_waiting_for_host_release
+        {
             return;
         }
         let Some(text_input) = state.text_input.clone() else {
             return;
         };
+        let before = state.last_ime_cursor_rectangle;
         update_ime_cursor_rectangle(&text_input, &mut state.last_ime_cursor_rectangle, bounds);
+        if state.last_ime_cursor_rectangle != before {
+            flush_state_host(&state);
+        }
     }
 
     pub fn handle_keyboard_layout_change(&self) {
@@ -1731,6 +1864,8 @@ impl WaylandConnection {
             button_pressed: None,
             mouse_focused_window: None,
             keyboard_focused_window: None,
+            keyboard_focused_surface: None,
+            pending_keyboard_leave: None,
             last_active_window: None,
             loop_handle: handle.clone(),
             enter_token: None,
@@ -1748,6 +1883,9 @@ impl WaylandConnection {
             registrations: Vec::new(),
             ime_enabled: None,
             text_input_entered: false,
+            text_input_entered_surface: None,
+            ime_release_wait_generation: 0,
+            ime_waiting_for_host_release: false,
             keyboard_moved_in_batch: false,
             host: None,
             pointer_native_view: None,
@@ -1839,6 +1977,7 @@ impl WaylandConnection {
             .roundtrip(&mut pointer)
             .context("failed to receive initial Wayland state")
             .log_err();
+        pointer.flush_pending_keyboard_leave();
 
         if let Some(host) = host {
             let queue: HostQueue = Rc::new(RefCell::new(event_queue));
@@ -1867,7 +2006,13 @@ impl WaylandConnection {
         }
 
         client.register_source(
-            crate::fast::wayland_connection::insert_source(&handle, conn, event_queue, pointer),
+            crate::fast::wayland_connection::insert_source(
+                &handle,
+                conn,
+                event_queue,
+                pointer,
+                |client| client.flush_pending_keyboard_leave(),
+            ),
             "failed to register Wayland connection source",
         )?;
 
@@ -2411,6 +2556,16 @@ pub(crate) fn get_window(
     state.windows.get(surface_id).cloned()
 }
 
+fn get_keyboard_window(
+    state: &mut RefMut<WaylandClientState>,
+    surface_id: &ObjectId,
+) -> Option<WaylandWindowStatePtr> {
+    crate::fast::composition::wayland::get_pointer_window(state, surface_id).or_else(|| {
+        let (views, _) = super::native_view_of_surface(surface_id)?;
+        get_window(state, &views.parent_surface())
+    })
+}
+
 impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -2667,6 +2822,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                     state.ime_pre_edit = None;
                     state.composing = false;
                 }
+                state.ime_enabled = None;
+                state.text_input_entered = false;
+                state.text_input_entered_surface = None;
+                state.last_ime_cursor_rectangle = None;
 
                 state.text_input = state
                     .globals
@@ -2764,36 +2923,77 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 this.handle_keyboard_layout_change();
             }
             wl_keyboard::Event::Enter { surface, .. } => {
-                state.keyboard_focused_window = get_window(&mut state, &surface.id());
-                state.enter_token = Some(());
-                if let Some(window) = state.keyboard_focused_window.clone()
+                let surface_id = surface.id();
+                let entered = get_keyboard_window(&mut state, &surface_id);
+                let previous = state.pending_keyboard_leave.take();
+                let same_window = matches!(
+                    (&previous, &entered),
+                    (Some(previous), Some(entered)) if previous.ptr_eq(entered)
+                );
+                let transition = plan_keyboard_enter_transition(
+                    same_window,
+                    previous.is_some(),
+                    entered.is_some(),
+                );
+                state.keyboard_focused_window = entered.clone();
+                state.keyboard_focused_surface = entered.is_some().then_some(surface_id);
+                if let Some(window) = entered.as_ref()
                     && window.toplevel().is_some()
                     && !window.is_floating()
                 {
-                    state.last_active_window = Some(window);
+                    state.last_active_window = Some(window.clone());
                 }
-
-                if let Some(window) = state.keyboard_focused_window.clone() {
-                    drop(state);
-                    window.set_focused(true);
+                match transition {
+                    KeyboardEnterTransition::SameWindow => {}
+                    KeyboardEnterTransition::Switch {
+                        blur_previous,
+                        focus_next,
+                    } => {
+                        if focus_next {
+                            state.enter_token = Some(());
+                        }
+                        if blur_previous {
+                            if let Some(ref mut compose) = state.compose_state {
+                                compose.reset();
+                            }
+                            state.pre_edit_text.take();
+                        }
+                        drop(state);
+                        if blur_previous && let Some(previous) = previous {
+                            previous.handle_ime(ImeInput::DeleteText);
+                            previous.set_focused(false);
+                        }
+                        if focus_next && let Some(window) = entered {
+                            window.set_focused(true);
+                        }
+                    }
                 }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
-                let keyboard_focused_window = get_window(&mut state, &surface.id());
+                let surface_id = surface.id();
+                let resolved = get_keyboard_window(&mut state, &surface_id);
+                let keyboard_focused_window = resolve_leave_window(
+                    resolved,
+                    state.keyboard_focused_surface.as_ref(),
+                    state.keyboard_focused_window.as_ref(),
+                    &surface_id,
+                );
                 state.keyboard_focused_window = None;
+                state.keyboard_focused_surface = None;
                 state.enter_token.take();
-                // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
                 state.repeat.current_id += 1;
                 state.restore_cursor_after_hide();
-
                 if let Some(window) = keyboard_focused_window {
-                    if let Some(ref mut compose) = state.compose_state {
-                        compose.reset();
+                    let prior = state.pending_keyboard_leave.replace(window);
+                    if let Some(prior) = prior {
+                        if let Some(ref mut compose) = state.compose_state {
+                            compose.reset();
+                        }
+                        state.pre_edit_text.take();
+                        drop(state);
+                        prior.handle_ime(ImeInput::DeleteText);
+                        prior.set_focused(false);
                     }
-                    state.pre_edit_text.take();
-                    drop(state);
-                    window.handle_ime(ImeInput::DeleteText);
-                    window.set_focused(false);
                 }
             }
             wl_keyboard::Event::Modifiers {
@@ -3008,21 +3208,24 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
         let mut state = client.borrow_mut();
         match event {
             zwp_text_input_v3::Event::Enter { surface } => {
-                let entered_window = get_window(&mut state, &surface.id());
+                let surface_id = surface.id();
+                let entered_window = get_keyboard_window(&mut state, &surface_id);
                 state.text_input_entered = entered_window.is_some();
-                let enable = enables_ime_on_text_input_enter(
-                    entered_window.is_some(),
-                    entered_window
-                        .as_ref()
-                        .is_some_and(|window| window.native_keyboard()),
-                );
+                state.text_input_entered_surface = entered_window.is_some().then_some(surface_id);
                 drop(state);
-                if enable {
-                    this.enable_ime();
+                if let Some(window) = entered_window {
+                    window.update_ime_enabled();
                 }
             }
-            zwp_text_input_v3::Event::Leave { .. } => {
+            zwp_text_input_v3::Event::Leave { surface } => {
+                if !text_input_leave_matches(
+                    state.text_input_entered_surface.as_ref(),
+                    &surface.id(),
+                ) {
+                    return;
+                }
                 state.text_input_entered = false;
+                state.text_input_entered_surface = None;
                 drop(state);
                 this.disable_ime();
             }
@@ -4374,19 +4577,64 @@ mod tests {
     }
 
     #[test]
-    fn text_input_entering_a_chromium_owned_surface_leaves_its_composition_alone() {
-        assert!(enables_ime_on_text_input_enter(true, false));
-        assert!(!enables_ime_on_text_input_enter(true, true));
-        assert!(!enables_ime_on_text_input_enter(false, false));
-        assert!(!enables_ime_on_text_input_enter(false, true));
+    fn ime_sync_waits_for_active_entered_window_without_page_or_pending_release() {
+        assert!(should_sync_ime_for_window(true, false, false, true));
+        assert!(!should_sync_ime_for_window(false, false, false, true));
+        assert!(!should_sync_ime_for_window(true, true, false, true));
+        assert!(!should_sync_ime_for_window(true, false, true, true));
+        assert!(!should_sync_ime_for_window(true, false, false, false));
     }
 
     #[test]
-    fn a_page_giving_back_the_keyboard_never_enables_ime_over_another_window_s_page() {
-        assert!(reenables_ime(true, false));
-        assert!(!reenables_ime(true, true));
-        assert!(!reenables_ime(false, false));
-        assert!(!reenables_ime(false, true));
+    fn text_input_leave_ignores_stale_surface_after_enter_moved() {
+        assert!(text_input_leave_matches(None, &1u32));
+        assert!(text_input_leave_matches(Some(&1u32), &1u32));
+        assert!(!text_input_leave_matches(Some(&2u32), &1u32));
+    }
+
+    #[test]
+    fn keyboard_leave_falls_back_to_tracked_window_for_detached_subsurface() {
+        assert_eq!(
+            resolve_leave_window(Some("resolved"), Some(&1u32), Some(&"tracked"), &1u32),
+            Some("resolved")
+        );
+        assert_eq!(
+            resolve_leave_window(None, Some(&1u32), Some(&"tracked"), &1u32),
+            Some("tracked")
+        );
+        assert_eq!(
+            resolve_leave_window(None, Some(&2u32), Some(&"tracked"), &1u32),
+            None
+        );
+    }
+
+    #[test]
+    fn keyboard_enter_coalesces_same_window_subsurface_transitions() {
+        assert_eq!(
+            plan_keyboard_enter_transition(true, true, true),
+            KeyboardEnterTransition::SameWindow
+        );
+        assert_eq!(
+            plan_keyboard_enter_transition(false, true, true),
+            KeyboardEnterTransition::Switch {
+                blur_previous: true,
+                focus_next: true,
+            }
+        );
+        assert_eq!(
+            plan_keyboard_enter_transition(false, false, true),
+            KeyboardEnterTransition::Switch {
+                blur_previous: false,
+                focus_next: true,
+            }
+        );
+        assert_eq!(
+            plan_keyboard_enter_transition(false, true, false),
+            KeyboardEnterTransition::Switch {
+                blur_previous: true,
+                focus_next: false,
+            }
+        );
     }
 
     #[test]
