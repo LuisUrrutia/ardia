@@ -64,13 +64,13 @@ import {
 import { labTrace, traceSlice } from "../../platform/lab";
 import { pictureCaptured, pictureLanded } from "../tabs/pictures";
 import { noteViewMoved, noteWarmPicture } from "../tabs/warmPictures";
-import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, selectedTab, tabBefore } from "../tabs/tabsState";
+import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, lastClosed, selectedTab, tabBefore, type ClosedTab } from "../tabs/tabsState";
 import { setHidesFromRecents } from "../../platform/links";
 import { copyText, pasteForGo } from "../../platform/system";
 import { canCompleteCurrentTabPaste, pasteTap } from "../search/pasteRow";
 import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted, whenPicturePainted } from "../../lib/shownSnapshots";
 import { DECK_PULL } from "../../lib/deckPull";
-import { tabWords } from "../../lib/sharedWords";
+import { actionWords, tabWords } from "../../lib/sharedWords";
 import { runOnJS, runOnUI } from "react-native-reanimated";
 import { showToast } from "../toasts/store";
 import { PRIVATE_PAGES_UNAVAILABLE, refuseIncognito } from "../tabs/privatePages";
@@ -1106,8 +1106,28 @@ export function stayIncognito() {
 }
 
 export function closeAllFromDeck() {
-  closeEveryTab();
+  const space = currentTabs().spaces.current;
+  const closed = closeEveryTab();
   leaveDeckIfEmpty();
+  if (closed) offerUndoCloseAll(closed, space);
+}
+
+function offerUndoCloseAll(closed: readonly ClosedTab[], space: string | null) {
+  showToast({
+    key: "closedAll",
+    title: tabWords.closedTabs(closed.length),
+    icon: "checkmark",
+    action: { label: actionWords.undo, run: () => undoCloseAll(closed, space) },
+  });
+}
+
+function undoCloseAll(closed: readonly ClosedTab[], space: string | null) {
+  if (lastClosed(currentTabs()) !== closed) return;
+  if (space !== null && currentTabs().spaces.current !== space) pickSpace(space);
+  const tab = reopenClosedTab(closed);
+  if (!tab) return;
+  if (useBrowse.getState().surface === "browsing") openTab(tab.id);
+  else void showDeck();
 }
 
 export const leaveIncognito = () => closePrivateTabs();

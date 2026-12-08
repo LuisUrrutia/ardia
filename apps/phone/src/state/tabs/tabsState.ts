@@ -93,7 +93,7 @@ export function withSpaces(data: TabsData, spaces: TabSpaces): TabsData {
   return reselectForSpace({ ...data, spaces });
 }
 
-export function moveToSpace(data: TabsData, id: string, space: string): TabsChange {
+export function moveToSpace(data: TabsData, id: string, space: string | null): TabsChange {
   const index = data.open.findIndex((t) => t.id === id);
   const tab = data.open[index];
   if (!tab || tab.profileSyncId === space) return unchanged(data);
@@ -279,23 +279,37 @@ function unarchive(data: TabsData, restored: BrowserTab[]): TabsData {
   };
 }
 
-export function reopenLastClosed(data: TabsData, now: number): { change: TabsChange; reopened: BrowserTab[] } {
-  const group = data.undo[data.undo.length - 1];
-  if (!group) return { change: unchanged(data), reopened: [] };
+function freshStamps(group: readonly ClosedTab[], now: number): Map<string, number> {
+  const focused = group.find((closed) => closed.wasSelected)?.tab.id ?? null;
+  const ranked = recencyOrder(group.map((closed) => closed.tab), focused);
+  return new Map(ranked.map((tab, index) => [tab.id, now - (ranked.length - 1 - index)]));
+}
+
+export const lastClosed = (data: Pick<TabsData, "undo">): ClosedTab[] | null => data.undo[data.undo.length - 1] ?? null;
+
+export const closedBy = (before: Pick<TabsData, "undo">, after: Pick<TabsData, "undo">): ClosedTab[] | null => {
+  const group = lastClosed(after);
+  return group !== null && group !== lastClosed(before) ? group : null;
+};
+
+export function reopenLastClosed(data: TabsData, now: number, only?: readonly ClosedTab[]): { change: TabsChange; reopened: BrowserTab[] } {
+  const group = lastClosed(data);
+  if (!group || (only !== undefined && group !== only)) return { change: unchanged(data), reopened: [] };
   let next: TabsData = { ...data, undo: data.undo.slice(0, -1) };
   const reopened: BrowserTab[] = [];
   let selection: string | null = null;
+  const stamps = freshStamps(group, now);
   for (const closed of group) {
     if (next.open.some((t) => t.id === closed.tab.id)) continue;
     const current = data.archive?.find((t) => t.id === closed.tab.id) ?? closed.tab;
     const clash = next.open.some((t) => t.position === closed.tab.position);
     const end = next.open.length ? next.open[next.open.length - 1]!.position + POSITION_STEP : 0;
-    const tab = { ...current, archivedAt: null, lastActive: now, position: clash ? end : closed.tab.position };
+    const tab = { ...current, archivedAt: null, lastActive: stamps.get(closed.tab.id) ?? now, position: clash ? end : closed.tab.position };
     next = { ...unarchive(next, [tab]), open: insertSorted(next.open, tab) };
     reopened.push(tab);
     if (closed.wasSelected) selection = tab.id;
   }
-  const target = selection ?? reopened[reopened.length - 1]?.id ?? null;
+  const target = selection ?? mostRecent(reopened)?.id ?? null;
   const selected = target ? selectTab(next, target, now) : unchanged(next);
   const fresh = reopened.map((t) => selected.data.open.find((o) => o.id === t.id) ?? t);
   return { change: { ...selected, put: dedupe([...fresh, ...selected.put]) }, reopened: fresh };
