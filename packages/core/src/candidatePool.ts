@@ -1,4 +1,4 @@
-import { logVisits, pageText, pageTexts, tabPageText, type PageText, withRootSlash } from "./pageText.ts";
+import { hostLowerOfPage, logVisits, originOfPage, pageText, pageTexts, tabPageText, type PageText, withRootSlash } from "./pageText.ts";
 import type { SuggestionSource } from "./suggestion.ts";
 
 type HistoryRow = SuggestionSource["history"][number];
@@ -25,7 +25,8 @@ export type Candidate = {
 };
 
 type Lookup = { get(key: string): Candidate | undefined; has(key: string): boolean };
-export type Pool = { list: Candidate[]; byKey: Lookup; byDocument: Pick<Lookup, "get"> };
+export type SiteVisits = { visits: number; lastVisit: number };
+export type Pool = { list: Candidate[]; byKey: Lookup; byDocument: Pick<Lookup, "get">; sites: ReadonlyMap<string, SiteVisits> };
 
 type BookmarkBase = { list: Candidate[]; byKey: Map<string, Candidate>; byDocument: Map<string, Candidate>; cursor: number; done: boolean };
 type Builder = {
@@ -34,6 +35,7 @@ type Builder = {
   list: Candidate[];
   byKey: Map<string, Candidate>;
   byDocument: Map<string, Candidate>;
+  sites: Map<string, SiteVisits>;
   historyCursor: number;
   bookmarkCursor: number;
   pool: Pool | null;
@@ -75,6 +77,15 @@ function advance(b: Builder, bookmarks: readonly BookmarkRow[], deadline: number
   while (b.historyCursor < b.history.length) {
     const h = b.history[b.historyCursor++]!;
     const text = pageText(h);
+    if (h.visits > 0 && originOfPage(text)) {
+      const host = hostLowerOfPage(text);
+      const site = b.sites.get(host);
+      if (!site) b.sites.set(host, { visits: h.visits, lastVisit: h.lastVisit });
+      else {
+        site.visits += h.visits;
+        if (h.lastVisit > site.lastVisit) site.lastVisit = h.lastVisit;
+      }
+    }
     if (!b.byKey.has(text.key)) {
       const mark = base.byKey.get(text.key);
       const named = mark?.title && mark.text.titleLower !== text.titleLower && withRootSlash(mark.url) === withRootSlash(h.url) ? mark.text : undefined;
@@ -99,6 +110,7 @@ function advance(b: Builder, bookmarks: readonly BookmarkRow[], deadline: number
     list: b.list,
     byKey: { get: (key) => history.get(key) ?? base.byKey.get(key), has: (key) => history.has(key) || base.byKey.has(key) },
     byDocument: { get: (document) => historyDocuments.get(document) ?? base.byDocument.get(document) },
+    sites: b.sites,
   };
   return true;
 }
@@ -107,7 +119,7 @@ function builderFor(history: readonly HistoryRow[], bookmarks: readonly Bookmark
   let byBookmarks = builders.get(history);
   if (!byBookmarks) builders.set(history, (byBookmarks = new WeakMap()));
   let b = byBookmarks.get(bookmarks);
-  if (!b) byBookmarks.set(bookmarks, (b = { base: baseFor(bookmarks), history, list: [], byKey: new Map(), byDocument: new Map(), historyCursor: 0, bookmarkCursor: 0, pool: null }));
+  if (!b) byBookmarks.set(bookmarks, (b = { base: baseFor(bookmarks), history, list: [], byKey: new Map(), byDocument: new Map(), sites: new Map(), historyCursor: 0, bookmarkCursor: 0, pool: null }));
   return b;
 }
 

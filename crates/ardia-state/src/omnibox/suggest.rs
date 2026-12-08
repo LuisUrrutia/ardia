@@ -259,6 +259,20 @@ fn log_visits(visits: u32) -> f64 {
     (1.0 + f64::from(visits)).log2() * 8.0
 }
 
+fn age_in_days(now: Millis, last_visit: Millis) -> f64 {
+    if last_visit > 0 {
+        ((now - last_visit) as f64 / DAY_MS).clamp(0.0, 30.0)
+    } else {
+        10.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SiteVisits {
+    visits: u32,
+    last_visit: Millis,
+}
+
 #[derive(Clone, Debug)]
 struct Candidate {
     url: String,
@@ -342,6 +356,7 @@ impl Candidate {
 pub struct SuggestionIndex {
     pages: Vec<Candidate>,
     by_key: HashMap<String, usize>,
+    sites: HashMap<String, SiteVisits>,
     visits_at: HashMap<String, SavedRow>,
     marks_at: HashMap<String, SavedRow>,
 }
@@ -390,6 +405,23 @@ impl SuggestionIndex {
                 .entry(with_root_slash(h.url))
                 .or_insert_with(|| SavedRow::of(&h));
             let mut c = Candidate::new(h.url, h.title, h.favicon);
+            if h.visits > 0 && c.origin.is_some() {
+                match index.sites.get_mut(c.host_lower.as_str()) {
+                    Some(site) => {
+                        site.visits = site.visits.saturating_add(h.visits);
+                        site.last_visit = site.last_visit.max(h.last_visit);
+                    }
+                    None => {
+                        index.sites.insert(
+                            c.host_lower.clone(),
+                            SiteVisits {
+                                visits: h.visits,
+                                last_visit: h.last_visit,
+                            },
+                        );
+                    }
+                }
+            }
             if index.by_key.contains_key(&c.key) {
                 continue;
             }
@@ -649,12 +681,28 @@ impl Ord for TopRanked<'_> {
     }
 }
 
+fn host_inline_match(c: &Candidate, q: &str) -> bool {
+    c.host_lower.starts_with(q) && c.origin.is_some()
+}
+
 fn inline_match(c: &Candidate, q: &str) -> bool {
-    (c.host_lower.starts_with(q) && c.origin.is_some())
+    host_inline_match(c, q)
         || (!c.shown_clipped
             && q.contains('/')
             && !c.shown.contains(['?', '#'])
             && c.shown_lower.starts_with(q))
+}
+
+fn site_rank(index: &SuggestionIndex, c: &Candidate, now: Millis) -> f64 {
+    let site = index
+        .sites
+        .get(c.host_lower.as_str())
+        .copied()
+        .unwrap_or(SiteVisits {
+            visits: c.visits,
+            last_visit: c.last_visit,
+        });
+    log_visits(site.visits) - age_in_days(now, site.last_visit)
 }
 
 fn inline_target(q: &str, c: &Candidate) -> (String, String) {
@@ -906,6 +954,7 @@ pub fn build_suggestions(
     let mut ranked_all: Vec<TopRanked<'_>> = Vec::new();
     let mut tab_rows: Vec<Ranked<'_>> = Vec::new();
     let mut inline: Option<Ranked<'_>> = None;
+    let mut inline_rank = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut order = 0usize;
     let has_renamed = !renamed_keys.is_empty();
     let mut page_tab_cursor = 0usize;
@@ -930,11 +979,7 @@ pub fn build_suggestions(
             0.0
         };
         let last = if c.fresh { options.now } else { c.last_visit };
-        let age = if last > 0 {
-            ((options.now - last) as f64 / DAY_MS).clamp(0.0, 30.0)
-        } else {
-            10.0
-        };
+        let age = age_in_days(options.now, last);
         let tab_ref = if listed {
             while page_tab_cursor < page_tabs_len && page_tabs[page_tab_cursor].0 < page_idx {
                 page_tab_cursor += 1;
@@ -947,25 +992,32 @@ pub fn build_suggestions(
         } else {
             c.tab_id.as_ref()
         };
-        let s = m + c.visit_score - age
-            + if c.bookmarked { BOOKMARK_BONUS } else { 0.0 }
+        let standing = if c.bookmarked { BOOKMARK_BONUS } else { 0.0 }
             + if tab_ref.is_some() {
                 OPEN_TAB_BONUS
             } else {
                 0.0
             }
             - derank;
-        if completes
-            && c.visits > 0
-            && inline.as_ref().is_none_or(|i| s > i.s)
-            && inline_match(c, &q)
-        {
-            inline = Some(Ranked {
-                c,
-                tab: tab_ref.cloned(),
-                m,
+        let s = m + c.visit_score - age + standing;
+        if completes && c.visits > 0 && inline_match(c, &q) {
+            let rank = (
+                if host_inline_match(c, &q) {
+                    site_rank(index, c, options.now) + standing
+                } else {
+                    s
+                },
                 s,
-            });
+            );
+            if inline.is_none() || rank > inline_rank {
+                inline_rank = rank;
+                inline = Some(Ranked {
+                    c,
+                    tab: tab_ref.cloned(),
+                    m,
+                    s,
+                });
+            }
         }
         if let Some(tab) = tab_ref {
             tab_rows.push(Ranked {
@@ -2198,6 +2250,119 @@ mod tests {
         assert_eq!(
             page(&c.items[0]),
             ("https://a.com/#/c", "", None, false, false)
+        );
+    }
+
+    fn pages_of(host: &str, count: usize, path: &str) -> Vec<String> {
+        (0..count)
+            .map(|i| format!("https://{host}/{path}/{i}"))
+            .collect()
+    }
+
+    fn visited<'a>(urls: &'a [String], title: &'a str, visits: u32) -> Vec<PageRow<'a>> {
+        urls.iter()
+            .map(|url| PageRow {
+                url,
+                title,
+                favicon: None,
+                visits,
+                last_visit: NOW - 1000,
+            })
+            .collect()
+    }
+
+    fn completes_to(typed: &str, history: &[PageRow<'_>]) -> (String, String) {
+        let result = suggest_from(typed, history.to_vec(), vec![]);
+        (
+            format!("{typed}{}", result.completion),
+            page(&result.items[0]).0.to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_site_used_across_many_pages_completes_before_a_site_opened_once() {
+        let pulls = pages_of("github.com", 40, "ardia-browser/ardia/pull");
+        let mut history = visited(&pulls, "Pull request", 5);
+        history.push(PageRow {
+            url: "https://gitlab.com/",
+            title: "GitLab",
+            favicon: None,
+            visits: 1,
+            last_visit: NOW - 86_400_000,
+        });
+        for typed in ["g", "gi", "git"] {
+            assert_eq!(
+                completes_to(typed, &history),
+                ("github.com".to_owned(), "https://github.com/".to_owned()),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn question_pages_of_a_busy_site_beat_a_once_opened_site_with_a_matching_title() {
+        let questions = pages_of("stackoverflow.com", 30, "questions");
+        let mut history = visited(&questions, "How do I ask", 3);
+        history.push(PageRow {
+            url: "https://stackblitz.com/",
+            title: "StackBlitz",
+            favicon: None,
+            visits: 1,
+            last_visit: NOW - 1000,
+        });
+        for typed in ["s", "sta", "stack"] {
+            assert_eq!(
+                completes_to(typed, &history),
+                (
+                    "stackoverflow.com".to_owned(),
+                    "https://stackoverflow.com/".to_owned()
+                ),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_opened_once_still_completes_when_nothing_else_matches() {
+        let pulls = pages_of("github.com", 40, "ardia-browser/ardia/pull");
+        let mut history = visited(&pulls, "Pull request", 5);
+        history.push(PageRow {
+            url: "https://gitlab.com/",
+            title: "GitLab",
+            favicon: None,
+            visits: 1,
+            last_visit: NOW - 86_400_000,
+        });
+        assert_eq!(
+            completes_to("gitl", &history),
+            ("gitlab.com".to_owned(), "https://gitlab.com/".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_busy_homepage_keeps_its_completion_against_a_recent_page_of_its_site() {
+        let videos = pages_of("www.youtube.com", 3, "watch");
+        let mut history = visited(&videos, "A video - YouTube", 1);
+        history.push(PageRow {
+            url: "https://www.youtube.com/",
+            title: "YouTube",
+            favicon: None,
+            visits: 150,
+            last_visit: NOW - 86_400_000,
+        });
+        history.push(PageRow {
+            url: "https://www.yahoo.com/",
+            title: "Yahoo",
+            favicon: None,
+            visits: 20,
+            last_visit: NOW - 1000,
+        });
+        assert_eq!(
+            completes_to("y", &history),
+            (
+                "youtube.com".to_owned(),
+                "https://www.youtube.com/".to_owned()
+            )
         );
     }
 

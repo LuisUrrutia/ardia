@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { BUILT_IN_ENGINES, engineById, parseRemoteSuggestions, parseSuggestions, suggestRequestUrl } from "./engines.ts";
-import { buildSuggestions, listsRoutesApart, suggestionKey, type Suggestion } from "./suggest.ts";
+import { buildSuggestions, listsRoutesApart, prepareSuggestions, suggestionKey, type Suggestion } from "./suggest.ts";
 import { createSuggestFetcher, createSuggestStore, type FetchLike } from "./suggestFetcher.ts";
 
 const now = Date.UTC(2026, 8, 24);
@@ -49,6 +49,49 @@ test("inline completion never takes a long query URL: 'm' completes to the host"
   assert.equal(a.completion, "ccounts.google.com");
   assert.equal(buildSuggestions("mail.google.com/m", { tabs: [], history: hist }, { now }).completion, "");
   assert.equal(buildSuggestions("x.com/h", { tabs: [], history }, { now }).completion, "ome");
+});
+
+function pagesOf(host: string, path: string, count: number, visits: number, title: string) {
+  return Array.from({ length: count }, (_, i) => ({ url: `https://${host}/${path}/${i}`, title, favicon: null, visits, lastVisit: now - 1000 }));
+}
+
+test("a site used across many pages completes before a site opened once with a matching title", () => {
+  const hist = [...pagesOf("github.com", "ardia-browser/ardia/pull", 40, 5, "Pull request"), { url: "https://gitlab.com/", title: "GitLab", favicon: null, visits: 1, lastVisit: now - DAY }];
+  for (const typed of ["g", "gi", "git"]) {
+    const result = buildSuggestions(typed, { tabs: [], history: hist }, { now });
+    assert.equal(typed + result.completion, "github.com", typed);
+    assert.equal(rows(result.items)[0], "https://github.com/", typed);
+  }
+  const lab = buildSuggestions("gitl", { tabs: [], history: hist }, { now });
+  assert.equal("gitl" + lab.completion, "gitlab.com");
+  assert.equal(rows(lab.items)[0], "https://gitlab.com/");
+
+  const questions = [...pagesOf("stackoverflow.com", "questions", 30, 3, "How do I ask"), { url: "https://stackblitz.com/", title: "StackBlitz", favicon: null, visits: 1, lastVisit: now - 1000 }];
+  for (const typed of ["s", "sta", "stack"]) {
+    const result = buildSuggestions(typed, { tabs: [], history: questions }, { now });
+    assert.equal(typed + result.completion, "stackoverflow.com", typed);
+    assert.equal(rows(result.items)[0], "https://stackoverflow.com/", typed);
+  }
+});
+
+test("a busy homepage keeps its completion against a rival with recent visits", () => {
+  const hist = [
+    ...pagesOf("www.youtube.com", "watch", 3, 1, "A video - YouTube"),
+    { url: "https://www.youtube.com/", title: "YouTube", favicon: null, visits: 150, lastVisit: now - DAY },
+    { url: "https://www.yahoo.com/", title: "Yahoo", favicon: null, visits: 20, lastVisit: now - 1000 },
+  ];
+  const result = buildSuggestions("y", { tabs: [], history: hist }, { now });
+  assert.equal(result.completion, "outube.com");
+  assert.equal(rows(result.items)[0], "https://www.youtube.com/");
+});
+
+test("visits of a site are pooled once the history is read, however it is sliced", () => {
+  const hist = [...pagesOf("github.com", "pull", 150, 2, "Pull request"), { url: "https://gitlab.com/", title: "GitLab", favicon: null, visits: 1, lastVisit: now - DAY }];
+  const source = { tabs: [], history: hist };
+  let slices = 1;
+  while (!prepareSuggestions(source, 0)) slices++;
+  assert.ok(slices > 2, `read in ${slices} slices`);
+  assert.equal(buildSuggestions("git", source, { now }).completion, "hub.com");
 });
 
 test("free text puts a search first-class and never autocompletes", () => {

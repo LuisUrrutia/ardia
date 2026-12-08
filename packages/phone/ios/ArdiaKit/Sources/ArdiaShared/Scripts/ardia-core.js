@@ -3519,7 +3519,7 @@ const { BUILT_IN_ENGINES, searchUrl } = __require("packages/core/src/engines.ts"
 const { matchActions } = __require("packages/core/src/fuzzy.ts");
 const { fixupUrl, hostOf, sameAddress, searchUrlFor, spacedAddressGuess } = __require("packages/core/src/omnibox.ts");
 const { leadingRows, matchScore, matchScoreWord, narrowing, parseQuery, remember, TabList, TopList } = __require("packages/core/src/pageMatch.ts");
-const { documentKey, hostLowerOfPage, hostOfPage, hostPart, originOfPage, pageKey, routeOf, withRootSlash } = __require("packages/core/src/pageText.ts");
+const { documentKey, hostLowerOfPage, hostOfPage, hostPart, logVisits, originOfPage, pageKey, routeOf, withRootSlash } = __require("packages/core/src/pageText.ts");
 const { globalProviderRows, providerUrl, safeProviderRows } = __require("packages/core/src/providerRows.ts");
 const { matchQuickCreate } = __require("packages/core/src/quickCreate.ts");
 const { scopedSearchUrl } = __require("packages/core/src/siteSearch.ts");
@@ -3630,6 +3630,8 @@ function buildSuggestions(raw        , source                  , options        
   const score = oneWord ? matchScoreWord : matchScore;
   const bound = Boolean(scope);
   let inline                = null;
+  let inlineLead = -Infinity;
+  const byAddress = q.includes("/");
   const hiddenByRename = renamed.size > 0 ? renamed : null;
   for (const list of [pages, extra]) {
     const inPages = list === pages;
@@ -3645,21 +3647,17 @@ function buildSuggestions(raw        , source                  , options        
       if (inPages && hiddenByRename !== null && hiddenByRename.has(key)) continue;
       const derank = currentKey !== null && key === currentKey ? 80 : 0;
       const lastVisit = c.fresh ? now : c.lastVisit;
-      let age = 10;
-      if (lastVisit) {
-        const d = (now - lastVisit) / DAY;
-        age = d < 0 ? 0 : d > 30 ? 30 : d;
-      }
+      const age = ageInDays(now, lastVisit);
       const base = c.logVisits - age + (c.bookmarked ? 20 : 0);
       const upper = m + base - derank + 7;
       const belowTop = !bound && top.floor >= upper;
       let cannotLead                     ;
       if (belowTop && !tabTop.takes(m, upper)) {
-        cannotLead = !completes || (inline !== null && inline.s >= upper) || c.visits <= 0 || !c.text.shownLower.startsWith(q);
+        cannotLead = !completes || (byAddress && inline !== null && inline.s >= upper) || c.visits <= 0 || !c.text.shownLower.startsWith(q);
         if (cannotLead) continue;
       }
       const tabId = c.tabId ?? (c.openIn === tabsNow.mark ? c.openTabId : undefined);
-      if (belowTop && !tabId && (cannotLead ?? (!completes || (inline !== null && inline.s >= upper) || c.visits <= 0 || !c.text.shownLower.startsWith(q)))) continue;
+      if (belowTop && !tabId && (cannotLead ?? (!completes || (byAddress && inline !== null && inline.s >= upper) || c.visits <= 0 || !c.text.shownLower.startsWith(q)))) continue;
       const s = m + (base + (tabId ? 6 : 0)) - derank;
       let r                    ;
       if (top.floor < s || top.items.length < limit + 1) {
@@ -3671,7 +3669,13 @@ function buildSuggestions(raw        , source                  , options        
         const host = hostOfPage(c.text);
         if (host === scope .host || host.endsWith(`.${scope .host}`)) onSite.offer(r ?? { c, tabId, m, s });
       }
-      if (completes && (!inline || s > inline.s) && c.visits > 0 && inlineMatch(c.text, q)) inline = r ?? { c, tabId, m, s };
+      if (completes && c.visits > 0 && inlineMatch(c.text, q)) {
+        const lead = byAddress ? s : siteRank(pool.sites, c, now) + ((c.bookmarked ? 20 : 0) + (tabId ? 6 : 0) - derank);
+        if (!inline || lead > inlineLead || (lead === inlineLead && s > inline.s)) {
+          inline = r ?? { c, tabId, m, s };
+          inlineLead = lead;
+        }
+      }
     }
   }
   remember(pool, q, tokens, matched, scores);
@@ -3781,6 +3785,17 @@ function viaOf(items                       , via                                
   return shown;
 }
 
+function ageInDays(now        , lastVisit        )         {
+  if (!lastVisit) return 10;
+  const d = (now - lastVisit) / DAY;
+  return d < 0 ? 0 : d > 30 ? 30 : d;
+}
+
+function siteRank(sites                                 , c           , now        )         {
+  const site = sites.get(hostLowerOfPage(c.text));
+  return site ? logVisits(site.visits) - ageInDays(now, site.lastVisit) : c.logVisits - ageInDays(now, c.lastVisit);
+}
+
 function typedIsPage(t          , q        )          {
   return (!t.shownClipped && q === t.shownLower) || q === hostLowerOfPage(t);
 }
@@ -3818,7 +3833,7 @@ __define("packages/core/src/candidatePool.ts", function (exports, __require) {
   __export(exports, "savedVisit", () => savedVisit);
   __export(exports, "savedBookmark", () => savedBookmark);
   __export(exports, "tabsOver", () => tabsOver);
-const { logVisits, pageText, pageTexts, tabPageText, withRootSlash } = __require("packages/core/src/pageText.ts");
+const { hostLowerOfPage, logVisits, originOfPage, pageText, pageTexts, tabPageText, withRootSlash } = __require("packages/core/src/pageText.ts");
                                                         
 
                                                       
@@ -3845,7 +3860,8 @@ const { logVisits, pageText, pageTexts, tabPageText, withRootSlash } = __require
   
 
                                                                                      
-                                                                                         
+                                                               
+                                                                                                                                 
 
                                                                                                                                             
                 
@@ -3854,6 +3870,7 @@ const { logVisits, pageText, pageTexts, tabPageText, withRootSlash } = __require
                     
                                 
                                      
+                                 
                         
                          
                     
@@ -3895,6 +3912,15 @@ function advance(b         , bookmarks                        , deadline        
   while (b.historyCursor < b.history.length) {
     const h = b.history[b.historyCursor++] ;
     const text = pageText(h);
+    if (h.visits > 0 && originOfPage(text)) {
+      const host = hostLowerOfPage(text);
+      const site = b.sites.get(host);
+      if (!site) b.sites.set(host, { visits: h.visits, lastVisit: h.lastVisit });
+      else {
+        site.visits += h.visits;
+        if (h.lastVisit > site.lastVisit) site.lastVisit = h.lastVisit;
+      }
+    }
     if (!b.byKey.has(text.key)) {
       const mark = base.byKey.get(text.key);
       const named = mark?.title && mark.text.titleLower !== text.titleLower && withRootSlash(mark.url) === withRootSlash(h.url) ? mark.text : undefined;
@@ -3919,6 +3945,7 @@ function advance(b         , bookmarks                        , deadline        
     list: b.list,
     byKey: { get: (key) => history.get(key) ?? base.byKey.get(key), has: (key) => history.has(key) || base.byKey.has(key) },
     byDocument: { get: (document) => historyDocuments.get(document) ?? base.byDocument.get(document) },
+    sites: b.sites,
   };
   return true;
 }
@@ -3927,7 +3954,7 @@ function builderFor(history                       , bookmarks                   
   let byBookmarks = builders.get(history);
   if (!byBookmarks) builders.set(history, (byBookmarks = new WeakMap()));
   let b = byBookmarks.get(bookmarks);
-  if (!b) byBookmarks.set(bookmarks, (b = { base: baseFor(bookmarks), history, list: [], byKey: new Map(), byDocument: new Map(), historyCursor: 0, bookmarkCursor: 0, pool: null }));
+  if (!b) byBookmarks.set(bookmarks, (b = { base: baseFor(bookmarks), history, list: [], byKey: new Map(), byDocument: new Map(), sites: new Map(), historyCursor: 0, bookmarkCursor: 0, pool: null }));
   return b;
 }
 

@@ -103,7 +103,8 @@ type Candidate = {
 };
 
 type Lookup = { get(key: string): Candidate | undefined; has(key: string): boolean };
-type Pool = { list: Candidate[]; byKey: Lookup };
+type SiteVisits = { visits: number; lastVisit: number };
+type Pool = { list: Candidate[]; byKey: Lookup; sites: Map<string, SiteVisits> };
 
 type BookmarkBase = { list: Candidate[]; byKey: Map<string, Candidate>; cursor: number; done: boolean };
 type Builder = {
@@ -111,6 +112,7 @@ type Builder = {
   history: readonly HistoryRow[];
   list: Candidate[];
   byKey: Map<string, Candidate>;
+  sites: Map<string, SiteVisits>;
   historyCursor: number;
   bookmarkCursor: number;
   pool: Pool | null;
@@ -147,6 +149,15 @@ function advance(b: Builder, bookmarks: readonly BookmarkRow[], deadline: number
   while (b.historyCursor < b.history.length) {
     const h = b.history[b.historyCursor++]!;
     const text = pageText(h);
+    if (h.visits > 0 && originOfPage(text)) {
+      const host = hostPart(text.shownLower);
+      const site = b.sites.get(host);
+      if (!site) b.sites.set(host, { visits: h.visits, lastVisit: h.lastVisit });
+      else {
+        site.visits += h.visits;
+        if (h.lastVisit > site.lastVisit) site.lastVisit = h.lastVisit;
+      }
+    }
     if (!b.byKey.has(text.key)) {
       const mark = base.byKey.get(text.key);
       const named = mark?.title && mark.text.titleLower !== text.titleLower && withRootSlash(mark.url) === withRootSlash(h.url) ? mark.text : undefined;
@@ -169,6 +180,7 @@ function advance(b: Builder, bookmarks: readonly BookmarkRow[], deadline: number
   b.pool = {
     list: b.list,
     byKey: { get: (key) => history.get(key) ?? base.byKey.get(key), has: (key) => history.has(key) || base.byKey.has(key) },
+    sites: b.sites,
   };
   return true;
 }
@@ -177,7 +189,7 @@ function builderFor(history: readonly HistoryRow[], bookmarks: readonly Bookmark
   let byBookmarks = builders.get(history);
   if (!byBookmarks) builders.set(history, (byBookmarks = new WeakMap()));
   let b = byBookmarks.get(bookmarks);
-  if (!b) byBookmarks.set(bookmarks, (b = { base: baseFor(bookmarks), history, list: [], byKey: new Map(), historyCursor: 0, bookmarkCursor: 0, pool: null }));
+  if (!b) byBookmarks.set(bookmarks, (b = { base: baseFor(bookmarks), history, list: [], byKey: new Map(), sites: new Map(), historyCursor: 0, bookmarkCursor: 0, pool: null }));
   return b;
 }
 
@@ -289,8 +301,16 @@ function matchScore(t: PageText, query: Query): number {
 }
 
 function frecency(c: Candidate, tabId: string | undefined, now: number): number {
-  const ageDays = c.lastVisit ? Math.max(0, (now - c.lastVisit) / DAY) : 10;
-  return Math.log2(1 + c.visits) * 8 - Math.min(ageDays, 30) + (c.bookmarked ? 20 : 0) + (tabId ? 6 : 0);
+  return Math.log2(1 + c.visits) * 8 - ageDays(c.lastVisit, now) + (c.bookmarked ? 20 : 0) + (tabId ? 6 : 0);
+}
+
+function ageDays(lastVisit: number, now: number): number {
+  return Math.min(lastVisit ? Math.max(0, (now - lastVisit) / DAY) : 10, 30);
+}
+
+function siteFrecency(pool: Pool, c: Candidate, now: number): number {
+  const site = pool.sites.get(hostPart(c.text.shownLower));
+  return site ? Math.log2(1 + site.visits) * 8 - ageDays(site.lastVisit, now) : Math.log2(1 + c.visits) * 8 - ageDays(c.lastVisit, now);
 }
 
 let lastMatches: { pool: Pool; q: string; tokens: string[]; pages: Candidate[] } | null = null;
@@ -416,6 +436,7 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   const tabTop: Ranked[] = [];
   const onSite = scope ? new TopList(4) : null;
   let inline: Ranked | null = null;
+  let inlineLead = -Infinity;
   for (const list of [pages, extra]) {
     for (const c of list) {
       const m = c.named ? Math.max(matchScore(c.text, parsed), matchScore(c.named, parsed)) : matchScore(c.text, parsed);
@@ -433,7 +454,13 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
         const host = hostOfPage(c.text);
         if (host === scope!.host || host.endsWith(`.${scope!.host}`)) onSite.offer(r);
       }
-      if (completes && (!inline || r.s > inline.s) && c.visits > 0 && inlineMatch(c.text, q)) inline = r;
+      if (completes && c.visits > 0 && inlineMatch(c.text, q)) {
+        const lead = q.includes("/") ? r.s : siteFrecency(pool, c, now) + ((c.bookmarked ? 20 : 0) + (tabId ? 6 : 0) - derank);
+        if (!inline || lead > inlineLead || (lead === inlineLead && r.s > inline.s)) {
+          inline = r;
+          inlineLead = lead;
+        }
+      }
     }
   }
   lastMatches = q.length >= 2 ? { pool, q, tokens, pages: matched } : null;
