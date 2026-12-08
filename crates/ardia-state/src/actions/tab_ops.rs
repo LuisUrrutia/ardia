@@ -1303,8 +1303,7 @@ impl Tx<'_> {
             let stop = active
                 .clone()
                 .filter(|a| {
-                    owners.get(a) == Some(owner)
-                        && self.s.tabs.get(a).is_some_and(|t| eligible(t))
+                    owners.get(a) == Some(owner) && self.s.tabs.get(a).is_some_and(|t| eligible(t))
                 })
                 .or_else(|| newest(owner));
             if let Some(stop) = stop
