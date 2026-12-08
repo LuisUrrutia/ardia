@@ -24,7 +24,7 @@ use crate::primitives::shapes::{IconTile, IconTileSize};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::scale::px;
 use crate::settings::SettingsWindowView;
-use crate::settings::data::InstalledExtension;
+use crate::settings::data::{InstalledExtension, SettingsQuery};
 use crate::settings::panes::{POPUP_HEIGHT, menu_command};
 use crate::settings::rows::Pane;
 use crate::settings::subpages::{self, Detail};
@@ -1355,20 +1355,46 @@ pub fn kept_off_by_extensions_note(names: &[&str]) -> Option<String> {
 pub fn privacy_controlling_extensions(extensions: &[InstalledExtension]) -> Vec<&str> {
     extensions
         .iter()
-        .filter(|ext| {
-            ext.enabled
-                && ext
-                    .permissions
-                    .iter()
-                    .any(|p| p == ardia_state::extension_rules::PRIVACY_WARNING)
-        })
+        .filter(|ext| ext.enabled && can_change_privacy_settings(ext))
         .map(|ext| ext.name.as_str())
         .collect()
 }
 
+fn can_change_privacy_settings(ext: &InstalledExtension) -> bool {
+    match &ext.api_permissions {
+        Some(apis) => apis.iter().any(|api| api == "privacy"),
+        None => ext
+            .permissions
+            .iter()
+            .any(|p| p == ardia_state::extension_rules::PRIVACY_WARNING),
+    }
+}
+
 pub fn passwords_kept_off_note(view: &SettingsWindowView, profile: &ProfileId) -> Option<String> {
-    let extensions = subpages::extensions_of(view, profile)?;
-    kept_off_by_extensions_note(&privacy_controlling_extensions(&extensions))
+    let kept_off = view
+        .host
+        .profile_flags(profile)
+        .is_some_and(|flags| !flags.passwords_offered);
+    if !kept_off {
+        return None;
+    }
+    let keepers = view.sub.memo.password_keepers.get(
+        view.host.as_ref(),
+        SettingsQuery::Extensions(profile.clone()),
+        |value| {
+            value
+                .as_ref()
+                .map(|value| {
+                    privacy_controlling_extensions(&crate::settings::data::extensions_of(value))
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        },
+    );
+    let names: Vec<&str> = keepers.iter().map(String::as_str).collect();
+    kept_off_by_extensions_note(&names)
 }
 
 pub fn password_manager_popup(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
@@ -2224,6 +2250,51 @@ mod tests {
             vec!["iCloud Passwords"]
         );
         assert_eq!(privacy_controlling_extensions(&[]), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn chromiums_granted_apis_outrank_the_permission_wording() {
+        let extension =
+            |name: &str, apis: Option<&[&str]>, permissions: &[&str]| InstalledExtension {
+                id: name.to_owned(),
+                name: name.to_owned(),
+                enabled: true,
+                permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+                api_permissions: apis.map(|apis| apis.iter().map(|a| (*a).to_owned()).collect()),
+                ..InstalledExtension::default()
+            };
+        let extensions = [
+            extension(
+                "German iCloud",
+                Some(&["nativeMessaging", "privacy"]),
+                &["Ändern Ihrer datenschutzbezogenen Einstellungen"],
+            ),
+            extension(
+                "Lookalike",
+                Some(&["storage"]),
+                &[ardia_state::extension_rules::PRIVACY_WARNING],
+            ),
+            extension(
+                "Older Engine",
+                None,
+                &[ardia_state::extension_rules::PRIVACY_WARNING],
+            ),
+            extension("Unread", None, &["更改您的隐私相关设置"]),
+        ];
+        assert_eq!(
+            privacy_controlling_extensions(&extensions),
+            vec!["German iCloud", "Older Engine"]
+        );
+    }
+
+    #[test]
+    fn an_extension_name_that_looks_like_a_placeholder_stays_verbatim() {
+        assert_eq!(
+            kept_off_by_extensions_note(&["{second}", "B"]).as_deref(),
+            Some(
+                "{second} and B can keep this off. To let Ardia manage passwords, turn them off in Extensions."
+            )
+        );
     }
 
     #[test]

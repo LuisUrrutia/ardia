@@ -522,6 +522,11 @@ impl<E: BrowserEngine + ?Sized> Extensions<'_, E> {
         self.0.call("ac_extensions_list", json!({}))
     }
 
+    pub fn active_grants(&self, ids: &[String]) -> Reply<Value> {
+        self.0
+            .call("ac_extension_grants_get", json!({ "ids": ids }))
+    }
+
     pub fn install(&self, path: &str) -> Reply<Value> {
         self.0
             .call("ac_extensions_install", json!({ "path": path }))

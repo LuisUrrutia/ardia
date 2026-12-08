@@ -214,7 +214,28 @@ impl AppCoordinator {
                 SettingsQuery::SiteOrigins(_) => services.sites().origins().await,
                 SettingsQuery::Site(_, origin) => services.sites().settings(origin).await,
                 SettingsQuery::Zooms(_) => services.sites().zoom_levels().await,
-                SettingsQuery::Extensions(_) => services.extensions().list().await,
+                SettingsQuery::Extensions(_) => match services.extensions().list().await {
+                    Ok(listed) => {
+                        let ids = enabled_extension_ids(&listed);
+                        let grants = if ids.is_empty() {
+                            None
+                        } else {
+                            services
+                                .extensions()
+                                .active_grants(&ids)
+                                .await
+                                .inspect_err(|problem| {
+                                    log::debug!("extension grants weren't read: {problem}")
+                                })
+                                .ok()
+                        };
+                        Ok(match grants {
+                            Some(grants) => with_api_permissions(listed, &grants),
+                            None => listed,
+                        })
+                    }
+                    failed => failed,
+                },
                 SettingsQuery::PasswordsUnlocked(_)
                 | SettingsQuery::SavedInstallId
                 | SettingsQuery::ControlApprovals
@@ -1118,6 +1139,49 @@ fn note_password_list_shown(value: &Value, took: std::time::Duration) {
     }
 }
 
+pub(crate) fn enabled_extension_ids(listed: &Value) -> Vec<String> {
+    listed
+        .get("extensions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("enabled").and_then(Value::as_bool) == Some(true))
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(crate) fn with_api_permissions(mut listed: Value, grants: &Value) -> Value {
+    let apis: HashMap<&str, &Value> = grants
+        .get("grants")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|grant| {
+            let id = grant.get("id").and_then(Value::as_str)?;
+            let apis = grant.get("apis").filter(|apis| apis.is_array())?;
+            Some((id, apis))
+        })
+        .collect();
+    let rows = listed
+        .get_mut("extensions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut);
+    for row in rows {
+        let found = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| apis.get(id));
+        if let Some(found) = found {
+            row.insert("apis".to_owned(), (*found).clone());
+        }
+    }
+    listed
+}
+
 pub(crate) fn shaped_reply(query: &SettingsQuery, value: serde_json::Value) -> serde_json::Value {
     match query {
         SettingsQuery::Site(..) => match value.get("settings") {
@@ -1136,6 +1200,46 @@ pub(crate) fn shaped_reply(query: &SettingsQuery, value: serde_json::Value) -> s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_enabled_extensions_are_asked_for_their_grants() {
+        let listed = json!({"extensions": [
+            {"id": "icloud", "enabled": true},
+            {"id": "paused", "enabled": false},
+            {"id": "", "enabled": true},
+            {"name": "no id", "enabled": true}
+        ]});
+        assert_eq!(super::enabled_extension_ids(&listed), vec!["icloud"]);
+        assert!(super::enabled_extension_ids(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn active_api_permissions_join_the_extension_rows_by_id() {
+        let listed = json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
+                "permissions": ["Ändern Ihrer datenschutzbezogenen Einstellungen"]},
+            {"id": "reader", "name": "Reader", "enabled": true},
+            {"id": "paused", "name": "Paused", "enabled": false},
+            "not a row"
+        ]});
+        let grants = json!({"grants": [
+            {"id": "icloud", "apis": ["nativeMessaging", "privacy"], "hosts": []},
+            {"id": "reader", "apis": "not a list"},
+            {"apis": ["privacy"]}
+        ]});
+        let merged = super::with_api_permissions(listed, &grants);
+        assert_eq!(
+            merged["extensions"][0]["apis"],
+            json!(["nativeMessaging", "privacy"])
+        );
+        assert_eq!(
+            merged["extensions"][0]["permissions"],
+            json!(["Ändern Ihrer datenschutzbezogenen Einstellungen"])
+        );
+        assert!(merged["extensions"][1].get("apis").is_none());
+        assert!(merged["extensions"][2].get("apis").is_none());
+        assert_eq!(merged["extensions"][3], json!("not a row"));
+    }
+
     #[test]
     fn an_engine_refusal_reaches_settings_as_its_own_words() {
         let refused = ardia_engine::services::parse_service_reply(

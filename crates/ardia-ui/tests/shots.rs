@@ -982,12 +982,20 @@ mod mac {
             let profile = ardia_state::ProfileId::from(
                 host.store().snapshot().settings.default_profile_id.clone(),
             );
+            host.set_profile_flags(
+                profile.clone(),
+                ardia_ui::ProfileFlags {
+                    passwords_offered: false,
+                    ..ardia_ui::ProfileFlags::default()
+                },
+            );
             host.set_settings_value(
                 SettingsQuery::Extensions(profile),
                 serde_json::json!({"extensions": [{"id": "icloud", "name": "iCloud Passwords",
                     "enabled": true, "permissions": [
                         "Communicate with cooperating native applications",
-                        ardia_state::extension_rules::PRIVACY_WARNING]}]}),
+                        ardia_state::extension_rules::PRIVACY_WARNING],
+                    "apis": ["nativeMessaging", "privacy"]}]}),
             );
             let shared: Arc<dyn UiHost> = host.clone();
             let handle = cx

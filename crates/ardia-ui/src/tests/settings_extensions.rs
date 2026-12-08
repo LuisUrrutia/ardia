@@ -696,6 +696,19 @@ fn save_passwords_description(
         .expect("open")
 }
 
+fn passwords_offered(host: &MockUiHost, offered: bool) {
+    host.set_profile_flags(
+        profile(host),
+        crate::host::ProfileFlags {
+            passwords_offered: offered,
+            ..crate::host::ProfileFlags::default()
+        },
+    );
+}
+
+const ICLOUD_NOTE: &str =
+    "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions.";
+
 #[gpui::test]
 fn save_passwords_names_the_extension_that_can_keep_it_off(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
@@ -704,31 +717,65 @@ fn save_passwords_names_the_extension_that_can_keep_it_off(cx: &mut TestAppConte
         json!({"extensions": [
             {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
                 "permissions": ["Communicate with cooperating native applications",
-                    ardia_state::extension_rules::PRIVACY_WARNING]},
+                    ardia_state::extension_rules::PRIVACY_WARNING],
+                "apis": ["nativeMessaging", "privacy"]},
             {"id": "paused", "name": "Paused Manager", "enabled": false,
-                "permissions": [ardia_state::extension_rules::PRIVACY_WARNING]},
-            {"id": "reader", "name": "Dark Reader", "enabled": true, "permissions": ["storage"]}
+                "permissions": [ardia_state::extension_rules::PRIVACY_WARNING],
+                "apis": ["privacy"]},
+            {"id": "reader", "name": "Dark Reader", "enabled": true, "permissions": ["storage"],
+                "apis": ["storage"]}
+        ]}),
+    );
+    assert_eq!(save_passwords_description(cx, handle), None);
+    passwords_offered(&host, false);
+    assert_eq!(
+        save_passwords_description(cx, handle).as_deref(),
+        Some(ICLOUD_NOTE)
+    );
+    passwords_offered(&host, true);
+    assert_eq!(save_passwords_description(cx, handle), None);
+}
+
+#[gpui::test]
+fn save_passwords_names_the_extension_whatever_language_chromium_speaks(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    passwords_offered(&host, false);
+    host.set_settings_value(
+        SettingsQuery::Extensions(profile(&host)),
+        json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
+                "permissions": ["更改您的隐私相关设置"], "apis": ["privacy"]}
         ]}),
     );
     assert_eq!(
         save_passwords_description(cx, handle).as_deref(),
-        Some(
-            "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions."
-        )
+        Some(ICLOUD_NOTE)
     );
-    host.set_profile_flags(
-        profile(&host),
-        crate::host::ProfileFlags {
-            passwords_offered: true,
-            ..crate::host::ProfileFlags::default()
-        },
+}
+
+#[gpui::test]
+fn save_passwords_drops_the_note_once_the_extension_is_turned_off(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    passwords_offered(&host, false);
+    let listed = |enabled: bool| {
+        json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": enabled,
+                "permissions": [ardia_state::extension_rules::PRIVACY_WARNING]}
+        ]})
+    };
+    host.set_settings_value(SettingsQuery::Extensions(profile(&host)), listed(true));
+    assert_eq!(
+        save_passwords_description(cx, handle).as_deref(),
+        Some(ICLOUD_NOTE)
     );
+    host.set_settings_value(SettingsQuery::Extensions(profile(&host)), listed(false));
     assert_eq!(save_passwords_description(cx, handle), None);
 }
 
 #[gpui::test]
 fn save_passwords_has_no_note_without_a_privacy_extension(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
+    passwords_offered(&host, false);
     assert_eq!(save_passwords_description(cx, handle), None);
     extension(&host, "on_click", &[]);
     assert_eq!(save_passwords_description(cx, handle), None);
