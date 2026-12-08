@@ -4645,14 +4645,17 @@ mod tests {
         assert_eq!(input.read_with(cx, |i, _| i.scroll), px(0.));
     }
 
+    #[cfg(target_os = "macos")]
     const LONG_LINE: &str = "a long line that is wider than the narrow test field";
 
+    #[cfg(target_os = "macos")]
     fn field_bounds(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         input
             .read_with(cx, |i, _| i.bounds)
             .expect("the field painted")
     }
 
+    #[cfg(target_os = "macos")]
     fn swipe(cx: &mut VisualTestContext, at: Point<Pixels>, x: f32, y: f32) {
         cx.simulate_event(ScrollEvent {
             position: at,
@@ -4662,6 +4665,7 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[cfg(target_os = "macos")]
     fn hold_for_ticks(cx: &mut VisualTestContext, ticks: usize) {
         for _ in 0..ticks {
             cx.executor().advance_clock(EDGE_SCROLL_TICK);
