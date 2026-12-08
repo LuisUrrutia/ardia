@@ -1101,6 +1101,65 @@ mod tests {
         app.with_asked(|asked| asked.clear());
     }
 
+    #[test]
+    fn reopening_the_last_closed_window_from_the_dock_asks_there() {
+        let _started = crate::telemetry::test_client::start(true);
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(Some(true)));
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let first = app.window_of(&world.front).expect("a window");
+        let work = work_profile(app);
+        let work_window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(work.clone()),
+                url: Some("https://example.com/".into()),
+                frame: None,
+            })
+            .expect("opened")
+            .window
+            .expect("a window");
+        world.pump();
+        app.dispatch_action(Action::CloseWindow { window: first })
+            .expect("closed first");
+        app.dispatch_action(Action::CloseWindow {
+            window: work_window,
+        })
+        .expect("closed work");
+        world.pump();
+        shown_counts();
+
+        app.bridge
+            .lock()
+            .extension_lists
+            .insert(work.clone(), vec![item(ONE_PASSWORD, true)]);
+        app.password_app_lists_changed();
+        assert_eq!(shown_counts(), (0, 0), "no window shows Work yet");
+
+        app.dispatch_quietly(Action::OpenLastWindowOrNew);
+        world.pump();
+        let restored = app
+            .store()
+            .snapshot()
+            .main_window_for(Some(&work))
+            .cloned()
+            .expect("the Work window returns");
+        assert_eq!(
+            pairing_toasts(app, &restored).len(),
+            1,
+            "asked in the restored window"
+        );
+        assert_eq!(shown_counts(), (0, 1));
+
+        app.dispatch_quietly(Action::OpenLastWindowOrNew);
+        world.pump();
+        assert_eq!(shown_counts(), (0, 0), "refocusing stays quiet");
+
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
+        app.bridge.lock().extension_lists.clear();
+        app.with_asked(|asked| asked.clear());
+    }
+
     fn work_profile(app: &AppCoordinator) -> ProfileId {
         app.dispatch_action(Action::CreateProfile {
             name: "Work".into(),

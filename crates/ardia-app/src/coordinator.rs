@@ -1570,7 +1570,8 @@ impl AppCoordinator {
             | Action::SwitchProfile { .. }
             | Action::OpenWindow { .. }
             | Action::ReopenClosed { .. }
-            | Action::RestoreClosed { .. } => Intent::of(&action, self),
+            | Action::RestoreClosed { .. }
+            | Action::OpenLastWindowOrNew => Intent::of(&action, self),
             _ => Intent::None,
         };
         match self.store.dispatch(action) {
@@ -3933,7 +3934,9 @@ impl Intent {
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
-            Action::ReopenClosed { .. } | Action::RestoreClosed { .. } => Intent::MayRevealProfile(
+            Action::ReopenClosed { .. }
+            | Action::RestoreClosed { .. }
+            | Action::OpenLastWindowOrNew => Intent::MayRevealProfile(
                 coordinator
                     .store
                     .read(crate::password_app_pairing::shown_profiles),
