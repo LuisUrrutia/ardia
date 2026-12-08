@@ -397,6 +397,7 @@ pub struct TextInput {
     bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
     dragging: bool,
+    word_drag_anchor: Option<Range<usize>>,
     last_click: Option<(Instant, usize, u8)>,
     secure: bool,
     multiline: bool,
@@ -832,6 +833,7 @@ impl TextInput {
             bounds: None,
             scroll: px(0.),
             dragging: false,
+            word_drag_anchor: None,
             last_click: None,
             secure: false,
             multiline: false,
@@ -2578,15 +2580,18 @@ impl TextInput {
             2 => {
                 let word = self.word_around(self.character_at(event.position));
                 self.history.break_typing();
-                self.selection = word;
+                self.selection = word.clone();
                 self.reversed = false;
                 self.completion = false;
                 self.word_granular = true;
+                self.dragging = true;
+                self.word_drag_anchor = Some(word);
                 cx.notify();
             }
             3.. => self.select_all_text(cx),
             _ => {
                 self.dragging = true;
+                self.word_drag_anchor = None;
                 if event.modifiers.shift {
                     self.select_to(index, cx);
                 } else {
@@ -2598,6 +2603,7 @@ impl TextInput {
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.dragging = false;
+        self.word_drag_anchor = None;
         let Some(drag) = self.text_drag.take() else {
             return;
         };
@@ -2945,8 +2951,29 @@ impl TextInput {
             return;
         }
         if self.dragging && event.pressed_button == Some(MouseButton::Left) {
-            self.select_to(self.index_for_position(event.position), cx);
+            match self.word_drag_anchor.clone() {
+                Some(anchor) => self.select_words_to(anchor, event.position, cx),
+                None => self.select_to(self.index_for_position(event.position), cx),
+            }
         }
+    }
+
+    fn select_words_to(
+        &mut self,
+        anchor: Range<usize>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let word = self.word_around(self.character_at(position));
+        let selection = anchor.start.min(word.start)..anchor.end.max(word.end);
+        let reversed = word.start < anchor.start;
+        if self.selection == selection && self.reversed == reversed {
+            return;
+        }
+        self.selection = selection;
+        self.reversed = reversed;
+        self.reveal_caret = true;
+        cx.notify();
     }
 
     fn utf16_to_offset(&self, utf16: usize) -> usize {
@@ -5045,6 +5072,49 @@ mod tests {
         assert_eq!(word_at("example.com", 8), 0..11);
         assert_eq!(word_at("example.com", 7), 0..11);
         assert_eq!(word_at("example.com", 11), 0..11);
+    }
+
+    #[gpui::test]
+    fn dragging_after_a_double_click_extends_by_whole_words(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        type_text(&input, cx, "alpha beta gamma");
+        cx.run_until_parked();
+        let origin = input.read_with(cx, |i, _| i.bounds.map(|b| b.origin).unwrap_or_default());
+        let [alpha, beta, gamma] = input.read_with(cx, |i, _| {
+            [1, 7, 13].map(|ix| {
+                let left = i.caret_point(ix).map_or(px(0.), |(x, _)| x) - i.scroll;
+                origin + point(left + px(2.), px(4.))
+            })
+        });
+        cx.simulate_click(beta, gpui::Modifiers::none());
+        cx.simulate_event(MouseDownEvent {
+            position: beta,
+            button: MouseButton::Left,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        assert_eq!(selection_of(&input, cx), 6..10);
+        let drag_to = |position, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui::Modifiers::none(),
+            })
+        };
+        drag_to(gamma, cx);
+        assert_eq!(selection_of(&input, cx), 6..16);
+        drag_to(alpha, cx);
+        assert_eq!(selection_of(&input, cx), 0..10);
+        assert!(input.read_with(cx, |i, _| i.reversed));
+        cx.simulate_event(MouseUpEvent {
+            position: alpha,
+            button: MouseButton::Left,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        drag_to(gamma, cx);
+        assert_eq!(selection_of(&input, cx), 0..10);
     }
 
     #[gpui::test]
