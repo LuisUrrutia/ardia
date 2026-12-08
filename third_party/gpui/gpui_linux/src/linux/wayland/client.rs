@@ -414,7 +414,6 @@ pub(crate) struct WaylandClientState {
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
-    keyboard_focused_surface: Option<ObjectId>,
     pending_keyboard_leave: Option<WaylandWindowStatePtr>,
     last_active_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
@@ -550,44 +549,6 @@ fn text_input_leave_matches<T: PartialEq>(
     match (entered_surface, leaving_surface) {
         (Some(entered), Some(leaving)) => entered == leaving,
         _ => true,
-    }
-}
-
-fn resolve_leave_window<T: PartialEq, W: Clone>(
-    resolved: Option<W>,
-    tracked_surface: Option<&T>,
-    tracked_window: Option<&W>,
-    leaving_surface: &T,
-) -> Option<W> {
-    if tracked_surface == Some(leaving_surface)
-        && let Some(tracked_window) = tracked_window
-    {
-        return Some(tracked_window.clone());
-    }
-    resolved
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeyboardEnterTransition {
-    SameWindow,
-    Switch {
-        blur_previous: bool,
-        focus_next: bool,
-    },
-}
-
-fn plan_keyboard_enter_transition(
-    same_window: bool,
-    has_previous: bool,
-    has_next: bool,
-) -> KeyboardEnterTransition {
-    if same_window {
-        KeyboardEnterTransition::SameWindow
-    } else {
-        KeyboardEnterTransition::Switch {
-            blur_previous: has_previous,
-            focus_next: has_next,
-        }
     }
 }
 
@@ -1868,7 +1829,6 @@ impl WaylandConnection {
             button_pressed: None,
             mouse_focused_window: None,
             keyboard_focused_window: None,
-            keyboard_focused_surface: None,
             pending_keyboard_leave: None,
             last_active_window: None,
             loop_handle: handle.clone(),
@@ -2927,77 +2887,46 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 this.handle_keyboard_layout_change();
             }
             wl_keyboard::Event::Enter { surface, .. } => {
-                let surface_id = surface.id();
-                let entered = get_keyboard_window(&mut state, &surface_id);
+                let entered = get_keyboard_window(&mut state, &surface.id());
                 let previous = state.pending_keyboard_leave.take();
                 let same_window = matches!(
                     (&previous, &entered),
                     (Some(previous), Some(entered)) if previous.ptr_eq(entered)
                 );
-                let transition = plan_keyboard_enter_transition(
-                    same_window,
-                    previous.is_some(),
-                    entered.is_some(),
-                );
                 state.keyboard_focused_window = entered.clone();
-                state.keyboard_focused_surface = entered.is_some().then_some(surface_id);
                 if let Some(window) = entered.as_ref()
                     && window.toplevel().is_some()
                     && !window.is_floating()
                 {
                     state.last_active_window = Some(window.clone());
                 }
-                match transition {
-                    KeyboardEnterTransition::SameWindow => {}
-                    KeyboardEnterTransition::Switch {
-                        blur_previous,
-                        focus_next,
-                    } => {
-                        if focus_next {
-                            state.enter_token = Some(());
-                        }
-                        if blur_previous {
-                            if let Some(ref mut compose) = state.compose_state {
-                                compose.reset();
-                            }
-                            state.pre_edit_text.take();
-                        }
-                        drop(state);
-                        if blur_previous && let Some(previous) = previous {
-                            previous.handle_ime(ImeInput::DeleteText);
-                            previous.set_focused(false);
-                        }
-                        if focus_next && let Some(window) = entered {
-                            window.set_focused(true);
-                        }
+                if previous.is_some() {
+                    if let Some(ref mut compose) = state.compose_state {
+                        compose.reset();
+                    }
+                    state.pre_edit_text.take();
+                }
+                if !same_window && entered.is_some() {
+                    state.enter_token = Some(());
+                }
+                drop(state);
+                if let Some(previous) = previous {
+                    previous.handle_ime(ImeInput::DeleteText);
+                    if !same_window {
+                        previous.set_focused(false);
                     }
                 }
+                if !same_window && let Some(window) = entered {
+                    window.set_focused(true);
+                }
             }
-            wl_keyboard::Event::Leave { surface, .. } => {
-                let surface_id = surface.id();
-                let resolved = get_keyboard_window(&mut state, &surface_id);
-                let keyboard_focused_window = resolve_leave_window(
-                    resolved,
-                    state.keyboard_focused_surface.as_ref(),
-                    state.keyboard_focused_window.as_ref(),
-                    &surface_id,
-                );
-                state.keyboard_focused_window = None;
-                state.keyboard_focused_surface = None;
+            wl_keyboard::Event::Leave { .. } => {
+                let keyboard_focused_window = state.keyboard_focused_window.take();
                 state.enter_token.take();
                 state.repeat.current_id += 1;
                 state.restore_cursor_after_hide();
-                if let Some(window) = keyboard_focused_window {
-                    let prior = state.pending_keyboard_leave.replace(window);
-                    if let Some(prior) = prior {
-                        if let Some(ref mut compose) = state.compose_state {
-                            compose.reset();
-                        }
-                        state.pre_edit_text.take();
-                        drop(state);
-                        prior.handle_ime(ImeInput::DeleteText);
-                        prior.set_focused(false);
-                    }
+                if keyboard_focused_window.is_some() {
+                    state.pending_keyboard_leave = keyboard_focused_window;
                 }
             }
             wl_keyboard::Event::Modifiers {
@@ -4596,55 +4525,6 @@ mod tests {
         assert!(text_input_leave_matches(Some(&1u32), Some(&1u32)));
         assert!(!text_input_leave_matches(Some(&2u32), Some(&1u32)));
         assert!(text_input_leave_matches(Some(&2u32), None));
-    }
-
-    #[test]
-    fn keyboard_leave_blurs_the_window_enter_focused_even_after_the_surface_moved() {
-        assert_eq!(
-            resolve_leave_window(Some("resolved"), Some(&1u32), Some(&"tracked"), &1u32),
-            Some("tracked")
-        );
-        assert_eq!(
-            resolve_leave_window(Some("resolved"), Some(&2u32), Some(&"tracked"), &1u32),
-            Some("resolved")
-        );
-        assert_eq!(
-            resolve_leave_window(None, Some(&1u32), Some(&"tracked"), &1u32),
-            Some("tracked")
-        );
-        assert_eq!(
-            resolve_leave_window(None, Some(&2u32), Some(&"tracked"), &1u32),
-            None
-        );
-    }
-
-    #[test]
-    fn keyboard_enter_coalesces_same_window_subsurface_transitions() {
-        assert_eq!(
-            plan_keyboard_enter_transition(true, true, true),
-            KeyboardEnterTransition::SameWindow
-        );
-        assert_eq!(
-            plan_keyboard_enter_transition(false, true, true),
-            KeyboardEnterTransition::Switch {
-                blur_previous: true,
-                focus_next: true,
-            }
-        );
-        assert_eq!(
-            plan_keyboard_enter_transition(false, false, true),
-            KeyboardEnterTransition::Switch {
-                blur_previous: false,
-                focus_next: true,
-            }
-        );
-        assert_eq!(
-            plan_keyboard_enter_transition(false, true, false),
-            KeyboardEnterTransition::Switch {
-                blur_previous: true,
-                focus_next: false,
-            }
-        );
     }
 
     #[test]
