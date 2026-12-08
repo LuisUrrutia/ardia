@@ -375,13 +375,29 @@ impl AppCoordinator {
         available
     }
 
-    fn tab_still_on_request_page(&self, tab: &TabId, request: &Pending) -> bool {
-        self.store
+    fn request_still_open(&self, tab: &TabId, request: &Pending) -> bool {
+        let on_request_page = self
+            .store
             .snapshot()
             .tab(tab.as_str())
             .is_some_and(|shown| {
                 without_fragment(&shown.url) == without_fragment(&request.page_url)
-            })
+            });
+        on_request_page && (request.frame.is_empty() || self.frame_alive(tab, &request.frame))
+    }
+
+    fn frame_alive(&self, tab: &TabId, frame: &str) -> bool {
+        let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
+            return false;
+        };
+        engine
+            .tab_action(
+                engine_tab,
+                TabAction::HasLiveFrame {
+                    frame: frame.to_owned(),
+                },
+            )
+            .unwrap_or(false)
     }
 
     fn pick_natively(&self, tab: TabId, request: Pending, window: bool, share_audio: bool) {
@@ -401,7 +417,7 @@ impl AppCoordinator {
                 }
                 return;
             };
-            if !me.tab_still_on_request_page(&tab, &request) {
+            if !me.request_still_open(&tab, &request) {
                 if let Some(source_id) = picked {
                     let _ = engine.global(GlobalCommand::CloseNativeDisplaySource { source_id });
                 }
@@ -768,6 +784,32 @@ mod tests {
             })
             .count();
         assert_eq!(grants, 1);
+    }
+
+    #[test]
+    fn native_pick_closes_session_without_grant_when_requesting_frame_is_gone() {
+        let (app, engine, tab) = share_test_app();
+        engine.set_native_display_picker(true);
+        engine.hold_native_display_picks(true);
+        send_display_request(&app, &tab, 8);
+        app.answer_display_request(
+            &tab,
+            Some(ardia_ui::media::share::NATIVE_SCREEN_PICK.into()),
+            false,
+        );
+        engine.remove_frame("frame-1");
+        assert!(engine.finish_native_display_pick(Some("screen:3:0:s".into())));
+        pump_share(&app);
+        let calls = engine.calls();
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::CloseNativeDisplaySource { source_id })
+                if source_id == "screen:3:0:s"
+        )));
+        assert!(!calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::AllowDesktopCapture { .. })
+        )));
     }
 
     #[test]

@@ -128,6 +128,7 @@ struct MockState {
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
     refuses_popup_windows: bool,
+    gone_frames: HashSet<String>,
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
     refuses_download_answers: bool,
@@ -854,6 +855,10 @@ impl MockBrowserEngine {
         let mut state = self.state.lock();
         state.tab(tab)?.info.committed_url = url.to_owned();
         Ok(())
+    }
+
+    pub fn remove_frame(&self, frame: &str) {
+        self.state.lock().gone_frames.insert(frame.to_owned());
     }
 
     pub fn refuse_popup_windows(&self, refuse: bool) {
@@ -2234,7 +2239,9 @@ impl BrowserEngine for MockBrowserEngine {
                 TabAction::ShowCastDialog => true,
                 TabAction::ShowAutofillSuggestions { .. } => false,
                 TabAction::StopCapture => std::mem::replace(&mut state.tab(tab)?.capture, false),
-                TabAction::HasLiveFrame { frame } => !frame.is_empty(),
+                TabAction::HasLiveFrame { frame } => {
+                    !frame.is_empty() && !state.gone_frames.contains(frame)
+                }
                 TabAction::ExecuteChromeCommand { command } => *command > 0,
                 TabAction::ShareThisTabInsteadFor { capturer } => {
                     let capturing = state.tab(*capturer)?.capture;

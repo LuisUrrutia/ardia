@@ -5,6 +5,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory/weak_ptr.h"
 #include "base/task/bind_post_task.h"
 #include "base/time/time.h"
 #include "chrome/browser/media/webrtc/desktop_media_picker_controller.h"
@@ -70,6 +71,19 @@ class DesktopCaptureGrant : public content::WebContentsUserData<DesktopCaptureGr
 };
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(DesktopCaptureGrant);
+
+void ExpireDesktopCaptureGrant(base::WeakPtr<content::WebContents> contents,
+                               const std::string& source,
+                               base::TimeTicks granted_at) {
+  if (!contents) {
+    return;
+  }
+  DesktopCaptureGrant* grant = DesktopCaptureGrant::FromWebContents(contents.get());
+  if (!grant || grant->source != source || grant->granted_at != granted_at) {
+    return;
+  }
+  contents->RemoveUserData(DesktopCaptureGrant::UserDataKey());
+}
 
 void ShareAudio(content::DesktopMediaID& media_id, const std::string& audio) {
   switch (media_id.type) {
@@ -208,6 +222,11 @@ void AllowDesktopCapture(content::WebContents* contents,
   grant->origin = origin;
   grant->audio = audio;
   grant->granted_at = base::TimeTicks::Now();
+  content::GetUIThreadTaskRunner({})->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&ExpireDesktopCaptureGrant, contents->GetWeakPtr(), source,
+                     grant->granted_at),
+      kGrantLifetime);
 }
 
 void ApplyDesktopCaptureGrant(content::WebContents* contents,
