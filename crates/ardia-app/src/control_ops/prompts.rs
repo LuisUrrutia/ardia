@@ -19,7 +19,7 @@ const CLOSED: &str =
 
 macro_rules! answered_by_the_person {
     () => {
-        "Until then the person answers it by clicking the prompt on screen. On a Mac an agent the person has asked to can click it with `ardia computer` (run `ardia computer setup` once first)."
+        "Until then the person answers it by clicking the prompt on screen, or, on a Mac, asks an agent to click it with `ardia computer` (run `ardia computer setup` once first)."
     };
 }
 
