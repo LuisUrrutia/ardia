@@ -1984,6 +1984,9 @@ mod mac {
         configuration: &WKWebViewConfiguration,
         profile: &str,
     ) -> Option<(String, Retained<WKWebView>)> {
+        if pump_closed() {
+            return None;
+        }
         unsafe {
             let preferences = WKPreferences::new(mtm);
             base_preferences(&preferences);
@@ -2316,6 +2319,9 @@ mod mac {
             return Some(handle);
         }
         let mtm = MainThreadMarker::new()?;
+        if pump_closed() {
+            return None;
+        }
         let config = configuration(mtm, &spec.profile, spec.private);
         let web = make_view(mtm, &config);
         if let Some(color) = spec.backdrop.filter(|_| !spec.url.is_empty()) {

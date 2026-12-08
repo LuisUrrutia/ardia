@@ -43,6 +43,7 @@ mod macos {
     const NO_PAGE_VIEW: i32 = 43;
     const DOWNLOAD_NEVER_STREAMED: i32 = 44;
     const PAGES_LEFT_AFTER_CLOSE: i32 = 45;
+    const PAGE_OPENED_AFTER_CLOSE: i32 = 46;
     const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 
     struct Survivor {
@@ -94,7 +95,7 @@ mod macos {
                     "exit with open and retiring WebKit pages tears them down without live KVO observers"
                 }
                 Scenario::CloseMainPump => {
-                    "close_main_pump drains open, held, and retiring WebKit pages before exit"
+                    "close_main_pump drains open, held, and retiring WebKit pages and refuses new ones before exit"
                 }
                 Scenario::InFlightDownload => {
                     "exit with a WebKit download in flight drops its NSProgress KVO observer"
@@ -321,6 +322,13 @@ mod macos {
                 {
                     return PAGES_LEFT_AFTER_CLOSE;
                 }
+                if page::open(spec(&TabId::new("exit-teardown-after-close"))).is_some()
+                    || page::hold_worker_window(PROFILE, "about:blank").is_some()
+                    || page::count() != 0
+                    || page::held_count() != 0
+                {
+                    return PAGE_OPENED_AFTER_CLOSE;
+                }
                 SURVIVORS.store(Box::into_raw(Box::new(survivors)), Ordering::Release);
                 unsafe { atexit(check_after_thread_locals_are_gone) };
                 return 0;
@@ -419,6 +427,9 @@ mod macos {
             }
             Some(PAGES_LEFT_AFTER_CLOSE) => {
                 Some("close_main_pump left live, held, or retiring WebKit pages in TLS")
+            }
+            Some(PAGE_OPENED_AFTER_CLOSE) => {
+                Some("a WebKit page opened after close_main_pump drained them for exit")
             }
             _ => Some(scenario.crashed()),
         };
