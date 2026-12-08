@@ -1217,6 +1217,10 @@ impl BrowserWindowView {
             return;
         }
         self.removed = true;
+        ardia_telemetry::counts::add(
+            "page_focus_after_commit_left_to_chrome",
+            self.commit_refocus_after_menu.len() as u64,
+        );
         self.commit_refocus_after_menu.clear();
         self.menu_overlay_active = false;
         crate::window::forget::forget_window(&self.window_id, cx);
@@ -3572,8 +3576,10 @@ impl BrowserWindowView {
             || self.host.native_menu_open()
     }
 
-    fn defer_commit_refocus_for_menu(&mut self, tab: TabId) {
-        if !self.removed && !self.commit_refocus_after_menu.contains(&tab) {
+    fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId) {
+        if self.removed || !self.menu_blocks_commit_focus() {
+            ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
+        } else if !self.commit_refocus_after_menu.contains(&tab) {
             self.commit_refocus_after_menu.push(tab);
         }
     }
@@ -3581,10 +3587,8 @@ impl BrowserWindowView {
     fn schedule_commit_refocus(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_keeps_keys_after_commit(&tab, window, cx) {
             self.focus_committed_page(tab, window, cx);
-        } else if self.menu_blocks_commit_focus() {
-            self.defer_commit_refocus_for_menu(tab);
         } else {
-            ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
+            self.defer_commit_refocus_or_leave_to_chrome(tab);
         }
     }
 
@@ -3611,26 +3615,23 @@ impl BrowserWindowView {
         let view = cx.weak_entity();
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
-                let host = view
-                    .update(cx, |this, cx| {
-                        if this.page_keeps_keys_after_commit(&tab, window, cx) {
-                            Some(Arc::clone(&this.host))
-                        } else {
-                            if this.menu_blocks_commit_focus() {
-                                this.defer_commit_refocus_for_menu(tab.clone());
-                            } else {
-                                ardia_telemetry::counts::count(
-                                    "page_focus_after_commit_left_to_chrome",
-                                );
-                            }
-                            None
-                        }
-                    })
-                    .ok()
-                    .flatten();
-                if let Some(host) = host {
-                    ardia_telemetry::counts::count("page_focus_restored_after_commit");
-                    host.focus_page(tab);
+                let host = view.update(cx, |this, cx| {
+                    if this.page_keeps_keys_after_commit(&tab, window, cx) {
+                        Some(Arc::clone(&this.host))
+                    } else {
+                        this.defer_commit_refocus_or_leave_to_chrome(tab.clone());
+                        None
+                    }
+                });
+                match host {
+                    Ok(Some(host)) => {
+                        ardia_telemetry::counts::count("page_focus_restored_after_commit");
+                        host.focus_page(tab);
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
+                    }
                 }
             });
             window.refresh();
