@@ -1,5 +1,6 @@
 import pathlib
 import re
+import tempfile
 import unittest
 
 from support import compile_and_run
@@ -254,12 +255,67 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('void SetFullscreen(bool fullscreen, int64_t target_display_id) override;', header)
         body = patched_function(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc',
                                 'void WaylandHostedWindow::SetFullscreen(')
-        self.assertIn('fullscreen ? PlatformWindowState::kFullScreen', body)
-        self.assertIn(': PlatformWindowState::kNormal', body)
-        self.assertRegex(body, r'if \(previous == state\) \{\s*return;\s*\}')
-        self.assertLess(body.index('ForceApplyWindowStateDoNotUse(state);'),
-                        body.index('delegate()->OnWindowStateChanged(previous, state);'))
         self.assertNotIn('xdg_toplevel', body)
+        harness = '\n'.join([
+            '#include <cassert>',
+            '#include <cstdint>',
+            '#include <cstdio>',
+            '#include <utility>',
+            '#include <vector>',
+            'enum class PlatformWindowState { kNormal, kFullScreen };',
+            'struct WindowState { PlatformWindowState window_state = PlatformWindowState::kNormal; };',
+            'struct Delegate {',
+            '  const WindowState* state = nullptr;',
+            '  std::vector<std::pair<PlatformWindowState, PlatformWindowState>> transitions;',
+            '  void OnWindowStateChanged(PlatformWindowState old_state, PlatformWindowState new_state) {',
+            '    assert(state->window_state == new_state);',
+            '    transitions.emplace_back(old_state, new_state);',
+            '  }',
+            '};',
+            'class WaylandHostedWindow {',
+            ' public:',
+            '  WaylandHostedWindow() { delegate_.state = &applied_; }',
+            '  void SetFullscreen(bool fullscreen, int64_t target_display_id);',
+            '  const WindowState& applied_state() const { return applied_; }',
+            '  Delegate* delegate() { return &delegate_; }',
+            '  void ForceApplyWindowStateDoNotUse(PlatformWindowState state) { applied_.window_state = state; }',
+            ' private:',
+            '  WindowState applied_;',
+            '  Delegate delegate_;',
+            '};',
+            '#pragma GCC diagnostic push',
+            '#pragma GCC diagnostic ignored "-Wunused-parameter"',
+            body,
+            '#pragma GCC diagnostic pop',
+            'int main() {',
+            '  WaylandHostedWindow window;',
+            '  assert(window.applied_state().window_state == PlatformWindowState::kNormal);',
+            '  window.SetFullscreen(true, 0);',
+            '  assert(window.applied_state().window_state == PlatformWindowState::kFullScreen);',
+            '  assert(window.delegate()->transitions.size() == 1);',
+            '  assert(window.delegate()->transitions[0].first == PlatformWindowState::kNormal);',
+            '  assert(window.delegate()->transitions[0].second == PlatformWindowState::kFullScreen);',
+            '  window.SetFullscreen(true, 0);',
+            '  assert(window.applied_state().window_state == PlatformWindowState::kFullScreen);',
+            '  assert(window.delegate()->transitions.size() == 1);',
+            '  window.SetFullscreen(false, 0);',
+            '  assert(window.applied_state().window_state == PlatformWindowState::kNormal);',
+            '  assert(window.delegate()->transitions.size() == 2);',
+            '  assert(window.delegate()->transitions[1].first == PlatformWindowState::kFullScreen);',
+            '  assert(window.delegate()->transitions[1].second == PlatformWindowState::kNormal);',
+            '  window.SetFullscreen(false, 0);',
+            '  assert(window.applied_state().window_state == PlatformWindowState::kNormal);',
+            '  assert(window.delegate()->transitions.size() == 2);',
+            '  std::puts("ok");',
+            '  return 0;',
+            '}',
+            '',
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'wayland_fullscreen_test.cc'
+            source.write_text(harness)
+            output = compile_and_run(self, 'wayland-fullscreen', [source])
+            self.assertEqual(output, 'ok\n')
 
 if __name__ == '__main__':
     unittest.main()
