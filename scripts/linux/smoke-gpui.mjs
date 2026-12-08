@@ -1197,6 +1197,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await setLook(grainLook(0));
     const flat = await settle("wayland-sidebar-flat.png", (measured) => measured < GRAIN_MIN_TEXTURE);
     const where = `the ${grainBox.width}x${grainBox.height} sidebar box at (${grainBox.x},${grainBox.y})`;
+    if (flat >= GRAIN_MIN_TEXTURE) throw new Error(`grain: a theme with grain 0 left ${where} at ${flat.toFixed(2)} levels between neighbouring pixels, not under the ${GRAIN_MIN_TEXTURE} of a smooth fill (wayland-sidebar-flat.png)`);
     if (grainy - flat < GRAIN_MIN_TEXTURE) throw new Error(`grain: a theme with grain 1 left ${where} at ${grainy.toFixed(2)} levels between neighbouring pixels, against ${flat.toFixed(2)} at grain 0, under the ${GRAIN_MIN_TEXTURE} more the grain draws (wayland-sidebar-flat.png, wayland-sidebar-grain.png)`);
     results.push(`PASS  grain: a theme with grain 1 textures ${where} at ${grainy.toFixed(2)} levels between neighbouring pixels, against ${flat.toFixed(2)} at grain 0 (wayland-sidebar-flat.png, wayland-sidebar-grain.png)`);
   } finally {

@@ -422,6 +422,11 @@ test("a sidebar that drops the theme's grain fails the Wayland smoke and keeps b
   assert.ok(existsSync(join(out, "wayland-sidebar-flat.png")) && existsSync(join(out, "wayland-sidebar-grain.png")));
 });
 
+test("a sidebar that keeps its grain at grain 0 fails the Wayland smoke", async (t) => {
+  const { out } = await failingWaylandSmoke(t, (dir) => ({ grim: fakeGrim(dir, { keepsGrain: true }), stageTimeoutMs: 300 }), /grain: a theme with grain 0 left the 216x270 sidebar box at \(12,550\) at \d+\.\d\d levels between neighbouring pixels, not under the 2 of a smooth fill/);
+  assert.ok(existsSync(join(out, "wayland-sidebar-flat.png")));
+});
+
 test("the grain stage measures a box inside the sidebar and tells grain from a flat fill", () => {
   const box = sidebarGrainBox(PAGE_RECT, 1);
   assert.ok(box.x > 0 && box.x + box.width < PAGE_RECT.x, "the box stays inside the sidebar, clear of the page");
