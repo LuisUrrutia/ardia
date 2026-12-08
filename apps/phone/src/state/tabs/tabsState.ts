@@ -13,11 +13,16 @@ import { pageWords } from "../../lib/sharedWords.ts";
 
 export type ClosedTab = { tab: BrowserTab; wasSelected: boolean };
 
+export type ClosedGroup = { id: number; tabs: ClosedTab[] };
+
+export type ClosedBy = { id: number; count: number };
+
 export type TabsData = {
   open: BrowserTab[];
   privates: BrowserTab[];
   selectedId: string | null;
-  undo: ClosedTab[][];
+  undo: ClosedGroup[];
+  closeSerial: number;
   archive: BrowserTab[] | null;
   archivedCount: number;
   spaces: TabSpaces;
@@ -45,7 +50,7 @@ export type OpenRequest = {
 
 export const UNDO_LIMIT = 20;
 
-export const emptyTabs = (): TabsData => ({ open: [], privates: [], selectedId: null, undo: [], archive: null, archivedCount: 0, spaces: UNSYNCED });
+export const emptyTabs = (): TabsData => ({ open: [], privates: [], selectedId: null, undo: [], closeSerial: 0, archive: null, archivedCount: 0, spaces: UNSYNCED });
 
 export function launchTabs(open: BrowserTab[], archivedCount: number): TabsData {
   const sorted = [...open].sort((a, b) => a.position - b.position);
@@ -209,14 +214,16 @@ export function archiveTabs(data: TabsData, ids: readonly string[], undoable: bo
   const set = new Set(ids);
   const closing = data.open.filter((t) => set.has(t.id));
   if (!closing.length) return unchanged(data);
-  const undo = undoable ? [...data.undo, closing.map((tab) => ({ tab, wasSelected: tab.id === data.selectedId }))].slice(-UNDO_LIMIT) : data.undo;
+  const closeSerial = data.closeSerial + 1;
+  const group: ClosedGroup = { id: closeSerial, tabs: closing.map((tab) => ({ tab, wasSelected: tab.id === data.selectedId })) };
+  const undo = undoable ? [...data.undo, group].slice(-UNDO_LIMIT) : data.undo;
   const shown = spaceTabs(data);
   const selectedIndex = shown.findIndex((t) => t.id === data.selectedId);
   const open = data.open.filter((t) => !set.has(t.id));
   const remaining = shown.filter((t) => !set.has(t.id));
   const archived = closing.map((tab) => ({ ...tab, archivedAt: now }));
   const archive = data.archive ? [...archived, ...data.archive].sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)) : null;
-  let next: TabsData = { ...data, open, undo, archive, archivedCount: data.archivedCount + archived.length };
+  let next: TabsData = { ...data, open, undo, closeSerial, archive, archivedCount: data.archivedCount + archived.length };
   const put: BrowserTab[] = [...archived];
   if (data.selectedId !== null && set.has(data.selectedId)) {
     const neighbour = selectedIndex >= 0 ? Math.min(selectedIndex, remaining.length - 1) : -1;
@@ -279,29 +286,29 @@ function unarchive(data: TabsData, restored: BrowserTab[]): TabsData {
   };
 }
 
-function freshStamps(group: readonly ClosedTab[], now: number): Map<string, number> {
-  const focused = group.find((closed) => closed.wasSelected)?.tab.id ?? null;
-  const ranked = recencyOrder(group.map((closed) => closed.tab), focused);
+function freshStamps(group: ClosedGroup, now: number): Map<string, number> {
+  const focused = group.tabs.find((closed) => closed.wasSelected)?.tab.id ?? null;
+  const ranked = recencyOrder(group.tabs.map((closed) => closed.tab), focused);
   return new Map(ranked.map((tab, index) => [tab.id, now - (ranked.length - 1 - index)]));
 }
 
-const lastClosed = (data: Pick<TabsData, "undo">): ClosedTab[] | null => data.undo[data.undo.length - 1] ?? null;
+const lastClosed = (data: Pick<TabsData, "undo">): ClosedGroup | null => data.undo[data.undo.length - 1] ?? null;
 
-export const closedBy = (before: Pick<TabsData, "undo">, after: Pick<TabsData, "undo">): string[] | null => {
+export const closedBy = (before: Pick<TabsData, "undo">, after: Pick<TabsData, "undo">): ClosedBy | null => {
   const group = lastClosed(after);
-  return group !== null && group !== lastClosed(before) ? group.map((closed) => closed.tab.id) : null;
+  return group !== null && group.id !== lastClosed(before)?.id ? { id: group.id, count: group.tabs.length } : null;
 };
 
-export const lastClosedFrom = (data: Pick<TabsData, "undo">, ids: readonly string[]): boolean => lastClosed(data)?.every((closed) => ids.includes(closed.tab.id)) ?? false;
+export const isLastClosed = (data: Pick<TabsData, "undo">, id: number): boolean => lastClosed(data)?.id === id;
 
-export function reopenLastClosed(data: TabsData, now: number, only?: readonly string[]): { change: TabsChange; reopened: BrowserTab[] } {
+export function reopenLastClosed(data: TabsData, now: number, only?: number): { change: TabsChange; reopened: BrowserTab[] } {
   const group = lastClosed(data);
-  if (!group || (only !== undefined && !lastClosedFrom(data, only))) return { change: unchanged(data), reopened: [] };
+  if (!group || (only !== undefined && !isLastClosed(data, only))) return { change: unchanged(data), reopened: [] };
   let next: TabsData = { ...data, undo: data.undo.slice(0, -1) };
   const reopened: BrowserTab[] = [];
   let selection: string | null = null;
   const stamps = freshStamps(group, now);
-  for (const closed of group) {
+  for (const closed of group.tabs) {
     if (next.open.some((t) => t.id === closed.tab.id)) continue;
     const current = data.archive?.find((t) => t.id === closed.tab.id) ?? closed.tab;
     const clash = next.open.some((t) => t.position === closed.tab.position);
@@ -371,7 +378,7 @@ export function deleteArchived(data: TabsData, ids: readonly string[]): TabsChan
     data: {
       ...data,
       archive: data.archive?.filter((t) => !set.has(t.id)) ?? null,
-      undo: data.undo.map((group) => group.filter((c) => !set.has(c.tab.id))).filter((group) => group.length > 0),
+      undo: data.undo.map((group) => ({ ...group, tabs: group.tabs.filter((c) => !set.has(c.tab.id)) })).filter((group) => group.tabs.length > 0),
       archivedCount: Math.max(0, data.archivedCount - removed),
     },
     put: [],
@@ -387,7 +394,7 @@ export function clearArchive(data: TabsData): TabsChange {
       ...data,
       archive: data.archive ? [] : null,
       archivedCount: 0,
-      undo: data.undo.map((group) => group.filter((c) => openIds.has(c.tab.id))).filter((group) => group.length > 0),
+      undo: data.undo.map((group) => ({ ...group, tabs: group.tabs.filter((c) => openIds.has(c.tab.id)) })).filter((group) => group.tabs.length > 0),
     },
     put: [],
     remove: [],

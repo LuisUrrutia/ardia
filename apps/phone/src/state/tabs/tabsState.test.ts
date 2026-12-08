@@ -173,13 +173,13 @@ test("an Undo offered for Close All reopens that group, and nothing once another
   const { data } = visitedFourTabs();
   const closedAll = closeAllTabs(data, 20).data;
   const group = closedBy(data, closedAll)!;
-  assert.equal(group.length, 4);
+  assert.equal(group.count, 4);
   assert.equal(closedBy(closedAll, closeAllTabs(closedAll, 21).data), null);
   const extra = opened(closedAll, "https://e.example/", 22);
   const closedSince = closeTab(extra.change.data, extra.tab.id, 23).data;
-  assert.equal(reopenLastClosed(closedSince, 30, group).reopened.length, 0);
-  assert.equal(reopenLastClosed(closedSince, 30, group).change.data, closedSince);
-  assert.equal(reopenLastClosed(closedAll, 30, group).reopened.length, 4);
+  assert.equal(reopenLastClosed(closedSince, 30, group.id).reopened.length, 0);
+  assert.equal(reopenLastClosed(closedSince, 30, group.id).change.data, closedSince);
+  assert.equal(reopenLastClosed(closedAll, 30, group.id).reopened.length, 4);
 });
 
 test("an Undo offered for Close All survives deleting archived tabs: unrelated ones change nothing, its own are not brought back", () => {
@@ -188,11 +188,23 @@ test("an Undo offered for Close All survives deleting archived tabs: unrelated o
   const group = closedBy(data, closedAll)!;
   const ids = (list: readonly BrowserTab[]) => list.map((t) => t.id).sort();
   const unrelated = deleteArchived(closedAll, ["archived-long-ago"]).data;
-  assert.deepEqual(ids(reopenLastClosed(unrelated, 30, group).reopened), ids([a, b, c, d]));
+  assert.deepEqual(ids(reopenLastClosed(unrelated, 30, group.id).reopened), ids([a, b, c, d]));
   const ownDeleted = deleteArchived(closedAll, [a.id]).data;
-  assert.deepEqual(ids(reopenLastClosed(ownDeleted, 30, group).reopened), ids([b, c, d]));
+  assert.deepEqual(ids(reopenLastClosed(ownDeleted, 30, group.id).reopened), ids([b, c, d]));
   const allDeleted = deleteArchived(closedAll, [a.id, b.id, c.id, d.id]).data;
-  assert.equal(reopenLastClosed(allDeleted, 30, group).reopened.length, 0);
+  assert.equal(reopenLastClosed(allDeleted, 30, group.id).reopened.length, 0);
+});
+
+test("an Undo offered for Close All does nothing once one of its tabs was restored and closed again", () => {
+  const { data, a, b, c, d } = visitedFourTabs();
+  const closing = closeAllTabs(data, 20);
+  const group = closedBy(data, closing.data)!;
+  const ids = (list: readonly BrowserTab[]) => list.map((t) => t.id).sort();
+  const restored = restoreArchived(closing.data, closing.put.find((t) => t.id === a.id)!, 21).data;
+  assert.deepEqual(ids(reopenLastClosed(restored, 30, group.id).reopened), ids([b, c, d]));
+  const closedAgain = closeTab(restored, a.id, 22).data;
+  assert.equal(reopenLastClosed(closedAgain, 30, group.id).reopened.length, 0);
+  assert.equal(reopenLastClosed(closedAgain, 30, group.id).change.data, closedAgain);
 });
 
 test("moving a tab back to the Space it came from, even to none, puts it where it was", () => {
