@@ -83,7 +83,7 @@ export function ExpoAppearancePage() {
           </Toggle>
         ) : null}
       </Section>
-      <Section title="Interface style" footer={<Text>Reduce Transparency in iOS Settings always uses Classic.</Text>}>
+      <Section title="Interface style" footer={<Text>With Reduce Transparency on, the bar is opaque.</Text>}>
         <RNHostView matchContents={{ vertical: true }}>
           <InterfaceStylePictures />
         </RNHostView>

@@ -6390,8 +6390,8 @@ Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
   below.
 - "Interface style" section: Glass and Classic as two pictures side by side, like Light and Dark in iOS Settings
   (#6248, `InterfaceStylePictures`): each a small page with its bar, a `formAccent` ring and filled check when
-  chosen, radio role and selected state for VoiceOver and TalkBack; Android greys them out with Material You on. Footer: "Reduce Transparency in iOS Settings always
-  uses Classic." The phone's default is Glass. It has no Match My Mac here: a Mac's Classic is a desktop choice, and
+  chosen, radio role and selected state for VoiceOver and TalkBack; Android greys them out with Material You on. iPhone footer: "With Reduce Transparency on, the bar
+  is opaque." The phone's default is Glass. It has no Match My Mac here: a Mac's Classic is a desktop choice, and
   following it once left synced iPhones without the glass and the Clarity slider while Android had both (#4986). A
   saved Match My Mac reads as Glass. Colour and Light or dark still follow the Mac.
 - "Glass" section (ours, not Dia's; #4946): a "Clarity" slider from Frosted (0) to Clear (1), continuous (no tick marks), its

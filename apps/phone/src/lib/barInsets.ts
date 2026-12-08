@@ -8,6 +8,7 @@ export const DISPLAY_CORNER_RADII: Readonly<Record<string, number>> = {
   "393x852": 55,
   "430x932": 55,
   "402x874": 62,
+  "420x912": 62,
   "440x956": 62,
 };
 
