@@ -292,11 +292,7 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "switching profiles asks the engine to focus the new profile's page: {asks:?}"
     );
 
-    let chrome_control = cx.update(|cx| cx.focus_handle().tab_stop(true));
-    browser
-        .handle
-        .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
-        .expect("the window is open");
+    let _chrome_control = focus_chrome_control(&browser, cx);
     assert!(!page_holds_focus(&browser, cx, &work_tab));
     let asks_before_same = browser.host.page_focus_asks().len();
     press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
@@ -312,10 +308,7 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "clicking the already-active profile dot asks the engine to focus its page: {asks:?}"
     );
 
-    browser
-        .handle
-        .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
-        .expect("the window is open");
+    let _chrome_control = focus_chrome_control(&browser, cx);
     press(&browser, cx, dot_selector(&home), 6.0, MouseButton::Left);
     frames(&browser, cx, retry);
     assert_eq!(browser.active(), home_tab);
@@ -376,5 +369,116 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
     assert!(
         asks.contains(&work_tab),
         "switching profiles from an open rename asks the engine to focus the new profile's page: {asks:?}"
+    );
+}
+
+fn run_command(browser: &Browser, cx: &mut TestAppContext, command: String) {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::Command(gpui::SharedString::from(command)),
+                window,
+                cx,
+            )
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+}
+
+fn focus_chrome_control(browser: &Browser, cx: &mut TestAppContext) -> gpui::FocusHandle {
+    let chrome_control = cx.update(|cx| cx.focus_handle().tab_stop(true));
+    browser
+        .handle
+        .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
+        .expect("the window is open");
+    chrome_control
+}
+
+#[gpui::test]
+fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let home_tab = browser.new_tab(cx, "https://home.example/");
+    attach_page(&browser, cx, &home_tab);
+    let create = |browser: &Browser, cx: &mut TestAppContext, name: &str| {
+        let known = browser.state().profile_order.clone();
+        browser.act(
+            cx,
+            Action::CreateProfile {
+                name: name.into(),
+                color: None,
+                icon: None,
+            },
+        );
+        browser
+            .state()
+            .profile_order
+            .iter()
+            .find(|p| !known.contains(p))
+            .cloned()
+            .expect("a new profile")
+    };
+    let work = create(&browser, cx, "Work");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work.clone(),
+        },
+    );
+    let work_tab = browser.new_tab(cx, "https://work.example/");
+    attach_page(&browser, cx, &work_tab);
+    let empty = create(&browser, cx, "Empty");
+    let retry = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 4;
+
+    let _chrome_control = focus_chrome_control(&browser, cx);
+    run_command(&browser, cx, format!("switchProfile:{}", home.as_str()));
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), home_tab);
+    assert!(
+        page_holds_focus(&browser, cx, &home_tab),
+        "a profile shortcut or command hands keyboard focus to the new profile's page"
+    );
+
+    let _chrome_control = focus_chrome_control(&browser, cx);
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work.clone(),
+        },
+    );
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), work_tab);
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "a profile switch from the app menu or a script hands keyboard focus to the new profile's page"
+    );
+
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: empty.clone(),
+        },
+    );
+    frames(&browser, cx, retry);
+    assert!(
+        !page_holds_focus(&browser, cx, &work_tab) && !page_holds_focus(&browser, cx, &home_tab),
+        "switching to a profile without pages takes keys away from the hidden profile's page"
+    );
+
+    run_command(&browser, cx, format!("switchProfile:{}", work.as_str()));
+    frames(&browser, cx, retry);
+    assert_eq!(browser.active(), work_tab);
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "switching back from a profile without pages hands keyboard focus to the shown page"
     );
 }

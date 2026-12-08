@@ -1075,6 +1075,9 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::count("command_bar_closed_by_profile_switch");
                 cx.defer_in(window, |view, window, cx| view.close_panel(window, cx));
             }
+            cx.defer_in(window, |view, window, cx| {
+                view.give_keys_to_profile_page(window, cx)
+            });
         }
         let shown = self.state.sidebar_shown(self.window_id.as_str());
         let target = if shown { 1.0 } else { 0.0 };
@@ -1617,23 +1620,20 @@ impl BrowserWindowView {
             );
             return;
         }
-        let switching_profile = matches!(&msg, Msg::Store(Action::SwitchProfile { .. }));
-        if switching_profile && self.ui.rename.is_some() {
-            self.commit_rename(window, cx);
-        }
+        let reselecting_profile = match &msg {
+            Msg::Store(Action::SwitchProfile {
+                window: target,
+                profile,
+            }) => *target == self.window_id && *profile == self.shown_profile,
+            _ => false,
+        };
         if let Msg::Store(action) = &msg {
             note_nested_grouping(&self.state, action);
         }
         let Some(msg) = msg.deliver(&*self.host, Some(&self.window_id), cx) else {
             self.on_store(Topics::ALL, window, cx);
-            if switching_profile
-                && (!self.panel.is_open() || self.panel.is_hero())
-                && self.ui.rename.is_none()
-                && self.state.shown_peek(self.window_id.as_str()).is_none()
-                && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
-                && !self.natives.holds_focus(window, cx)
-            {
-                self.refocus_page(window, cx);
+            if reselecting_profile {
+                self.give_keys_to_profile_page(window, cx);
             }
             return;
         };
@@ -2018,7 +2018,7 @@ impl BrowserWindowView {
     fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_chrome_control = window.focused(cx).is_some_and(|focused| focused.tab_stop)
             && self.focus.contains_focused(window, cx);
-        if (window.focused(cx).is_none() || self.focus.is_focused(window) || on_chrome_control)
+        if (self.focus.is_focused(window) || on_chrome_control)
             && !self.panel.is_open()
             && self.ui.rename.is_none()
             && self.state.shown_peek(self.window_id.as_str()).is_none()
@@ -2027,6 +2027,39 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("page_focus_returns_to_page");
             self.refocus_page(window, cx);
         }
+    }
+
+    fn give_keys_to_profile_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.removed {
+            return;
+        }
+        if self.ui.rename.is_some() {
+            self.commit_rename(window, cx);
+        }
+        let target = self.page_focus_target().map(|tab| tab.id.clone());
+        let page_has_keys = target.as_ref().is_some_and(|tab| {
+            self.natives
+                .focus_handle(tab, cx)
+                .is_some_and(|handle| handle.is_focused(window))
+                || (self.focus.is_focused(window)
+                    && self
+                        .page_focus
+                        .as_ref()
+                        .is_some_and(|wait| wait.tab == *tab))
+        });
+        let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
+            || self.ui.menu.is_some()
+            || self.state.shown_peek(self.window_id.as_str()).is_some()
+            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+            || self
+                .state
+                .window(self.window_id.as_str())
+                .is_none_or(|browser| browser.chrome.popover.is_some());
+        if page_has_keys || overlay_holds_keys {
+            return;
+        }
+        ardia_telemetry::counts::count("page_focus_returns_after_profile_switch");
+        self.refocus_page(window, cx);
     }
 
     fn pick_tab_into_group(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {

@@ -1278,7 +1278,9 @@ impl AppCoordinator {
                 WindowTabs::Waiting
             };
         };
-        let set = self.bridge.lock().window_profiles.get(&window.id) != Some(&window.profile_id);
+        let shown_profile = self.bridge.lock().window_profiles.get(&window.id).cloned();
+        let set = shown_profile.as_ref() != Some(&window.profile_id);
+        let switched_profile = set && shown_profile.is_some();
         if set {
             match engine.set_active_profile(engine_window, Some(profile)) {
                 Ok(()) => {
@@ -1404,7 +1406,7 @@ impl AppCoordinator {
                         current,
                         now,
                     );
-                    if shown && set {
+                    if shown && switched_profile {
                         profile_activated = window.active_tab().cloned();
                     }
                 }
