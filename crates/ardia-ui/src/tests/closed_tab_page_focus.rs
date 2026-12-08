@@ -114,7 +114,7 @@ fn closing_the_focused_tab_from_the_store_hands_keyboard_focus_to_the_next_page(
 }
 
 #[gpui::test]
-fn closing_the_focused_tab_keeps_an_open_command_bar_focused(cx: &mut TestAppContext) {
+fn closing_a_tab_behind_an_open_command_bar_keeps_the_bar_focused(cx: &mut TestAppContext) {
     let (browser, tabs) = pages_with_views(cx, 3);
     focused_on(&browser, cx, &tabs[1]);
     browser.keys(cx, "cmd-l");
@@ -134,14 +134,15 @@ fn closing_the_focused_tab_keeps_an_open_command_bar_focused(cx: &mut TestAppCon
     browser.act(
         cx,
         Action::CloseTabs {
-            tabs: vec![tabs[1].clone()],
+            tabs: vec![tabs[0].clone()],
             last_closes_window: false,
         },
     );
     frames(&browser, cx, retry_frames());
+    assert_eq!(browser.active(), tabs[1]);
     assert!(
         bar_focused(&browser, cx),
-        "the command bar the person is typing in keeps focus when the tab behind it closes"
+        "the command bar the person is typing in keeps focus when a tab closes behind it"
     );
     assert!(
         !any_page_holds_focus(&browser, cx),
