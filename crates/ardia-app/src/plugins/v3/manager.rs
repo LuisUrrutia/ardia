@@ -234,7 +234,6 @@ impl Manager {
         let started = Instant::now();
         self.start_journal_watch();
         self.discover();
-        self.warm_intact_cache();
         self.recover_parked();
         telemetry::took(Timing::Discovery, started.elapsed());
         let keep: BTreeSet<String> = self
@@ -245,6 +244,12 @@ impl Manager {
                     .is_some_and(|effective| effective.enabled)
             })
             .collect();
+        let launching = if self.refuses_in_safe_mode() {
+            BTreeSet::new()
+        } else {
+            keep.clone()
+        };
+        self.warm_intact_cache_except(&launching);
         self.pillar_shared.reconcile_orphans(keep);
         self.pillar_shared.set_safe(self.refuses_in_safe_mode());
         self.reconcile_programs_at_start();
@@ -261,6 +266,7 @@ impl Manager {
         }
         self.watch_folders();
         self.start_hot_reload();
+        self.warm_intact_cache();
         self.env.changed();
         self.upgrade_legacy_officials();
     }

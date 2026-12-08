@@ -212,9 +212,15 @@ impl Manager {
     }
 
     pub(super) fn warm_intact_cache(&self) {
+        self.warm_intact_cache_except(&BTreeSet::new());
+    }
+
+    pub(super) fn warm_intact_cache_except(&self, verified_by_launch: &BTreeSet<String>) {
         let receipts = official::read_receipts(&self.config.data_dir);
         for (name, receipt) in &receipts {
-            let _ = self.intact_cached(name, receipt);
+            if !verified_by_launch.contains(name) {
+                let _ = self.intact_cached(name, receipt);
+            }
         }
     }
 
