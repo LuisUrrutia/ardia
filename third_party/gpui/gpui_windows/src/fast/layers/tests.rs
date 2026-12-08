@@ -153,6 +153,11 @@ fn knocked_out_shadow_scene(shadowed: bool, knocked_out: bool) -> Scene {
 #[test]
 fn a_knocked_out_shadow_leaves_its_element_untouched_and_shades_only_outside() {
     let Some(mut harness) = Harness::new() else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                || std::env::var_os("ARDIA_ALLOW_NO_GPU_TESTS").is_some(),
+            "shadow knockout pixel test requires Direct3D 11 or WARP in CI"
+        );
         eprintln!("skipped: no Direct3D 11 device");
         return;
     };
@@ -896,9 +901,18 @@ impl Harness {
         let (device, context) = [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
             .into_iter()
             .find_map(create_device)?;
-        let pipelines = DirectXRenderPipelines::new(&device)
-            .inspect_err(|error| eprintln!("no pipelines: {error:#}"))
-            .ok()?;
+        let pipelines = match DirectXRenderPipelines::new(&device) {
+            Ok(pipelines) => pipelines,
+            Err(error) => {
+                assert!(
+                    std::env::var_os("CI").is_none()
+                        || std::env::var_os("ARDIA_ALLOW_NO_GPU_TESTS").is_some(),
+                    "DirectXRenderPipelines::new failed in CI: {error:#}"
+                );
+                eprintln!("no pipelines: {error:#}");
+                return None;
+            }
+        };
         let globals = DirectXGlobalElements::new(&device).ok()?;
         set_rasterizer_state(&device, &context).ok()?;
         let atlas = DirectXAtlas::new(&device, &context);

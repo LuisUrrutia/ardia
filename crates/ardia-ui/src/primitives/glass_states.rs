@@ -591,28 +591,68 @@ mod tests {
     fn stateful_glass_paints_calibrated_surface_twin_when_window_cannot_composite_glass(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::primitives::glass::{GlassLook, control_glass_tint, painted_control_glass_fill};
+        let to_hsla = |c: ardia_theme::RgbaColor| {
+            gpui::Hsla::from(gpui::Rgba {
+                r: c.r,
+                g: c.g,
+                b: c.b,
+                a: c.a,
+            })
+        };
         let look = test_look();
+        let tint = GlassLook::of_look(&look).tint;
         let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
         let handle = cx.add_window(|_, _| StatefulGlassFixture {
-            look,
+            look: look.clone(),
             states: GlassStates::TILE,
             backing: GlassBacking::Native,
             clicks,
         });
         let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-        visual.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            let scene = window.rendered_scene();
-            assert!(scene.liquid_glass_regions.is_empty());
-            assert_eq!(scene.paths.len(), 2);
-            let outside_only = scene
-                .shadows
-                .iter()
-                .filter(|shadow| shadow.knocked_out_box().is_some())
-                .count();
-            assert_eq!(outside_only, 2);
-            assert!(scene.quads.len() >= 3);
-        });
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let assert_state_fill = |visual: &mut gpui::VisualTestContext, state: GlassState| {
+            let calibrated = to_hsla(painted_control_glass_fill(&look.theme, state, tint));
+            let unscaled = to_hsla(control_glass_tint(&look.theme, state, tint));
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let scene = window.rendered_scene();
+                assert!(scene.liquid_glass_regions.is_empty());
+                assert_eq!(scene.paths.len(), 2);
+                let outside_only = scene
+                    .shadows
+                    .iter()
+                    .filter(|shadow| shadow.knocked_out_box().is_some())
+                    .count();
+                assert_eq!(outside_only, 2);
+                let has_solid = |target: gpui::Hsla| {
+                    scene.quads.iter().any(|quad| {
+                        quad.background.as_solid().is_some_and(|color| {
+                            close(color.h, target.h)
+                                && close(color.s, target.s)
+                                && close(color.l, target.l)
+                                && close(color.a, target.a)
+                        })
+                    })
+                };
+                assert!(has_solid(calibrated), "missing calibrated {state:?} fill");
+                assert!(
+                    !has_solid(unscaled),
+                    "unexpected unscaled {state:?} fill without CONTROL_GLASS_STRENGTH"
+                );
+            });
+        };
+
+        assert_state_fill(&mut visual, GlassState::Rest);
+
+        let inside = point(gpui::px(60.), gpui::px(58.));
+        visual.simulate_mouse_move(inside, None, gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_state_fill(&mut visual, GlassState::Lit);
+
+        visual.simulate_mouse_down(inside, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_state_fill(&mut visual, GlassState::Pressed);
     }
 }

@@ -66,9 +66,17 @@ fn knocked_out_shadow_scene(shadowed: bool, knocked_out: bool) -> Scene {
 fn a_knocked_out_shadow_leaves_its_element_untouched_and_shades_only_outside() {
     assert_eq!(std::mem::size_of::<Shadow>(), 28 * 4);
     assert_eq!(std::mem::offset_of!(Shadow, knockout), 27 * 4);
-    let Ok(mut renderer) = WgpuHeadlessRenderer::new() else {
-        eprintln!("skipped: no wgpu adapter");
-        return;
+    let mut renderer = match WgpuHeadlessRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CI").is_none()
+                    || std::env::var_os("ARDIA_ALLOW_NO_GPU_TESTS").is_some(),
+                "wgpu shadow knockout pixel test requires a headless renderer in CI: {error:#}"
+            );
+            eprintln!("skipped: no wgpu adapter ({error:#})");
+            return;
+        }
     };
     let window = size(DevicePixels(96), DevicePixels(80));
     let bare = renderer
@@ -107,4 +115,43 @@ fn a_knocked_out_shadow_leaves_its_element_untouched_and_shades_only_outside() {
         knocked.get_pixel(25, 21).0[0] < bare.get_pixel(25, 21).0[0],
         "the rounded corner outside its arc keeps the shadow"
     );
+}
+
+#[test]
+fn every_wgsl_variant_validates_with_shadow_knockout_and_matches_shadow_word_layout() {
+    use gpui_wgpu::wgpu::naga;
+    assert_eq!(std::mem::size_of::<Shadow>(), 28 * 4);
+    assert_eq!(std::mem::offset_of!(Shadow, knockout), 27 * 4);
+    let base = include_str!("../../gpui_wgpu/src/shaders.wgsl");
+    let storage = include_str!("../../gpui_wgpu/src/shaders_storage.wgsl");
+    let webgl = include_str!("../../gpui_wgpu/src/shaders_webgl.wgsl");
+    let subpixel = include_str!("../../gpui_wgpu/src/shaders_subpixel.wgsl");
+    for (name, source, capabilities) in [
+        (
+            "storage",
+            format!("{base}\n{storage}"),
+            naga::valid::Capabilities::empty(),
+        ),
+        (
+            "webgl",
+            format!("{base}\n{webgl}"),
+            naga::valid::Capabilities::empty(),
+        ),
+        (
+            "subpixel-storage",
+            format!("enable dual_source_blending;\n{base}\n{storage}\n{subpixel}"),
+            naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
+        ),
+        (
+            "subpixel-webgl",
+            format!("enable dual_source_blending;\n{base}\n{webgl}\n{subpixel}"),
+            naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
+        ),
+    ] {
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|err| panic!("{name} wgsl failed to parse: {err}"));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("{name} wgsl failed validation: {err}"));
+    }
 }

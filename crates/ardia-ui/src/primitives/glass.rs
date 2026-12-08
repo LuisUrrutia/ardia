@@ -591,7 +591,10 @@ mod tests {
         let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
         let look = Look::new(&state, "missing", gpui::WindowAppearance::Dark);
         assert!(look.glass);
-        let window = cx.add_window(|_, _| GlassRow { look, lead: true });
+        let window = cx.add_window(|_, _| GlassRow {
+            look: look.clone(),
+            lead: true,
+        });
         cx.run_until_parked();
         window
             .update(cx, |row, _, cx| {
@@ -643,9 +646,13 @@ mod tests {
         use ardia_state::persistence::session::{LoadOptions, SessionData};
         let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
         let look = Look::new(&state, "missing", gpui::WindowAppearance::Dark);
-        let window = cx.add_window(|_, _| GlassRow { look, lead: true });
+        let window = cx.add_window(|_, _| GlassRow {
+            look: look.clone(),
+            lead: true,
+        });
         let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
 
+        let tint = GlassLook::of_look(&look).tint;
         visual.composite_mac_glass(false);
         visual.update(|window, cx| {
             window.refresh();
@@ -659,6 +666,26 @@ mod tests {
                 .count();
             assert_eq!(knocked_out, 8);
             assert!(scene.paths.len() >= 7);
+            let has_solid = |expected: RgbaColor| {
+                let target = gpui::Hsla::from(glass_rgba(expected));
+                scene.quads.iter().any(|quad| {
+                    quad.background.as_solid().is_some_and(|color| {
+                        close(color.h, target.h)
+                            && close(color.s, target.s)
+                            && close(color.l, target.l)
+                            && close(color.a, target.a)
+                    })
+                })
+            };
+            for state in [GlassState::Rest, GlassState::Active] {
+                let calibrated = painted_control_glass_fill(&look.theme, state, tint);
+                let unscaled = control_glass_tint(&look.theme, state, tint);
+                assert!(has_solid(calibrated), "missing calibrated {state:?} fill");
+                assert!(
+                    !has_solid(unscaled),
+                    "unexpected unscaled {state:?} fill without CONTROL_GLASS_STRENGTH"
+                );
+            }
         });
 
         visual.composite_mac_glass(true);
