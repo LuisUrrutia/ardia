@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ardia_state::{Action, TabId};
-use gpui::{AppContext as _, TestAppContext};
+use gpui::{AppContext as _, Focusable as _, TestAppContext};
 
 use super::support::Browser;
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
