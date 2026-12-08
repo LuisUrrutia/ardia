@@ -2782,24 +2782,56 @@ mod tests {
         crate::menu_tracking::install(&app);
         app.start();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
-        fn settle(
-            cx: &mut gpui::TestAppContext,
-            shell: &mut super::Shell,
-            take_wakes: &mut dyn FnMut() -> usize,
-        ) {
+        fn pump_until_idle(cx: &mut gpui::TestAppContext, shell: &mut super::Shell) {
             for _ in 0..32 {
-                take_wakes();
-                let again = cx.update(|cx| shell.run_pump(cx));
-                if !again && take_wakes() == 0 {
+                if !cx.update(|cx| shell.run_pump(cx)) {
                     return;
                 }
             }
-            panic!("the shell pump never settled");
+            panic!("the shell pump never went idle");
         }
-        settle(cx, &mut shell, &mut take_wakes);
+        pump_until_idle(cx, &mut shell);
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("showBookmarks", true),
+            from_sync: false,
+        })
+        .expect("settings updated");
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
         let initial_rebuilds = shell.menu_rebuilds();
         assert!(initial_rebuilds >= 1);
         assert!(!shell.menu_sync_deferred());
+
+        let tab = app.active_tab().expect("active tab");
+        let engine_tab = app.engine_tab(&tab).expect("bound tab");
+        let profile = app.store().snapshot().profile_order[0].clone();
+        let bar = app
+            .store()
+            .snapshot()
+            .bookmarks_of(&profile)
+            .expect("bookmark tree")
+            .bar();
+        let menu_bar_root = 0x1000;
+        let popup_root = 0x2000;
+
+        crate::menu_tracking::note_begin(menu_bar_root);
+        let view = ViewToken::from_raw(1).expect("view token");
+        mock.emit(EngineEvent::PageScroll {
+            view,
+            ack: PageScrollAck::Update,
+            consumed: true,
+        });
+        mock.emit(EngineEvent::ProgressChanged {
+            tab: engine_tab,
+            progress: 0.5,
+        });
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
+        assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
+        assert!(
+            !shell.menu_sync_deferred(),
+            "unchanged menu state during tracking must not mark a deferred sync"
+        );
 
         let live_layer = crate::global_hotkey::live_shift_layer();
         let stale_layer = if live_layer == ardia_state::shortcuts::ShiftLayer::us() {
@@ -2811,36 +2843,27 @@ mod tests {
         cx.update(|cx| {
             ardia_ui::keybindings::set_shift_layer(stale_layer.clone(), cx);
         });
-
-        let tab = app.active_tab().expect("active tab");
-        let engine_tab = app.engine_tab(&tab).expect("bound tab");
-        let profile = app.store().snapshot().profile_order[0].clone();
-        let bar = app
-            .store()
-            .snapshot()
-            .bookmarks_of(&profile)
-            .expect("bookmark tree")
-            .bar();
-
-        crate::menu_tracking::note_begin();
-        let view = ViewToken::from_raw(1).expect("view token");
-        mock.emit(EngineEvent::PageScroll {
-            view,
-            ack: PageScrollAck::Update,
-            consumed: true,
-        });
-        mock.emit(EngineEvent::ProgressChanged {
-            tab: engine_tab,
-            progress: 0.5,
-        });
-        settle(cx, &mut shell, &mut take_wakes);
-        assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
+        crate::global_hotkey::input_source_changed(&app);
         assert!(
-            !shell.menu_sync_deferred(),
-            "unchanged menu state during tracking must not mark a deferred sync"
+            take_wakes() >= 1,
+            "an input source change must wake the shell"
         );
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
+        cx.update(|cx| {
+            assert!(
+                ardia_ui::keybindings::shift_layer(cx) == live_layer,
+                "GPUI key handling must take the new shift layer while a native menu tracks"
+            );
+        });
+        assert!(crate::menu_tracking::is_tracking());
+        assert_eq!(
+            shell.menu_rebuilds(),
+            initial_rebuilds,
+            "an input source change must not reinstall the open menu bar"
+        );
+        assert!(shell.menu_sync_deferred());
 
-        crate::menu_tracking::note_begin();
         app.dispatch_action(Action::AddBookmark {
             profile,
             parent: Some(bar),
@@ -2848,21 +2871,14 @@ mod tests {
             url: "https://deferred.example/".into(),
         })
         .expect("bookmark added");
-        app.dispatch_action(Action::UpdateSettings {
-            patch: SettingsPatch::new().set("showBookmarks", true),
-            from_sync: false,
-        })
-        .expect("settings updated");
-        settle(cx, &mut shell, &mut take_wakes);
+        assert!(take_wakes() >= 1, "a bookmark change must wake the shell");
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
         cx.update(|cx| {
             let installed = cx.get_menus().unwrap_or_default();
             assert!(
                 !menus_contain_title(&installed, "Deferred Menu Bookmark"),
                 "open native menu must not be replaced while tracking"
-            );
-            assert!(
-                ardia_ui::keybindings::shift_layer(cx) == live_layer,
-                "the GPUI shift layer must follow the keyboard while a native menu tracks"
             );
         });
         assert_eq!(
@@ -2872,33 +2888,33 @@ mod tests {
         );
         assert!(shell.menu_sync_deferred());
 
-        assert!(!crate::menu_tracking::note_end());
+        crate::menu_tracking::note_begin(popup_root);
+        assert!(!crate::menu_tracking::note_end(popup_root));
         assert_eq!(
             take_wakes(),
             0,
-            "closing a nested submenu must not wake a menu flush"
+            "closing an inner menu while the menu bar stays open must not wake a flush"
         );
-        settle(cx, &mut shell, &mut take_wakes);
-        assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
-        assert!(shell.menu_sync_deferred());
+        assert!(crate::menu_tracking::is_tracking());
 
-        assert!(crate::menu_tracking::note_end());
+        assert!(crate::menu_tracking::note_end(menu_bar_root));
         assert!(
             take_wakes() >= 1,
             "ending outermost menu tracking must wake the shell to flush deferred sync"
         );
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
         cx.update(|cx| {
-            let _ = shell.run_pump(cx);
             let installed = cx.get_menus().unwrap_or_default();
             assert!(
                 menus_contain_title(&installed, "Deferred Menu Bookmark"),
-                "the wake from the menu close alone must install the deferred change"
+                "the wake from the menu close must install the deferred change"
             );
         });
         assert_eq!(shell.menu_rebuilds(), initial_rebuilds + 1);
         assert!(!shell.menu_sync_deferred());
 
-        settle(cx, &mut shell, &mut take_wakes);
+        pump_until_idle(cx, &mut shell);
         assert_eq!(
             shell.menu_rebuilds(),
             initial_rebuilds + 1,

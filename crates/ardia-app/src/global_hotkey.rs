@@ -404,13 +404,8 @@ mod mac {
                 let layout_changed = name == INPUT_SOURCE_CHANGED;
                 let block = RcBlock::new(move |_: NonNull<AnyObject>| {
                     if layout_changed {
-                        HOT_KEY.with(|h| h.borrow_mut().layout = None);
-                        SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
-                        SHIFT_LAYER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                         let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
-                        if let Some(coordinator) = coordinator {
-                            coordinator.effect(crate::coordinator::ShellEffect::InstallMenu);
-                        }
+                        input_source_changed(coordinator.as_deref());
                     }
                     refresh();
                 });
@@ -426,6 +421,15 @@ mod mac {
                 std::mem::forget(observer);
                 std::mem::forget(block);
             }
+        }
+    }
+
+    pub(crate) fn input_source_changed(coordinator: Option<&AppCoordinator>) {
+        HOT_KEY.with(|h| h.borrow_mut().layout = None);
+        SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
+        SHIFT_LAYER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some(coordinator) = coordinator {
+            coordinator.effect(crate::coordinator::ShellEffect::InstallMenu);
         }
     }
 
@@ -569,6 +573,11 @@ pub fn live_shift_layer() -> ardia_state::shortcuts::ShiftLayer {
 #[cfg(target_os = "macos")]
 pub fn shift_layer_epoch() -> u64 {
     mac::shift_layer_epoch()
+}
+
+#[cfg(all(target_os = "macos", test))]
+pub(crate) fn input_source_changed(coordinator: &AppCoordinator) {
+    mac::input_source_changed(Some(coordinator));
 }
 
 #[cfg(target_os = "macos")]

@@ -7,7 +7,7 @@ use crate::coordinator::AppCoordinator;
 
 #[derive(Default)]
 struct TrackingState {
-    depth: usize,
+    open_roots: Vec<usize>,
     coordinators: Vec<Weak<AppCoordinator>>,
 }
 
@@ -29,22 +29,20 @@ pub fn install(coordinator: &Arc<AppCoordinator>) {
 }
 
 pub fn is_tracking() -> bool {
-    TRACKING.with(|state| state.depth > 0)
+    TRACKING.with(|state| !state.open_roots.is_empty())
 }
 
-pub(crate) fn note_begin() {
-    TRACKING.with(|state| {
-        state.depth = state.depth.saturating_add(1);
-    });
+pub(crate) fn note_begin(root: usize) {
+    TRACKING.with(|state| state.open_roots.push(root));
 }
 
-pub(crate) fn note_end() -> bool {
+pub(crate) fn note_end(root: usize) -> bool {
     let (ended, coordinators) = TRACKING.with(|state| {
-        let Some(depth) = state.depth.checked_sub(1) else {
+        let Some(matched) = state.open_roots.iter().rposition(|open| *open == root) else {
             return (false, Vec::new());
         };
-        state.depth = depth;
-        let ended = depth == 0;
+        state.open_roots.remove(matched);
+        let ended = state.open_roots.is_empty();
         let coordinators = if ended {
             state.coordinators.retain(|entry| entry.strong_count() > 0);
             state
@@ -106,11 +104,12 @@ fn observe() {
             ("NSMenuDidBeginTrackingNotification", true),
             ("NSMenuDidEndTrackingNotification", false),
         ] {
-            let block = RcBlock::new(move |_: NonNull<AnyObject>| {
+            let block = RcBlock::new(move |notification: NonNull<AnyObject>| {
+                let root: *const AnyObject = msg_send![notification.as_ref(), object];
                 if began {
-                    note_begin();
+                    note_begin(root as usize);
                 } else {
-                    note_end();
+                    note_end(root as usize);
                 }
             });
             let name = NSString::from_str(notification);
@@ -156,57 +155,58 @@ mod tests {
     }
 
     #[test]
-    fn nested_menu_tracking_stays_active_until_outermost_end() {
+    fn menu_tracking_pairs_each_end_with_its_own_root() {
         let _scope = ControlScope::isolated();
         let coordinator = test_coordinator();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let closed = Arc::new(AtomicUsize::new(0));
-        {
-            let wakes = Arc::clone(&wakes);
-            coordinator.set_waker(move || {
-                wakes.fetch_add(1, Ordering::AcqRel);
-            });
-        }
-        wakes.store(0, Ordering::Release);
-        let _subscription = {
-            let closed = Arc::clone(&closed);
-            coordinator
-                .signal
-                .subscribe(HostTopics::MENU_CLOSED, move |_| {
-                    closed.fetch_add(1, Ordering::AcqRel);
-                })
-        };
+        let (wakes, closed, _subscription) = observe_closes(&coordinator);
         install(&coordinator);
         install(&coordinator);
+        let bar = 0x1000;
+        let popup = 0x2000;
+        let stranger = 0x3000;
 
         assert!(!is_tracking());
+        assert!(
+            !note_end(bar),
+            "an unmatched end must not report a menu close"
+        );
+        assert!(!is_tracking());
 
-        note_begin();
+        note_begin(bar);
         assert!(is_tracking());
-        note_begin();
+        assert!(
+            !note_end(stranger),
+            "an end from a menu that never began must not release the open menu"
+        );
         assert!(is_tracking());
 
-        assert!(!note_end(), "closing a submenu must keep tracking active");
+        note_begin(popup);
+        assert!(
+            !note_end(popup),
+            "closing an inner root must keep tracking active"
+        );
         assert!(is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 0);
         assert_eq!(wakes.load(Ordering::Acquire), 0);
 
-        assert!(note_end(), "closing the root menu must finish tracking");
-        assert!(!is_tracking());
-        assert_eq!(closed.load(Ordering::Acquire), 1);
-        assert_eq!(wakes.load(Ordering::Acquire), 1);
-
-        assert!(!note_end(), "an unmatched end must not report a menu close");
-        assert!(!is_tracking());
-        assert_eq!(closed.load(Ordering::Acquire), 1);
-        assert_eq!(wakes.load(Ordering::Acquire), 1);
-
-        note_begin();
         assert!(
-            is_tracking(),
-            "an unmatched end must not swallow the next begin"
+            note_end(bar),
+            "closing the last open root must finish tracking"
         );
-        assert!(note_end());
+        assert!(!is_tracking());
+        assert_eq!(closed.load(Ordering::Acquire), 1);
+        assert_eq!(wakes.load(Ordering::Acquire), 1);
+
+        assert!(
+            !note_end(bar),
+            "a repeated end must not report a second close"
+        );
+        assert_eq!(closed.load(Ordering::Acquire), 1);
+        assert_eq!(wakes.load(Ordering::Acquire), 1);
+
+        note_begin(bar);
+        assert!(is_tracking(), "stray ends must not swallow the next begin");
+        assert!(note_end(bar));
         assert!(!is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 2);
         assert_eq!(wakes.load(Ordering::Acquire), 2);
@@ -216,40 +216,19 @@ mod tests {
     #[test]
     fn notification_center_begin_and_end_drive_tracking_synchronously() {
         use objc2::rc::Retained;
-        use objc2::runtime::AnyObject;
+        use objc2::runtime::{AnyObject, NSObject};
         use objc2::{class, msg_send};
         use objc2_foundation::NSString;
 
         let _scope = ControlScope::isolated();
         let coordinator = test_coordinator();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let closed = Arc::new(AtomicUsize::new(0));
-        {
-            let wakes = Arc::clone(&wakes);
-            coordinator.set_waker(move || {
-                wakes.fetch_add(1, Ordering::AcqRel);
-            });
-        }
-        wakes.store(0, Ordering::Release);
-        let _subscription = {
-            let closed = Arc::clone(&closed);
-            coordinator
-                .signal
-                .subscribe(HostTopics::MENU_CLOSED, move |_| {
-                    closed.fetch_add(1, Ordering::AcqRel);
-                })
-        };
+        let (wakes, closed, _subscription) = observe_closes(&coordinator);
         install(&coordinator);
 
-        let menu = |title: &str| -> Retained<AnyObject> {
-            let title = NSString::from_str(title);
-            let allocated: objc2::rc::Allocated<AnyObject> =
-                unsafe { msg_send![class!(NSMenu), alloc] };
-            unsafe { msg_send![allocated, initWithTitle: &*title] }
-        };
-        let bar = menu("Main Menu");
-        let file = menu("File");
-        let post = |name: &str, sender: &AnyObject| unsafe {
+        let bar = NSObject::new();
+        let popup = NSObject::new();
+        let stranger = NSObject::new();
+        let post = |name: &str, sender: &NSObject| unsafe {
             let center: Retained<AnyObject> =
                 msg_send![class!(NSNotificationCenter), defaultCenter];
             let name = NSString::from_str(name);
@@ -259,15 +238,13 @@ mod tests {
         assert!(!is_tracking());
         post("NSMenuDidEndTrackingNotification", &bar);
         assert!(!is_tracking());
-        assert_eq!(closed.load(Ordering::Acquire), 0);
-        assert_eq!(wakes.load(Ordering::Acquire), 0);
 
         post("NSMenuDidBeginTrackingNotification", &bar);
         assert!(is_tracking());
-        post("NSMenuDidBeginTrackingNotification", &file);
+        post("NSMenuDidEndTrackingNotification", &stranger);
         assert!(is_tracking());
-
-        post("NSMenuDidEndTrackingNotification", &file);
+        post("NSMenuDidBeginTrackingNotification", &popup);
+        post("NSMenuDidEndTrackingNotification", &popup);
         assert!(is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 0);
         assert_eq!(wakes.load(Ordering::Acquire), 0);
@@ -276,5 +253,32 @@ mod tests {
         assert!(!is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 1);
         assert_eq!(wakes.load(Ordering::Acquire), 1);
+    }
+
+    fn observe_closes(
+        coordinator: &Arc<AppCoordinator>,
+    ) -> (
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        ardia_ui::host_data::HostSubscription,
+    ) {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
+        {
+            let wakes = Arc::clone(&wakes);
+            coordinator.set_waker(move || {
+                wakes.fetch_add(1, Ordering::AcqRel);
+            });
+        }
+        wakes.store(0, Ordering::Release);
+        let subscription = {
+            let closed = Arc::clone(&closed);
+            coordinator
+                .signal
+                .subscribe(HostTopics::MENU_CLOSED, move |_| {
+                    closed.fetch_add(1, Ordering::AcqRel);
+                })
+        };
+        (wakes, closed, subscription)
     }
 }
