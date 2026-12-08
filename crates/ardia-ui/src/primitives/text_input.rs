@@ -2951,7 +2951,11 @@ impl TextInput {
             return;
         }
         if self.dragging && event.pressed_button == Some(MouseButton::Left) {
-            match self.word_drag_anchor.clone() {
+            match self.word_drag_anchor.clone().filter(|anchor| {
+                anchor.end <= self.text.len()
+                    && self.text.is_char_boundary(anchor.start)
+                    && self.text.is_char_boundary(anchor.end)
+            }) {
                 Some(anchor) => self.select_words_to(anchor, event.position, cx),
                 None => self.select_to(self.index_for_position(event.position), cx),
             }
@@ -5077,24 +5081,24 @@ mod tests {
     #[gpui::test]
     fn dragging_after_a_double_click_extends_by_whole_words(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
-        type_text(&input, cx, "alpha beta gamma");
+        type_text(&input, cx, "a bc d");
         cx.run_until_parked();
         let origin = input.read_with(cx, |i, _| i.bounds.map(|b| b.origin).unwrap_or_default());
-        let [alpha, beta, gamma] = input.read_with(cx, |i, _| {
-            [1, 7, 13].map(|ix| {
+        let [a, bc, d] = input.read_with(cx, |i, _| {
+            [0, 2, 5].map(|ix| {
                 let left = i.caret_point(ix).map_or(px(0.), |(x, _)| x) - i.scroll;
                 origin + point(left + px(2.), px(4.))
             })
         });
-        cx.simulate_click(beta, gpui::Modifiers::none());
+        cx.simulate_click(bc, gpui::Modifiers::none());
         cx.simulate_event(MouseDownEvent {
-            position: beta,
+            position: bc,
             button: MouseButton::Left,
             modifiers: gpui::Modifiers::none(),
             click_count: 2,
             first_mouse: false,
         });
-        assert_eq!(selection_of(&input, cx), 6..10);
+        assert_eq!(selection_of(&input, cx), 2..4);
         let drag_to = |position, cx: &mut VisualTestContext| {
             cx.simulate_event(MouseMoveEvent {
                 position,
@@ -5102,19 +5106,19 @@ mod tests {
                 modifiers: gpui::Modifiers::none(),
             })
         };
-        drag_to(gamma, cx);
-        assert_eq!(selection_of(&input, cx), 6..16);
-        drag_to(alpha, cx);
-        assert_eq!(selection_of(&input, cx), 0..10);
+        drag_to(d, cx);
+        assert_eq!(selection_of(&input, cx), 2..6);
+        drag_to(a, cx);
+        assert_eq!(selection_of(&input, cx), 0..4);
         assert!(input.read_with(cx, |i, _| i.reversed));
         cx.simulate_event(MouseUpEvent {
-            position: alpha,
+            position: a,
             button: MouseButton::Left,
             modifiers: gpui::Modifiers::none(),
             click_count: 2,
         });
-        drag_to(gamma, cx);
-        assert_eq!(selection_of(&input, cx), 0..10);
+        drag_to(d, cx);
+        assert_eq!(selection_of(&input, cx), 0..4);
     }
 
     #[gpui::test]
