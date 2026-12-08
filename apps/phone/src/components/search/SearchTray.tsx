@@ -3,9 +3,9 @@ import { whenIdle } from "../../lib/whenIdle";
 import { closeStageBeforeKeyboard } from "../../lib/stageClose";
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { labLog, labTrace, markShownFrame, traceSlice } from "../../platform/lab";
-import { hardwareKeyboardShown, subscribeHardwareKeyboard, system, type KeyboardWarmUp } from "@ardia/phone-native";
+import { hardwareKeyboardShown, incognitoEyesAvailable, NativeIncognitoEyes, subscribeHardwareKeyboard, system, type KeyboardWarmUp } from "@ardia/phone-native";
 import { IncognitoEyes } from "../ui/IncognitoEyes";
-import { NativeGlyph, nativeSymbolFor } from "../ui/Symbol";
+import { NativeGlyph, nativeSymbolColor, nativeSymbolFor } from "../ui/Symbol";
 import { FIELD_ACCESSORY_GLYPH } from "../ui/FieldControls";
 import { sfPointSizePerSide } from "../ui/sfSymbolNames";
 import { IncognitoMark } from "../ui/IncognitoMark";
@@ -1499,7 +1499,9 @@ const INCOGNITO_SYMBOL = { off: "eyes", on: "eyes.inverse" } as const;
 
 function TrayIncognitoGlyph({ on, color }: { on: boolean; color: string }) {
   if (!nativeSymbolFor("plus")) return <IncognitoEyes incognito={on} size={searchPanel.eyes} color={color} />;
-  return <NativeGlyph systemName={on ? INCOGNITO_SYMBOL.on : INCOGNITO_SYMBOL.off} pointSize={FIELD_ACCESSORY_GLYPH * sfPointSizePerSide("mic")} weight="regular" color={color} style={styles.incognitoGlyph} />;
+  const pointSize = FIELD_ACCESSORY_GLYPH * sfPointSizePerSide("mic");
+  if (incognitoEyesAvailable()) return <NativeIncognitoEyes testID="trayIncognitoEyes" pointerEvents="none" closed={on} pointSize={pointSize} weight="regular" color={nativeSymbolColor(color)} style={styles.incognitoGlyph} />;
+  return <NativeGlyph systemName={on ? INCOGNITO_SYMBOL.on : INCOGNITO_SYMBOL.off} pointSize={pointSize} weight="regular" color={color} style={styles.incognitoGlyph} />;
 }
 
 function IncognitoToggle() {
