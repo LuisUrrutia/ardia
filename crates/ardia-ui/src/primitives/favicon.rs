@@ -536,6 +536,24 @@ thread_local! {
 
 const MAX_PINNED_HOME_FAVICONS: usize = 512;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaviconAppearance {
+    pub dark: bool,
+    pub glass: bool,
+}
+
+impl FaviconAppearance {
+    pub fn adjust(self, favicon: Favicon) -> Favicon {
+        match favicon {
+            Favicon::Template {
+                inker: FaviconInker::DarkClassic(image),
+                ..
+            } if self.dark && !self.glass => Favicon::Image(image),
+            other => other,
+        }
+    }
+}
+
 struct PinnedHomeFavicon {
     home: String,
     dark: bool,
@@ -543,8 +561,8 @@ struct PinnedHomeFavicon {
 }
 
 thread_local! {
-    static PINNED_HOME_FAVICONS: RefCell<std::collections::HashMap<ardia_state::TabId, PinnedHomeFavicon>> =
-        RefCell::new(std::collections::HashMap::new());
+    static PINNED_HOME_FAVICONS: RefCell<BoundedLru<ardia_state::TabId, PinnedHomeFavicon>> =
+        RefCell::new(BoundedLru::new(MAX_PINNED_HOME_FAVICONS));
 }
 
 fn remember_pinned_home_favicon(tab: &ardia_state::TabId, home: &str, dark: bool, shown: &Favicon) {
@@ -555,9 +573,6 @@ fn remember_pinned_home_favicon(tab: &ardia_state::TabId, home: &str, dark: bool
         });
         if unchanged {
             return;
-        }
-        if memo.len() >= MAX_PINNED_HOME_FAVICONS && !memo.contains_key(tab) {
-            memo.clear();
         }
         memo.insert(
             tab.clone(),
@@ -589,7 +604,7 @@ fn same_artwork(kept: &Favicon, shown: &Favicon) -> bool {
 
 fn pinned_home_favicon(tab: &ardia_state::TabId, home: &str, dark: bool) -> Option<Favicon> {
     PINNED_HOME_FAVICONS.with(|memo| {
-        memo.borrow()
+        memo.borrow_mut()
             .get(tab)
             .filter(|kept| kept.home == home && kept.dark == dark)
             .map(|kept| kept.shown.clone())
@@ -597,6 +612,15 @@ fn pinned_home_favicon(tab: &ardia_state::TabId, home: &str, dark: bool) -> Opti
 }
 
 pub fn pinned_tab_favicon(
+    tab: &ardia_state::tabs::Tab,
+    live: Favicon,
+    appearance: FaviconAppearance,
+    host: &dyn UiHost,
+) -> Favicon {
+    appearance.adjust(pinned_tab_artwork(tab, live, appearance.dark, host))
+}
+
+fn pinned_tab_artwork(
     tab: &ardia_state::tabs::Tab,
     live: Favicon,
     dark: bool,
@@ -1402,38 +1426,38 @@ mod tests {
         let own = Favicon::Image(Arc::new(Image::from_bytes(ImageFormat::Png, vec![1])));
         let other = Favicon::Image(Arc::new(Image::from_bytes(ImageFormat::Png, vec![2])));
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             other,
             "nothing is known about the pinned site yet"
         );
         let stored = Arc::new(Image::from_bytes(ImageFormat::Png, vec![3]));
         host.set_page_favicon(home, Arc::clone(&stored));
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             Favicon::Image(stored),
             "the stored icon of the pinned page stands in after a restart"
         );
         tab.url = home.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, own.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref()),
             own
         );
         tab.url = sign_in.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             own,
             "the icon shown at the pinned site survives the redirect"
         );
         tab.custom_icon = Some("symbol:house.fill".to_owned());
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             other,
             "a chosen icon is never replaced"
         );
         tab.custom_icon = None;
         tab.pinned_url = None;
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             other
         );
     }
@@ -1450,6 +1474,16 @@ mod tests {
         tab
     }
 
+    const LIGHT: FaviconAppearance = FaviconAppearance {
+        dark: false,
+        glass: true,
+    };
+
+    const DARK: FaviconAppearance = FaviconAppearance {
+        dark: true,
+        glass: true,
+    };
+
     fn png(byte: u8) -> Favicon {
         Favicon::Image(Arc::new(Image::from_bytes(ImageFormat::Png, vec![byte])))
     }
@@ -1462,27 +1496,27 @@ mod tests {
         let mut tab = pinned_tab("pinned-repin", home, home);
         let own = png(10);
         let other = png(11);
-        pinned_tab_favicon(&tab, own.clone(), false, host.as_ref());
+        pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref());
         tab.url = away.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             own
         );
         tab.pinned_url = None;
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             other,
             "an unpinned tab shows its live page"
         );
         tab.pinned_url = Some(home.to_owned());
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             own,
             "pinning the same site again finds the icon it had"
         );
         tab.pinned_url = Some("https://notes.example/".to_owned());
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             other,
             "a tile pinned to another site never borrows the old site's icon"
         );
@@ -1497,22 +1531,22 @@ mod tests {
         let light = png(20);
         let dark = png(21);
         let other = png(22);
-        pinned_tab_favicon(&tab, light, false, host.as_ref());
+        pinned_tab_favicon(&tab, light, LIGHT, host.as_ref());
         tab.url = away.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), true, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), DARK, host.as_ref()),
             other,
             "a light icon is never drawn on a dark sidebar"
         );
         tab.url = home.to_owned();
-        pinned_tab_favicon(&tab, dark.clone(), true, host.as_ref());
+        pinned_tab_favicon(&tab, dark.clone(), DARK, host.as_ref());
         tab.url = away.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), true, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), DARK, host.as_ref()),
             dark
         );
         assert_eq!(
-            pinned_tab_favicon(&tab, other.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, other.clone(), LIGHT, host.as_ref()),
             other
         );
     }
@@ -1526,35 +1560,35 @@ mod tests {
         let own = png(30);
         let sign_in = png(31);
         let fresh = png(32);
-        pinned_tab_favicon(&tab, own.clone(), false, host.as_ref());
+        pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref());
         tab.url = away.to_owned();
-        pinned_tab_favicon(&tab, sign_in.clone(), false, host.as_ref());
+        pinned_tab_favicon(&tab, sign_in.clone(), LIGHT, host.as_ref());
         tab.url = "https://calendar.example/auth/callback".to_owned();
         tab.live.loading = true;
         assert_eq!(
-            pinned_tab_favicon(&tab, sign_in.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, sign_in.clone(), LIGHT, host.as_ref()),
             own,
             "the sign-in icon left on a loading page is not taken as home"
         );
         tab.live.loading = false;
         assert_eq!(
-            pinned_tab_favicon(&tab, Favicon::Letter('C'), false, host.as_ref()),
+            pinned_tab_favicon(&tab, Favicon::Letter('C'), LIGHT, host.as_ref()),
             own,
             "a letter placeholder never replaces the real icon"
         );
         tab.url = away.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, sign_in.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, sign_in.clone(), LIGHT, host.as_ref()),
             own
         );
         tab.url = home.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, fresh.clone(), false, host.as_ref()),
+            pinned_tab_favicon(&tab, fresh.clone(), LIGHT, host.as_ref()),
             fresh
         );
         tab.url = away.to_owned();
         assert_eq!(
-            pinned_tab_favicon(&tab, sign_in, false, host.as_ref()),
+            pinned_tab_favicon(&tab, sign_in, LIGHT, host.as_ref()),
             fresh,
             "a site that changes its icon is followed"
         );
@@ -1568,18 +1602,102 @@ mod tests {
         let own = png(40);
         let kept_home = || {
             PINNED_HOME_FAVICONS.with(|memo| {
-                memo.borrow()
+                memo.borrow_mut()
                     .get(&tab.id)
                     .map(|kept| kept.home.as_ptr())
                     .expect("the home icon is kept")
             })
         };
-        pinned_tab_favicon(&tab, own.clone(), false, host.as_ref());
+        pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref());
         let first = kept_home();
         for _ in 0..3 {
-            pinned_tab_favicon(&tab, own.clone(), false, host.as_ref());
+            pinned_tab_favicon(&tab, own.clone(), LIGHT, host.as_ref());
         }
         assert_eq!(kept_home(), first);
+    }
+
+    #[test]
+    fn a_remembered_dark_icon_is_adjusted_for_a_classic_dark_sidebar() {
+        let host = crate::mock::MockUiHost::fresh();
+        let home = "https://calendar.example/week";
+        let away = "https://accounts.example/signin";
+        let black = Arc::new(Image::from_bytes(ImageFormat::Png, vec![50]));
+        let lifted = Arc::new(Image::from_bytes(ImageFormat::Png, vec![51]));
+        let own = Favicon::Template {
+            image: Arc::clone(&black),
+            inker: FaviconInker::DarkClassic(Arc::clone(&lifted)),
+        };
+        let other = png(52);
+        let classic = FaviconAppearance {
+            dark: true,
+            glass: false,
+        };
+        let mut tab = pinned_tab("pinned-dark-classic", home, home);
+        assert_eq!(
+            pinned_tab_favicon(&tab, own.clone(), DARK, host.as_ref()),
+            own,
+            "glass draws the original artwork"
+        );
+        tab.url = away.to_owned();
+        assert_eq!(
+            pinned_tab_favicon(&tab, other.clone(), classic, host.as_ref()),
+            Favicon::Image(Arc::clone(&lifted)),
+            "a tile remembered under glass is lifted once glass is off"
+        );
+        assert_eq!(
+            pinned_tab_favicon(&tab, other, DARK, host.as_ref()),
+            own,
+            "turning glass back on restores the original artwork"
+        );
+    }
+
+    #[test]
+    fn a_stored_dark_icon_is_adjusted_for_a_classic_dark_sidebar_after_a_restart() {
+        let host = crate::mock::MockUiHost::fresh();
+        let home = "https://mail.example/inbox";
+        let black = Arc::new(Image::from_bytes(ImageFormat::Png, vec![60]));
+        let lifted = Arc::new(Image::from_bytes(ImageFormat::Png, vec![61]));
+        host.set_page_favicon(home, Arc::clone(&black));
+        host.set_page_favicon_inker(home, FaviconInker::DarkClassic(Arc::clone(&lifted)));
+        let tab = pinned_tab(
+            "pinned-stored-dark",
+            home,
+            "https://accounts.example/signin",
+        );
+        assert_eq!(
+            pinned_tab_favicon(
+                &tab,
+                png(62),
+                FaviconAppearance {
+                    dark: true,
+                    glass: false,
+                },
+                host.as_ref()
+            ),
+            Favicon::Image(lifted)
+        );
+    }
+
+    #[test]
+    fn a_crowd_of_new_pinned_tiles_keeps_the_recently_drawn_home_icons() {
+        let host = crate::mock::MockUiHost::fresh();
+        let home = "https://calendar.example/week";
+        let away = "https://accounts.example/signin";
+        let mut kept = pinned_tab("pinned-kept", home, home);
+        let own = png(70);
+        let other = png(71);
+        pinned_tab_favicon(&kept, own.clone(), LIGHT, host.as_ref());
+        kept.url = away.to_owned();
+        for n in 0..MAX_PINNED_HOME_FAVICONS * 2 {
+            let crowd_home = format!("https://crowd{n}.example/");
+            let crowd = pinned_tab(&format!("pinned-crowd-{n}"), &crowd_home, &crowd_home);
+            pinned_tab_favicon(&crowd, png(72), LIGHT, host.as_ref());
+            assert_eq!(
+                pinned_tab_favicon(&kept, other.clone(), LIGHT, host.as_ref()),
+                own,
+                "a tile drawn every frame keeps its home icon after {n} new tiles"
+            );
+        }
     }
 
     #[test]
