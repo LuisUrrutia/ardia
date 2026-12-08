@@ -611,6 +611,15 @@ pub fn close(window: &str) {
 }
 
 #[cfg(test)]
+pub(crate) fn input_holds_focus(window_key: &str, window: &Window, cx: &App) -> bool {
+    OPEN.with(|o| {
+        o.borrow().get(window_key).is_some_and(|search| {
+            gpui::Focusable::focus_handle(search.input.read(cx), cx).is_focused(window)
+        })
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     vec![("search_tabs::OPEN", usize::from(is_open(window)))]
 }

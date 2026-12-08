@@ -771,11 +771,25 @@ impl BrowserWindowView {
             return;
         }
         let reselecting_profile = self.reselects_shown_profile(&action);
+        self.commit_rename_before_profile_switch(&action, window, cx);
         note_nested_grouping(&self.state, &action);
         self.host.dispatch(action);
         self.on_store(Topics::ALL, window, cx);
         if reselecting_profile {
-            self.give_keys_to_profile_page(window, cx);
+            self.give_keys_to_profile_page(None, window, cx);
+        }
+    }
+
+    fn commit_rename_before_profile_switch(
+        &mut self,
+        action: &Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ui.rename.is_some()
+            && matches!(action, Action::SwitchProfile { window: target, .. } if *target == self.window_id)
+        {
+            self.commit_rename(window, cx);
         }
     }
 
@@ -1087,8 +1101,9 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::count("command_bar_closed_by_profile_switch");
                 cx.defer_in(window, |view, window, cx| view.close_panel(window, cx));
             }
-            cx.defer_in(window, |view, window, cx| {
-                view.give_keys_to_profile_page(window, cx)
+            let interrupted_rename = self.ui.rename.clone();
+            cx.defer_in(window, move |view, window, cx| {
+                view.give_keys_to_profile_page(interrupted_rename, window, cx)
             });
         }
         let shown = self.state.sidebar_shown(self.window_id.as_str());
@@ -1635,12 +1650,13 @@ impl BrowserWindowView {
         let reselecting_profile =
             matches!(&msg, Msg::Store(action) if self.reselects_shown_profile(action));
         if let Msg::Store(action) = &msg {
+            self.commit_rename_before_profile_switch(action, window, cx);
             note_nested_grouping(&self.state, action);
         }
         let Some(msg) = msg.deliver(&*self.host, Some(&self.window_id), cx) else {
             self.on_store(Topics::ALL, window, cx);
             if reselecting_profile {
-                self.give_keys_to_profile_page(window, cx);
+                self.give_keys_to_profile_page(None, window, cx);
             }
             return;
         };
@@ -2036,18 +2052,25 @@ impl BrowserWindowView {
         }
     }
 
-    fn give_keys_to_profile_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn give_keys_to_profile_page(
+        &mut self,
+        interrupted_rename: Option<RenameTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.removed {
             return;
         }
-        if self.ui.rename.is_some() {
+        if interrupted_rename.is_some() && self.ui.rename == interrupted_rename {
             self.commit_rename(window, cx);
         }
         let target = self.page_focus_target().map(|tab| tab.id.clone());
         let page_has_keys = target.as_ref().is_some_and(|tab| {
-            self.natives
-                .focus_handle(tab, cx)
-                .is_some_and(|handle| handle.is_focused(window))
+            (self.shows_current_page(tab)
+                && self
+                    .natives
+                    .focus_handle(tab, cx)
+                    .is_some_and(|handle| handle.is_focused(window)))
                 || (self.focus.is_focused(window)
                     && self
                         .page_focus
@@ -2056,6 +2079,7 @@ impl BrowserWindowView {
         });
         if page_has_keys
             || !self.chrome_free_for_page(window, cx)
+            || self.confirm_close
             || (self.panel.is_open() && !self.panel.is_hero())
             || self.state.shown_peek(self.window_id.as_str()).is_some()
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())

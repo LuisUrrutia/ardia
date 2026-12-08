@@ -2,7 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ardia_state::{Action, ProfileId, TabId};
-use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    AppContext as _, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+    point, px,
+};
 
 use super::support::{Browser, CLICK_REACH};
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
@@ -476,6 +479,16 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
         !page_holds_focus(&browser, cx, &work_tab) && !page_holds_focus(&browser, cx, &home_tab),
         "switching to a profile without pages takes keys away from the hidden profile's page"
     );
+    let new_tab_has_keys = browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.panel.input.focus_handle(cx).is_focused(window) || view.focus.is_focused(window)
+        })
+        .expect("the window is open");
+    assert!(
+        new_tab_has_keys,
+        "the new profile's blank tab or its window takes the keys"
+    );
 
     run_command(&browser, cx, format!("switchProfile:{}", work.as_str()));
     frames(&browser, cx, retry);
@@ -592,5 +605,15 @@ fn a_profile_switch_leaves_keys_with_an_open_search_tabs_field(cx: &mut TestAppC
     assert!(
         !page_holds_focus(&browser, cx, &work_tab),
         "a profile switch leaves the keys with an open Search Tabs field"
+    );
+    let search_has_keys = browser
+        .handle
+        .update(cx, |_, window, cx| {
+            crate::sidebar::search_tabs::input_holds_focus(browser.window.as_str(), window, cx)
+        })
+        .expect("the window is open");
+    assert!(
+        search_has_keys,
+        "the Search Tabs field still holds the keys after the switch"
     );
 }
