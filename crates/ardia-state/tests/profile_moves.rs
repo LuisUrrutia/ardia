@@ -174,6 +174,57 @@ fn a_group_holding_groups_moves_with_its_tabs_nesting_and_split() {
     check_invariants(&w.state);
 }
 
+#[test]
+fn a_folder_turned_into_a_profile_shares_its_data_and_keeps_its_order() {
+    let mut w = World::new();
+    let win = w.open();
+    let home = w.default_profile();
+    let a = w.open_tab(&win, "https://a.test/");
+    let b = w.open_tab(&win, "https://b.test/");
+    let c = w.open_tab(&win, "https://c.test/");
+    let d = w.open_tab(&win, "https://d.test/");
+    let research = w
+        .act(Action::GroupTabs {
+            tabs: vec![a.clone(), b.clone(), c.clone(), d.clone()],
+            name: "Research".into(),
+            pinned: true,
+        })
+        .group
+        .expect("research");
+    w.act(Action::GroupTabs {
+        tabs: vec![b.clone(), c.clone()],
+        name: "Papers".into(),
+        pinned: true,
+    });
+    let created = w
+        .act(Action::TurnGroupIntoProfile {
+            group: research.clone(),
+        })
+        .profile
+        .expect("a profile");
+    let profile = &w.state.profiles[&created];
+    assert_eq!(profile.name, "Research");
+    assert_eq!(profile.data_id.as_deref(), Some(home.as_str()));
+    assert_eq!(w.state.windows[&win].profile_id, created);
+    assert!(!w.state.groups.contains_key(&research));
+    for t in [&a, &d] {
+        assert_eq!(w.state.tabs[t].profile_id, created);
+        assert!(w.state.group_of(t.as_str()).is_none());
+        assert!(w.state.tabs[t].pin.as_ref().is_some_and(|p| p.is_row()));
+    }
+    let papers = w.state.group_of(b.as_str()).expect("papers stays a folder");
+    assert_eq!(papers.name, "Papers");
+    assert_eq!(papers.profile_id, created);
+    assert!(papers.pinned && papers.parent_id.is_none());
+    let order: Vec<_> = w
+        .order(&win)
+        .into_iter()
+        .filter(|t| [&a, &b, &c, &d].contains(&t))
+        .collect();
+    assert_eq!(order, vec![a, b, c, d]);
+    check_invariants(&w.state);
+}
+
 fn profile_order(
     w: &World,
     win: &ardia_state::WindowId,
