@@ -321,10 +321,8 @@ fn check_start(name: &str, t: i64, batches: Vec<Value>, keep: &[i64]) {
     check_start_step(name, t, batches, keep, false, None);
 }
 
-fn check_start_keys(name: &str, t: i64, batches: Vec<Value>, keep: &[(i64, &[usize])]) {
+fn check_start_keys(name: &str, t: i64, batches: Vec<Value>, keep: &[(i64, &[usize], i64)]) {
     let mut state = state_with(batches);
-    let at_of: std::collections::HashMap<i64, i64> =
-        map_batches(&state, |b| (b.id, b.at)).into_iter().collect();
     let prefix_of: std::collections::HashMap<i64, String> =
         map_batches(&state, |b| (b.id, b.p.clone()))
             .into_iter()
@@ -333,13 +331,13 @@ fn check_start_keys(name: &str, t: i64, batches: Vec<Value>, keep: &[(i64, &[usi
     run_start(&mut state, t, later());
     let wanted: Vec<(i64, Vec<String>, i64)> = keep
         .iter()
-        .map(|&(id, ks)| {
+        .map(|&(id, ks, at)| {
             (
                 id,
                 ks.iter()
                     .map(|&i| format!("{}{i:02}", prefix_of[&id]))
                     .collect(),
-                at_of[&id],
+                at,
             )
         })
         .collect();
@@ -564,7 +562,7 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
     let bp = |id, p, at, ks, fl| batch(id, p, "earlier", at, ks, "new", fl);
 
     check_start_keys(
-        "distinct steps kept and repeats dropped",
+        "repeats with a later deadline than their first step stay",
         t,
         vec![
             failed_batch(10, "an-earlier-launch", &[0, 1, 2], "new"),
@@ -573,7 +571,12 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
             failed_batch(13, "an-earlier-launch", &[0, 1, 2, 3], "new"),
             failed_batch(14, LAUNCH, &[0, 1], "new"),
         ],
-        &[(11, &[0, 1, 2]), (12, &[1]), (13, &[1, 3]), (14, &[0, 1])],
+        &[
+            (11, &[0, 1, 2], 11),
+            (12, &[1], 12),
+            (13, &[0, 1, 2, 3], 13),
+            (14, &[0, 1], 14),
+        ],
     );
     check_start(
         "recent recovered kept when 48h expires",
@@ -588,17 +591,17 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
         &[2],
     );
     check_start_keys(
-        "interleaved unrecovered repeat of an unchanged step is dropped",
+        "interleaved unrecovered repeat of an unchanged step moves its deadline to the first step",
         t,
         vec![
             b(1, t - 2 * H, &[0], "f"),
             b(2, t - H, &[1], "f"),
             b(3, t - H + 1_000, &[0], "f"),
         ],
-        &[(1, &[0]), (2, &[1])],
+        &[(1, &[0], t - H + 1_000), (2, &[1], t - H)],
     );
     check_start_keys(
-        "unrecovered repeats after an intervening batch drop to the first step",
+        "unrecovered repeats after an intervening batch drop to the first step and keep the latest deadline",
         t,
         vec![
             b(1, t - 20 * H, &[0], "f"),
@@ -606,13 +609,13 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
             b(3, t - H, &[0], "f"),
             b(4, t - H + 1_000, &[0], "f"),
         ],
-        &[(1, &[0]), (2, &[1])],
+        &[(1, &[0], t - H + 1_000), (2, &[1], t - 19 * H)],
     );
     check_start_keys(
-        "overlapping unrecovered batches keep original deadlines and only new steps",
+        "overlapping unrecovered batches keep each key's latest deadline",
         t,
         vec![b(1, t - 23 * H, &[0, 1], "f"), b(2, t - H, &[0, 2], "f")],
-        &[(1, &[0, 1]), (2, &[2])],
+        &[(1, &[0, 1], t - 23 * H), (2, &[0, 2], t - H)],
     );
     check_start_step(
         "newer recovered keeps full 24h window",
@@ -860,5 +863,21 @@ fn earlier_launch_per_key_compaction_keeps_changed_steps_and_flags_apart() {
             (4, keys(&[1])),
             (5, keys(&[1])),
         ]
+    );
+}
+
+#[test]
+fn a_repeated_unrecovered_key_outlives_its_first_batch_after_recovery() {
+    let t = 200 * H;
+    let b = |id, at, ks: &[usize]| batch(id, "kv:", "earlier", at, ks, "new", "f");
+    let mut state = state_with(vec![b(1, t - 23 * H, &[0, 1]), b(2, t - H, &[0, 2])]);
+    run_start(&mut state, t, later());
+    for batch in state.applying.iter_mut().flatten() {
+        batch.r = Some(1);
+    }
+    run_start(&mut state, t + 2 * H, later());
+    assert_eq!(
+        map_batches(&state, |b| (b.id, b.k.keys().cloned().collect::<Vec<_>>())),
+        vec![(2, vec![key(0), key(2)])]
     );
 }

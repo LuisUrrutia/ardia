@@ -11,7 +11,7 @@ use ardia_state::model::TabPin;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::sync::{ProfileLink, SyncDoc};
-use ardia_state::sync_engine::apply_batches::{ApplyBatch, NATIVE_SAVE_MS, chunks_of};
+use ardia_state::sync_engine::apply_batches::{ApplyBatch, NATIVE_SAVE_MS, Step, chunks_of};
 use ardia_state::sync_engine::scope::{
     Adapter, ApplyRecords, ExtractContext, Extraction, ScopeOptions, ScopeState, SyncRecord,
     SyncScopeArgs, sync_scope,
@@ -1263,10 +1263,7 @@ fn growing_history_batches(count: usize, first_keys: usize, now: i64) -> Vec<App
         .collect()
 }
 
-fn hold_unapplied_history(
-    state: &mut ScopeState,
-    steps: &IndexMap<String, (Option<String>, Option<String>)>,
-) {
+fn hold_unapplied_history(state: &mut ScopeState, steps: &IndexMap<String, Step>) {
     for (key, (_, to)) in steps {
         state.put_record(
             key,
