@@ -328,6 +328,19 @@ fn a_plugin_runs_only_once_approved_and_stops_cleanly() {
         world.env.changed.load(Ordering::Acquire) > before,
         "a reload tells Settings the plugin changed"
     );
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert_eq!(
+        super::inspector::run(
+            &world.manager,
+            ardia_ui::plugins::inspector::InspectorAction::Disable("keeper".into())
+        ),
+        Ok(())
+    );
+    assert!(!world.manager.is_running("keeper"));
+    assert!(
+        world.env.changed.load(Ordering::Acquire) > before,
+        "the inspector's Disable tells Settings the plugin changed"
+    );
     world.manager.uninstall("keeper").unwrap();
     assert!(world.manager.ids().is_empty());
     assert_eq!(world.manager.shutdown(), 0);
@@ -358,6 +371,12 @@ fn a_broken_entrypoint_is_reported_and_leaves_nothing_running() {
             .iter()
             .any(|op| matches!(op, UiOp::Release { owner } if owner == "plugin:broken")),
         "anything main registered before it threw is released"
+    );
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert!(world.manager.reload("broken").is_err());
+    assert!(
+        world.env.changed.load(Ordering::Acquire) > before,
+        "a reload that fails tells Settings too"
     );
 }
 
