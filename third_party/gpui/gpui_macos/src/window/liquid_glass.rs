@@ -1226,6 +1226,7 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
         if previous.is_none_or(|previous| previous.appearance != placement.appearance) {
             note("appearance");
             mutated = true;
+            layout_writes::record_in_view(Writer::Appearance, view);
             view.setAppearance(appearance(placement.appearance).as_deref());
         }
         if previous.is_none_or(|previous| {
