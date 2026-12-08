@@ -356,12 +356,15 @@
         }
       });
 
+      const WASM_PATH = "./ardia_web_demo_bg.28f573f2.wasm";
+      const WASM_INTEGRITY = "sha256-KPVz8kL7a3v8L1knPFXtYNobSZoh2N9Xj5uQtD2MhXM=";
+
       readyTimer = window.setTimeout(() => {
         if (!reportedReady) markError("Timed out initializing WebAssembly GPUI renderer");
       }, 30000);
 
       try {
-        await init({ module_or_path: "./ardia_web_demo_bg.28f573f2.wasm" });
+        await init({ module_or_path: fetch(WASM_PATH, { integrity: WASM_INTEGRITY }) });
         const hideWhenReady = () => {
           if (window.__ardiaDemoReady) {
             markReady();

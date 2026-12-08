@@ -1,4 +1,5 @@
 import { defineConfig } from "astro/config";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,23 +9,34 @@ function demoWasmProxy() {
   const releaseBase = "https://github.com/ardia-browser/ardia/releases/download/web-demo-v1/";
   const demoDir = fileURLToPath(new URL("./public/demo/", import.meta.url));
   const indexHtml = readFileSync(join(demoDir, "index.html"), "utf8");
-  const wasmName = indexHtml.match(/module_or_path:\s*"\.\/(ardia_web_demo_bg\.[0-9a-f]{8}\.wasm)"/)?.[1];
+  const wasmName = indexHtml.match(/WASM_PATH\s*=\s*"\.\/(ardia_web_demo_bg\.[0-9a-f]{8}\.wasm)"/)?.[1];
+  const expectedIntegrity = indexHtml.match(/WASM_INTEGRITY\s*=\s*"(sha256-[A-Za-z0-9+/=]+)"/)?.[1];
   let cachedGz = null;
+  let cachedRaw = null;
   const attach = (middlewares) => {
-    if (!wasmName) return;
+    if (!wasmName || !expectedIntegrity) return;
     middlewares.use(async (req, res, next) => {
       const path = (req.url ?? "").split("?")[0];
       if (path !== `/demo/${wasmName}`) return next();
       if (existsSync(join(demoDir, wasmName))) return next();
       try {
-        if (!cachedGz) {
+        if (!cachedGz || !cachedRaw) {
           const upstream = await fetch(`${releaseBase}${wasmName}.gz`);
           if (!upstream.ok) {
             res.statusCode = upstream.status;
             res.end();
             return;
           }
-          cachedGz = Buffer.from(await upstream.arrayBuffer());
+          const gz = Buffer.from(await upstream.arrayBuffer());
+          const raw = gunzipSync(gz);
+          const actual = `sha256-${createHash("sha256").update(raw).digest("base64")}`;
+          if (actual !== expectedIntegrity) {
+            res.statusCode = 502;
+            res.end("demo wasm integrity mismatch");
+            return;
+          }
+          cachedGz = gz;
+          cachedRaw = raw;
         }
         const acceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] ?? ""));
         res.setHeader("Content-Type", "application/wasm");
@@ -34,7 +46,7 @@ function demoWasmProxy() {
           res.setHeader("Content-Encoding", "gzip");
           res.end(cachedGz);
         } else {
-          res.end(gunzipSync(cachedGz));
+          res.end(cachedRaw);
         }
       } catch (err) {
         res.statusCode = 502;

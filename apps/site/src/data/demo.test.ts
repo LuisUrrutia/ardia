@@ -5,20 +5,31 @@ import { test } from "node:test";
 const site = new URL("../../", import.meta.url);
 const root = new URL("../../../../", import.meta.url);
 
-test("public /demo/ serves the GPUI WASM demo without a redirect page shadowing it", () => {
-  assert.equal(existsSync(new URL("src/pages/demo.astro", site)), false);
+function readDemoSpec() {
   const html = readFileSync(new URL("public/demo/index.html", site), "utf8");
-  const wasmMatch = html.match(/module_or_path:\s*"\.\/(ardia_web_demo_bg\.[0-9a-f]{8}\.wasm)"/);
-  assert.ok(wasmMatch, "index.html must reference a content-hashed ardia_web_demo_bg.<hex8>.wasm");
+  const wasmName = html.match(/WASM_PATH\s*=\s*"\.\/(ardia_web_demo_bg\.([0-9a-f]{8})\.wasm)"/);
+  const integrity = html.match(/WASM_INTEGRITY\s*=\s*"sha256-([A-Za-z0-9+/=]+)"/);
+  return { html, wasmName: wasmName?.[1], hashPrefix: wasmName?.[2], integrityBase64: integrity?.[1] };
+}
+
+test("public /demo/ serves the GPUI WASM demo with Subresource Integrity and no redirect shadow", () => {
+  assert.equal(existsSync(new URL("src/pages/demo.astro", site)), false);
+  const { html, wasmName, hashPrefix, integrityBase64 } = readDemoSpec();
+  assert.ok(wasmName && hashPrefix, "index.html must reference a content-hashed ardia_web_demo_bg.<hex8>.wasm");
+  assert.ok(integrityBase64, "index.html must declare a sha256 Subresource Integrity digest");
+  const digestHex = Buffer.from(integrityBase64, "base64").toString("hex");
+  assert.equal(digestHex.length, 64);
+  assert.equal(digestHex.slice(0, 8), hashPrefix);
+  assert.match(html, /fetch\(WASM_PATH,\s*\{\s*integrity:\s*WASM_INTEGRITY\s*\}\)/);
   assert.ok(existsSync(new URL("public/demo/ardia_web_demo.js", site)));
-  assert.equal(existsSync(new URL(`public/demo/${wasmMatch[1]}`, site)), false);
+  assert.equal(existsSync(new URL(`public/demo/${wasmName}`, site)), false);
 });
 
 test("nginx caches and throttles the exact GPUI demo WASM before contacting GitHub", () => {
-  const html = readFileSync(new URL("public/demo/index.html", site), "utf8");
-  const wasmName = html.match(/module_or_path:\s*"\.\/(ardia_web_demo_bg\.[0-9a-f]{8}\.wasm)"/)?.[1];
+  const { wasmName } = readDemoSpec();
   assert.ok(wasmName);
   const escaped = wasmName.replaceAll(".", "\\.");
+  const escapedLiteral = wasmName.replaceAll(".", "\\\\.");
 
   const nginx = readFileSync(new URL("infra/site/nginx.conf", root), "utf8");
   const publicMatch = nginx.match(new RegExp(`location = /demo/${escaped} \\{(.*?)\\n  \\}`, "s"));
@@ -28,7 +39,6 @@ test("nginx caches and throttles the exact GPUI demo WASM before contacting GitH
   assert.match(publicMatch[1], /proxy_cache_use_stale error timeout updating/);
   assert.match(publicMatch[1], /add_header Content-Type application\/wasm;/);
 
-  const escapedLiteral = wasmName.replaceAll(".", "\\\\.");
   const fetchMatch = nginx.match(new RegExp(`location ~ "\\^/_demo_wasm_fetch/\\(\\?<demo_wasm>${escapedLiteral}\\(\\?:\\\\\\.gz\\)\\?\\)\\$" \\{(.*?)\\n  \\}`, "s"));
   assert.ok(fetchMatch, "internal loopback fetch location in infra/site/nginx.conf");
   assert.match(fetchMatch[1], /allow 127\.0\.0\.1;/);
