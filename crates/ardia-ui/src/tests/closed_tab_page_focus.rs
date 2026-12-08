@@ -1,0 +1,150 @@
+use std::time::Duration;
+
+use ardia_state::{Action, TabId};
+use gpui::{AppContext as _, TestAppContext};
+
+use super::support::Browser;
+use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
+
+const FRAME: Duration = Duration::from_micros(16_667);
+
+fn frames(browser: &Browser, cx: &mut TestAppContext, count: usize) {
+    for _ in 0..count {
+        std::thread::sleep(FRAME);
+        cx.executor().advance_clock(FRAME);
+        cx.update_window(browser.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+}
+
+fn retry_frames() -> usize {
+    (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 3
+}
+
+fn page_holds_focus(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.natives
+                .focus_handle(tab, cx)
+                .is_some_and(|handle| handle.is_focused(window))
+        })
+        .expect("the window is open")
+}
+
+fn any_page_holds_focus(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, cx| view.natives.holds_focus(window, cx))
+        .expect("the window is open")
+}
+
+fn pages_with_views(cx: &mut TestAppContext, count: usize) -> (Browser, Vec<TabId>) {
+    let browser = Browser::open(cx);
+    let tabs: Vec<TabId> = (0..count)
+        .map(|i| {
+            let tab = browser.new_tab(cx, &format!("https://closed{i}.test/page"));
+            browser.host.set_native_views(
+                tab.clone(),
+                Some(ardia_engine::NativeViewHandle(
+                    (0x1000 * (i + 1)) as *mut std::ffi::c_void,
+                )),
+                None,
+            );
+            tab
+        })
+        .collect();
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    std::thread::sleep(PAGE_FOCUS_RESTORE_WINDOW + Duration::from_millis(50));
+    frames(&browser, cx, retry_frames());
+    (browser, tabs)
+}
+
+fn focused_on(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    frames(browser, cx, retry_frames());
+    assert!(
+        page_holds_focus(browser, cx, tab),
+        "the active page has keyboard focus before it is closed"
+    );
+}
+
+#[gpui::test]
+fn closing_the_focused_tab_hands_keyboard_focus_to_the_next_page(cx: &mut TestAppContext) {
+    let (browser, tabs) = pages_with_views(cx, 3);
+    focused_on(&browser, cx, &tabs[1]);
+    browser.keys(cx, "cmd-w");
+    assert!(
+        browser.state().tab(tabs[1].as_str()).is_none(),
+        "the shortcut closed the focused tab"
+    );
+    let next = browser.active();
+    assert_ne!(next, tabs[1]);
+    frames(&browser, cx, retry_frames());
+    assert!(
+        page_holds_focus(&browser, cx, &next),
+        "the page that became active after its focused neighbour closed takes keyboard focus"
+    );
+}
+
+#[gpui::test]
+fn closing_the_focused_tab_from_the_store_hands_keyboard_focus_to_the_next_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs) = pages_with_views(cx, 3);
+    focused_on(&browser, cx, &tabs[2]);
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![tabs[2].clone()],
+            last_closes_window: false,
+        },
+    );
+    let next = browser.active();
+    assert_ne!(next, tabs[2]);
+    frames(&browser, cx, retry_frames());
+    assert!(
+        page_holds_focus(&browser, cx, &next),
+        "a tab closed from elsewhere while focused leaves keyboard focus on the page that replaced it"
+    );
+}
+
+#[gpui::test]
+fn closing_the_focused_tab_keeps_an_open_command_bar_focused(cx: &mut TestAppContext) {
+    let (browser, tabs) = pages_with_views(cx, 3);
+    focused_on(&browser, cx, &tabs[1]);
+    browser.keys(cx, "cmd-l");
+    frames(&browser, cx, 2);
+    let bar_focused = |browser: &Browser, cx: &mut TestAppContext| {
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.panel.is_open() && view.panel.input.focus_handle(cx).is_focused(window)
+            })
+            .expect("the window is open")
+    };
+    assert!(
+        bar_focused(&browser, cx),
+        "the command bar holds focus before the tab closes"
+    );
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![tabs[1].clone()],
+            last_closes_window: false,
+        },
+    );
+    frames(&browser, cx, retry_frames());
+    assert!(
+        bar_focused(&browser, cx),
+        "the command bar the person is typing in keeps focus when the tab behind it closes"
+    );
+    assert!(
+        !any_page_holds_focus(&browser, cx),
+        "no page steals focus from the open command bar"
+    );
+}
