@@ -94,11 +94,12 @@ pub fn counting_in<F: Future>(
 }
 
 pub fn consent_in_scope() -> Option<Consent> {
-    COUNTING_UNDER
-        .try_with(|stack| stack.borrow().last().map(|(_, consent)| consent.clone()))
-        .ok()
-        .flatten()
-        .unwrap_or_else(consent::consent_now)
+    match COUNTING_UNDER.try_with(|stack| stack.borrow().last().map(|(_, consent)| consent.clone()))
+    {
+        Ok(Some(consent)) => consent,
+        Ok(None) => consent::consent_now(),
+        Err(_) => None,
+    }
 }
 
 pub fn count(field: &'static str) {
@@ -266,19 +267,24 @@ mod tests {
 
         impl Drop for Probe {
             fn drop(&mut self) {
-                if COUNTING_UNDER.try_with(|_| ()).is_err() {
+                let counting_destroyed = COUNTING_UNDER.try_with(|_| ()).is_err();
+                if counting_destroyed {
                     self.saw_destroyed_counting.store(true, Ordering::SeqCst);
                 }
                 if crate::scope::entered_destroyed_for_test() {
                     self.saw_destroyed_scope.store(true, Ordering::SeqCst);
                 }
                 let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = consent_in_scope();
+                    let current = consent_in_scope();
                     count("tls_teardown_probe");
                     let _ = crate::consent::consent_now();
                     let carried = crate::scope::Carried::here();
                     let _ = carried.run(crate::consent::consent_now);
-                    let _ = counting_under(None, consent_in_scope);
+                    let suppressed = counting_under(None, consent_in_scope);
+                    if counting_destroyed {
+                        assert_eq!(current, None);
+                        assert_eq!(suppressed, None);
+                    }
                     let _guard = counting_scope(None);
                 }))
                 .is_ok();
