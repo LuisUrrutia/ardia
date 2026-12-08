@@ -2068,6 +2068,125 @@ mod tests {
     }
 
     #[test]
+    fn the_input_stop_stays_right_below_the_window_as_pages_map_reorder_hide_and_detach() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let registry_queue = connection.new_event_queue::<RegistryOnly>();
+        let queue = connection.new_event_queue::<WaylandClientStatePtr>();
+        let qh = queue.handle();
+        let registry = connection
+            .display()
+            .get_registry(&registry_queue.handle(), ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
+        let subcompositor: wl_subcompositor::WlSubcompositor = registry.bind(2, 1, &qh, ());
+        let viewporter: wp_viewporter::WpViewporter = registry.bind(3, 1, &qh, ());
+        let shm: wl_shm::WlShm = registry.bind(4, 1, &qh, ());
+        let parent = compositor.create_surface(&qh, ());
+        let first_page = compositor.create_surface(&qh, ());
+        let second_page = compositor.create_surface(&qh, ());
+        let views = WaylandNativeViews::new(
+            connection.clone(),
+            parent.clone(),
+            Some(subcompositor.clone()),
+            qh,
+            None,
+            Some(BackdropGlobals {
+                compositor: compositor.clone(),
+                viewporter,
+                single_pixel_buffer: None,
+                shm,
+            }),
+        );
+        let (first, second) = (NativeViewId::for_test(1), NativeViewId::for_test(2));
+        let _first_attachment = views
+            .attach(first, NonNull::new(first_page.id().as_ptr().cast()).unwrap())
+            .unwrap();
+        let _second_attachment = views
+            .attach(
+                second,
+                NonNull::new(second_page.id().as_ptr().cast()).unwrap(),
+            )
+            .unwrap();
+        let (compositor, subcompositor) = (
+            compositor.id().protocol_id(),
+            subcompositor.id().protocol_id(),
+        );
+        let parent = parent.id().protocol_id();
+        let (first_page, second_page) = (
+            first_page.id().protocol_id(),
+            second_page.id().protocol_id(),
+        );
+        let first_placed = placed_at(first, 800).remove(0);
+        let second_placed = (
+            second,
+            page(rect(120, 80, 400, 300), rect(120, 80, 400, 300)),
+            Hsla::default(),
+        );
+        let mut requests = Vec::new();
+        let mut replay = |connection: &Connection| {
+            connection.flush().unwrap();
+            requests.extend(requests_sent(&mut server));
+            SurfaceTree::replay(&requests, compositor, subcompositor, parent)
+        };
+        for (step, placed, drawn, top_page) in [
+            ("one page", vec![first_placed], vec![first_page], first_page),
+            (
+                "a second page maps over it",
+                vec![first_placed, second_placed],
+                vec![first_page, second_page],
+                second_page,
+            ),
+            (
+                "the pages swap",
+                vec![second_placed, first_placed],
+                vec![first_page, second_page],
+                first_page,
+            ),
+        ] {
+            views.place_pages(placed);
+            let tree = replay(&connection);
+            let below_window = tree.stack[tree.stack.len() - 2];
+            assert_eq!(tree.stack.last(), Some(&parent), "{step}");
+            assert!(
+                !drawn.contains(&below_window)
+                    && tree.attached.get(&below_window) == Some(&true)
+                    && tree
+                        .input
+                        .get(&below_window)
+                        .is_some_and(|region| !tree.regions_with_area.contains(region)),
+                "{step}: a mapped, input-less stop sits right below the window, above every page"
+            );
+            assert_eq!(
+                tree.smithay_surface_under(parent, &drawn, true),
+                Some(parent),
+                "{step}: a menu drawn over the pages takes the press on niri"
+            );
+            assert_eq!(
+                tree.smithay_surface_under(parent, &drawn, false),
+                Some(top_page),
+                "{step}: the topmost page takes a press through its hole"
+            );
+        }
+        views.place_pages(Vec::new());
+        let tree = replay(&connection);
+        let below_window = tree.stack[tree.stack.len() - 2];
+        assert_eq!(
+            tree.attached.get(&below_window),
+            Some(&false),
+            "with no page shown the stop unmaps with the backdrop"
+        );
+        assert_eq!(tree.smithay_surface_under(parent, &[], true), Some(parent));
+        assert_eq!(tree.smithay_surface_under(parent, &[], false), None);
+        views.detach_all();
+        let tree = replay(&connection);
+        assert_eq!(
+            tree.stack,
+            vec![parent],
+            "closing the window destroys the stop with the backdrop and the pages"
+        );
+    }
+
+    #[test]
     fn without_single_pixel_buffers_the_backdrop_is_one_opaque_shm_pixel_in_the_same_colour() {
         assert_eq!(
             shm_pixel(backdrop_rgb(gpui::Hsla::from(gpui::Rgba {
