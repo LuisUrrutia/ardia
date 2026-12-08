@@ -1538,6 +1538,15 @@ pub fn group_menu_with(
             entries
         },
     ));
+    placing.push(
+        MenuItem::new("turnIntoProfile", "Turn into Profile")
+            .icon(Icon::Person)
+            .enabled(!g.profile_id.is_incognito())
+            .msg(store(Action::TurnGroupIntoProfile {
+                group: group.clone(),
+            }))
+            .entry(),
+    );
     placing.push(MenuEntry::submenu(
         "customize",
         "Customize",

@@ -2652,7 +2652,8 @@ pub fn removed_group(action: &Action, s: &BrowserState) -> Option<GroupId> {
     let group = match action {
         Action::Ungroup { group }
         | Action::CloseGroup { group }
-        | Action::DeleteGroup { group } => group.clone(),
+        | Action::DeleteGroup { group }
+        | Action::TurnGroupIntoProfile { group } => group.clone(),
         Action::UpdateGroup { group, patch } if patch.pinned == Some(false) => group.clone(),
         Action::MoveGroupToWindow { group, .. } | Action::MoveGroupToProfile { group, .. } => {
             group.clone()
@@ -3297,22 +3298,35 @@ mod guard_tests {
 
     #[test]
     fn removing_a_shared_group_while_sync_gets_ready_waits_and_then_asks() {
-        script(false);
-        let (mac, release) = mac("guard-cold", true);
-        assert!(crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_none());
-        let _ = mac.app.dispatch_action(Action::DeleteGroup {
-            group: mac.group.clone(),
-        });
-        mac.pump();
-        assert!(mac.has_group(), "the group is deleted before anyone asked");
-        assert_eq!(asked(), 0);
-        drop(release);
-        mac.pump_until(|mac| crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_some());
-        mac.pump_until(|_| asked() == 1);
-        mac.pump();
-        assert!(mac.has_group(), "Cancel keeps the group");
-        assert!(mac.bound(), "Cancel keeps the folder");
-        mac.app.begin_shutdown();
+        type Removal = fn(GroupId) -> Action;
+        let removals: [(&str, Removal); 2] = [
+            ("guard-cold", |group| Action::DeleteGroup { group }),
+            ("guard-cold-turn", |group| Action::TurnGroupIntoProfile {
+                group,
+            }),
+        ];
+        for (launch, removal) in removals {
+            script(false);
+            let (mac, release) = mac(launch, true);
+            assert!(crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_none());
+            let profiles = mac.app.store.snapshot().profile_order.len();
+            let _ = mac.app.dispatch_action(removal(mac.group.clone()));
+            mac.pump();
+            assert!(mac.has_group(), "{launch}: removed before anyone asked");
+            assert_eq!(asked(), 0);
+            drop(release);
+            mac.pump_until(|mac| crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_some());
+            mac.pump_until(|_| asked() == 1);
+            mac.pump();
+            assert!(mac.has_group(), "{launch}: Cancel keeps the group");
+            assert!(mac.bound(), "{launch}: Cancel keeps the folder");
+            assert_eq!(
+                mac.app.store.snapshot().profile_order.len(),
+                profiles,
+                "{launch}: Cancel adds no profile"
+            );
+            mac.app.begin_shutdown();
+        }
     }
 
     #[test]

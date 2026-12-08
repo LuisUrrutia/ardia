@@ -1,4 +1,5 @@
 use super::*;
+use crate::group_names::{Member, group_label};
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
@@ -253,6 +254,75 @@ impl Tx<'_> {
             self.switch_to(&last);
         }
         Ok(())
+    }
+
+    pub(super) fn turn_group_into_profile(&mut self, group: &GroupId) -> Result<(), ActionError> {
+        let g = self
+            .s
+            .groups
+            .get(group)
+            .cloned()
+            .ok_or_else(|| ActionError::NoGroup(group.to_string()))?;
+        if g.profile_id.is_incognito() {
+            return Err(ActionError::Invalid(
+                "incognito groups can't become profiles",
+            ));
+        }
+        let members: Vec<Member> = g
+            .tab_ids
+            .iter()
+            .filter_map(|id| self.s.tabs.get(id))
+            .map(|t| Member {
+                url: &t.url,
+                title: &t.title,
+            })
+            .collect();
+        let label = group_label(&g.name, &members);
+        let name = if label.trim().is_empty() {
+            format!("Profile {}", self.s.profile_order.len() + 1)
+        } else {
+            label
+        };
+        let created = self.create_profile(&name, None, g.icon.clone(), None)?;
+        self.share_profile_data(&created, &g.profile_id)?;
+        self.move_group_to_profile(group, &created, false, None)?;
+        if let Some(root) = self.out.group.take() {
+            self.unwrap_folder(&root);
+        }
+        self.out.profile = Some(created);
+        Ok(())
+    }
+
+    fn unwrap_folder(&mut self, root: &GroupId) {
+        let Some(r) = self.s.groups.get(root).cloned() else {
+            return;
+        };
+        let nested: HashSet<&TabId> = self
+            .s
+            .groups
+            .values()
+            .filter(|g| g.parent_id.as_ref() == Some(root))
+            .flat_map(|g| g.tab_ids.iter())
+            .collect();
+        let loose: Vec<TabId> = r
+            .tab_ids
+            .iter()
+            .filter(|t| !nested.contains(t))
+            .cloned()
+            .collect();
+        if r.pinned {
+            for id in &loose {
+                if let Some(t) = self.tab_mut(id) {
+                    t.pin = Some(TabPin::Row);
+                }
+            }
+        }
+        let was = Arc::clone(&self.s.groups);
+        let mut next = (*was).clone();
+        next.shift_remove(root);
+        groups::reparent(&mut next, &was);
+        self.set_groups(next);
+        self.reorder_window(&r.window_id);
     }
 
     fn place_group(&mut self, group: &GroupId, place: &GroupPlace) -> Result<(), ActionError> {
