@@ -25,7 +25,6 @@ import {
   setBlockersOn,
   shareCurrentPage,
   shareOffersPrint,
-  shareOverPageMenu,
   showFind,
   showReader,
   resetZoom,
@@ -94,7 +93,7 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
     { icon: "docPlaintext", label: "Reader", enabled: model.tiles, onPress: showReader },
     { icon: "textMagnifyingglass", label: "Find on Page", enabled: model.find, onPress: showFind },
     { icon: iconRoles.copyLink, label: actionWords.copyLink, enabled: model.tiles, onPress: copyCurrentLink },
-    { icon: iconRoles.share, label: actionWords.share, enabled: model.tiles, onPress: systemSheet ? shareOverPageMenu : shareCurrentPage },
+    { icon: iconRoles.share, label: actionWords.share, enabled: model.tiles, onPress: shareCurrentPage },
   ];
   const { columns, measure } = useActionColumns(actions.map((action) => action.label));
   const square = columns === actions.length;

@@ -286,17 +286,6 @@ export function releaseTranslationAsk(asked: TranslationAsk | null) {
   }, 0);
 }
 
-export const shareOverPageMenu = () => {
-  const tab = selectedTab();
-  if (!tab || !isSyncableUrl(tab.url)) return;
-  const sharedFrom = opening;
-  void shareFrom(tab)
-    .catch(() => undefined)
-    .finally(() => {
-      if (opening === sharedFrom) closePageMenu();
-    });
-};
-
 async function shareFrom(tab: BrowserTab) {
   if (!shareOffersPrint()) {
     await shareLink(cleanUrl(tab.url), cleanLinkTitle(tab.title, tab.url));
@@ -510,8 +499,7 @@ export function shareOffersPrint(): boolean {
 export function shareCurrentPage() {
   const tab = selectedTab();
   if (!tab || !isSyncableUrl(tab.url)) return;
-  closePageMenu();
-  quietly(() => shareFrom(tab));
+  afterPageMenu(() => quietly(() => shareFrom(tab)));
 }
 
 export function showReader() {
