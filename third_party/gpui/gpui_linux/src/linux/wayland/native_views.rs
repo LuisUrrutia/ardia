@@ -166,7 +166,7 @@ fn placement_of(
 
 pub(crate) struct BackdropGlobals {
     pub(crate) compositor: wl_compositor::WlCompositor,
-    pub(crate) viewporter: wp_viewporter::WpViewporter,
+    pub(crate) viewporter: Option<wp_viewporter::WpViewporter>,
     pub(crate) single_pixel_buffer: Option<WpSinglePixelBufferManagerV1>,
     pub(crate) shm: wl_shm::WlShm,
 }
@@ -1006,13 +1006,16 @@ impl WaylandNativeViews {
         else {
             return false;
         };
+        let Some(viewporter) = &globals.viewporter else {
+            return false;
+        };
         let mut backdrop = self.backdrop.borrow_mut();
         let created = backdrop.is_none() && area.is_some();
         if created {
             let surface = globals.compositor.create_surface(&self.qh, ());
             let subsurface = subcompositor.get_subsurface(&surface, &self.parent, &self.qh, ());
             subsurface.set_sync();
-            let viewport = globals.viewporter.get_viewport(&surface, &self.qh, ());
+            let viewport = viewporter.get_viewport(&surface, &self.qh, ());
             let no_input = globals.compositor.create_region(&self.qh, ());
             surface.set_input_region(Some(&no_input));
             no_input.destroy();
@@ -1836,7 +1839,7 @@ mod tests {
             None,
             Some(BackdropGlobals {
                 compositor,
-                viewporter,
+                viewporter: Some(viewporter),
                 single_pixel_buffer: None,
                 shm,
             }),
@@ -2032,7 +2035,7 @@ mod tests {
             None,
             Some(BackdropGlobals {
                 compositor: compositor.clone(),
-                viewporter,
+                viewporter: Some(viewporter),
                 single_pixel_buffer: None,
                 shm,
             }),
@@ -2067,67 +2070,119 @@ mod tests {
         drop(attachment);
     }
 
+    struct RecordedWindow {
+        connection: Connection,
+        server: std::os::unix::net::UnixStream,
+        views: Rc<WaylandNativeViews>,
+        compositor: u32,
+        subcompositor: u32,
+        parent: u32,
+        pages: Vec<(NativeViewId, u32)>,
+        requests: Vec<(u32, u32, Vec<u32>)>,
+        _attachments: Vec<Box<dyn Any>>,
+        _queues: (
+            wayland_client::EventQueue<RegistryOnly>,
+            wayland_client::EventQueue<WaylandClientStatePtr>,
+        ),
+    }
+
+    impl RecordedWindow {
+        fn with_pages(pages: u64, viewporter: bool) -> Self {
+            let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let connection = Connection::from_socket(client).unwrap();
+            let registry_queue = connection.new_event_queue::<RegistryOnly>();
+            let queue = connection.new_event_queue::<WaylandClientStatePtr>();
+            let qh = queue.handle();
+            let registry = connection
+                .display()
+                .get_registry(&registry_queue.handle(), ());
+            let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
+            let subcompositor: wl_subcompositor::WlSubcompositor = registry.bind(2, 1, &qh, ());
+            let viewporter = viewporter
+                .then(|| registry.bind::<wp_viewporter::WpViewporter, _, _>(3, 1, &qh, ()));
+            let shm: wl_shm::WlShm = registry.bind(4, 1, &qh, ());
+            let parent = compositor.create_surface(&qh, ());
+            let surfaces: Vec<_> = (0..pages)
+                .map(|_| compositor.create_surface(&qh, ()))
+                .collect();
+            let views = WaylandNativeViews::new(
+                connection.clone(),
+                parent.clone(),
+                Some(subcompositor.clone()),
+                qh,
+                None,
+                Some(BackdropGlobals {
+                    compositor: compositor.clone(),
+                    viewporter,
+                    single_pixel_buffer: None,
+                    shm,
+                }),
+            );
+            let mut attachments = Vec::new();
+            let mut pages = Vec::new();
+            for (index, surface) in surfaces.iter().enumerate() {
+                let id = NativeViewId::for_test(index as u64 + 1);
+                attachments.push(
+                    views
+                        .attach(id, NonNull::new(surface.id().as_ptr().cast()).unwrap())
+                        .unwrap(),
+                );
+                pages.push((id, surface.id().protocol_id()));
+            }
+            Self {
+                connection,
+                server,
+                views,
+                compositor: compositor.id().protocol_id(),
+                subcompositor: subcompositor.id().protocol_id(),
+                parent: parent.id().protocol_id(),
+                pages,
+                requests: Vec::new(),
+                _attachments: attachments,
+                _queues: (registry_queue, queue),
+            }
+        }
+
+        fn tree(&mut self) -> SurfaceTree {
+            self.connection.flush().unwrap();
+            self.requests.extend(requests_sent(&mut self.server));
+            SurfaceTree::replay(
+                &self.requests,
+                self.compositor,
+                self.subcompositor,
+                self.parent,
+            )
+        }
+    }
+
+    impl SurfaceTree {
+        fn input_stop_right_below(&self, parent: u32, pages: &[u32]) -> bool {
+            let [.., below_window, window] = self.stack[..] else {
+                return false;
+            };
+            window == parent
+                && !pages.contains(&below_window)
+                && self.attached.get(&below_window) == Some(&true)
+                && self
+                    .input
+                    .get(&below_window)
+                    .is_some_and(|region| !self.regions_with_area.contains(region))
+        }
+    }
+
     #[test]
     fn the_input_stop_stays_right_below_the_window_as_pages_map_reorder_hide_and_detach() {
-        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
-        let connection = Connection::from_socket(client).unwrap();
-        let registry_queue = connection.new_event_queue::<RegistryOnly>();
-        let queue = connection.new_event_queue::<WaylandClientStatePtr>();
-        let qh = queue.handle();
-        let registry = connection
-            .display()
-            .get_registry(&registry_queue.handle(), ());
-        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
-        let subcompositor: wl_subcompositor::WlSubcompositor = registry.bind(2, 1, &qh, ());
-        let viewporter: wp_viewporter::WpViewporter = registry.bind(3, 1, &qh, ());
-        let shm: wl_shm::WlShm = registry.bind(4, 1, &qh, ());
-        let parent = compositor.create_surface(&qh, ());
-        let first_page = compositor.create_surface(&qh, ());
-        let second_page = compositor.create_surface(&qh, ());
-        let views = WaylandNativeViews::new(
-            connection.clone(),
-            parent.clone(),
-            Some(subcompositor.clone()),
-            qh,
-            None,
-            Some(BackdropGlobals {
-                compositor: compositor.clone(),
-                viewporter,
-                single_pixel_buffer: None,
-                shm,
-            }),
-        );
-        let (first, second) = (NativeViewId::for_test(1), NativeViewId::for_test(2));
-        let _first_attachment = views
-            .attach(first, NonNull::new(first_page.id().as_ptr().cast()).unwrap())
-            .unwrap();
-        let _second_attachment = views
-            .attach(
-                second,
-                NonNull::new(second_page.id().as_ptr().cast()).unwrap(),
-            )
-            .unwrap();
-        let (compositor, subcompositor) = (
-            compositor.id().protocol_id(),
-            subcompositor.id().protocol_id(),
-        );
-        let parent = parent.id().protocol_id();
-        let (first_page, second_page) = (
-            first_page.id().protocol_id(),
-            second_page.id().protocol_id(),
-        );
+        let mut window = RecordedWindow::with_pages(2, true);
+        let parent = window.parent;
+        let [(first, first_page), (second, second_page)] = window.pages[..] else {
+            unreachable!()
+        };
         let first_placed = placed_at(first, 800).remove(0);
         let second_placed = (
             second,
             page(rect(120, 80, 400, 300), rect(120, 80, 400, 300)),
             Hsla::default(),
         );
-        let mut requests = Vec::new();
-        let mut replay = |connection: &Connection| {
-            connection.flush().unwrap();
-            requests.extend(requests_sent(&mut server));
-            SurfaceTree::replay(&requests, compositor, subcompositor, parent)
-        };
         for (step, placed, drawn, top_page) in [
             ("one page", vec![first_placed], vec![first_page], first_page),
             (
@@ -2143,17 +2198,10 @@ mod tests {
                 first_page,
             ),
         ] {
-            views.place_pages(placed);
-            let tree = replay(&connection);
-            let below_window = tree.stack[tree.stack.len() - 2];
-            assert_eq!(tree.stack.last(), Some(&parent), "{step}");
+            window.views.place_pages(placed);
+            let tree = window.tree();
             assert!(
-                !drawn.contains(&below_window)
-                    && tree.attached.get(&below_window) == Some(&true)
-                    && tree
-                        .input
-                        .get(&below_window)
-                        .is_some_and(|region| !tree.regions_with_area.contains(region)),
+                tree.input_stop_right_below(parent, &drawn),
                 "{step}: a mapped, input-less stop sits right below the window, above every page"
             );
             assert_eq!(
@@ -2167,8 +2215,8 @@ mod tests {
                 "{step}: the topmost page takes a press through its hole"
             );
         }
-        views.place_pages(Vec::new());
-        let tree = replay(&connection);
+        window.views.place_pages(Vec::new());
+        let tree = window.tree();
         let below_window = tree.stack[tree.stack.len() - 2];
         assert_eq!(
             tree.attached.get(&below_window),
@@ -2177,12 +2225,37 @@ mod tests {
         );
         assert_eq!(tree.smithay_surface_under(parent, &[], true), Some(parent));
         assert_eq!(tree.smithay_surface_under(parent, &[], false), None);
-        views.detach_all();
-        let tree = replay(&connection);
+        window.views.detach_all();
+        let tree = window.tree();
         assert_eq!(
             tree.stack,
             vec![parent],
             "closing the window destroys the stop with the backdrop and the pages"
+        );
+    }
+
+    #[test]
+    fn without_a_viewporter_the_input_stop_still_keeps_menus_over_a_page() {
+        let mut window = RecordedWindow::with_pages(1, false);
+        let parent = window.parent;
+        let [(id, page)] = window.pages[..] else {
+            unreachable!()
+        };
+        window.views.place_pages(placed_at(id, 800));
+        let tree = window.tree();
+        assert_eq!(
+            tree.stack.len(),
+            3,
+            "no backdrop without a viewporter, only the page and the stop"
+        );
+        assert!(tree.input_stop_right_below(parent, &[page]));
+        assert_eq!(
+            tree.smithay_surface_under(parent, &[page], true),
+            Some(parent)
+        );
+        assert_eq!(
+            tree.smithay_surface_under(parent, &[page], false),
+            Some(page)
         );
     }
 
