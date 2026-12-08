@@ -166,7 +166,7 @@ fn placement_of(
 
 pub(crate) struct BackdropGlobals {
     pub(crate) compositor: wl_compositor::WlCompositor,
-    pub(crate) viewporter: Option<wp_viewporter::WpViewporter>,
+    pub(crate) viewporter: wp_viewporter::WpViewporter,
     pub(crate) single_pixel_buffer: Option<WpSinglePixelBufferManagerV1>,
     pub(crate) shm: wl_shm::WlShm,
 }
@@ -1006,16 +1006,13 @@ impl WaylandNativeViews {
         else {
             return false;
         };
-        let Some(viewporter) = &globals.viewporter else {
-            return false;
-        };
         let mut backdrop = self.backdrop.borrow_mut();
         let created = backdrop.is_none() && area.is_some();
         if created {
             let surface = globals.compositor.create_surface(&self.qh, ());
             let subsurface = subcompositor.get_subsurface(&surface, &self.parent, &self.qh, ());
             subsurface.set_sync();
-            let viewport = viewporter.get_viewport(&surface, &self.qh, ());
+            let viewport = globals.viewporter.get_viewport(&surface, &self.qh, ());
             let no_input = globals.compositor.create_region(&self.qh, ());
             surface.set_input_region(Some(&no_input));
             no_input.destroy();
@@ -1839,7 +1836,7 @@ mod tests {
             None,
             Some(BackdropGlobals {
                 compositor,
-                viewporter: Some(viewporter),
+                viewporter,
                 single_pixel_buffer: None,
                 shm,
             }),
@@ -2035,7 +2032,7 @@ mod tests {
             None,
             Some(BackdropGlobals {
                 compositor: compositor.clone(),
-                viewporter: Some(viewporter),
+                viewporter,
                 single_pixel_buffer: None,
                 shm,
             }),
@@ -2087,7 +2084,7 @@ mod tests {
     }
 
     impl RecordedWindow {
-        fn with_pages(pages: u64, viewporter: bool) -> Self {
+        fn with_pages(pages: u64) -> Self {
             let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
             let connection = Connection::from_socket(client).unwrap();
             let registry_queue = connection.new_event_queue::<RegistryOnly>();
@@ -2098,8 +2095,7 @@ mod tests {
                 .get_registry(&registry_queue.handle(), ());
             let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
             let subcompositor: wl_subcompositor::WlSubcompositor = registry.bind(2, 1, &qh, ());
-            let viewporter = viewporter
-                .then(|| registry.bind::<wp_viewporter::WpViewporter, _, _>(3, 1, &qh, ()));
+            let viewporter: wp_viewporter::WpViewporter = registry.bind(3, 1, &qh, ());
             let shm: wl_shm::WlShm = registry.bind(4, 1, &qh, ());
             let parent = compositor.create_surface(&qh, ());
             let surfaces: Vec<_> = (0..pages)
@@ -2172,7 +2168,7 @@ mod tests {
 
     #[test]
     fn the_input_stop_stays_right_below_the_window_as_pages_map_reorder_hide_and_detach() {
-        let mut window = RecordedWindow::with_pages(2, true);
+        let mut window = RecordedWindow::with_pages(2);
         let parent = window.parent;
         let [(first, first_page), (second, second_page)] = window.pages[..] else {
             unreachable!()
@@ -2231,31 +2227,6 @@ mod tests {
             tree.stack,
             vec![parent],
             "closing the window destroys the stop with the backdrop and the pages"
-        );
-    }
-
-    #[test]
-    fn without_a_viewporter_the_input_stop_still_keeps_menus_over_a_page() {
-        let mut window = RecordedWindow::with_pages(1, false);
-        let parent = window.parent;
-        let [(id, page)] = window.pages[..] else {
-            unreachable!()
-        };
-        window.views.place_pages(placed_at(id, 800));
-        let tree = window.tree();
-        assert_eq!(
-            tree.stack.len(),
-            3,
-            "no backdrop without a viewporter, only the page and the stop"
-        );
-        assert!(tree.input_stop_right_below(parent, &[page]));
-        assert_eq!(
-            tree.smithay_surface_under(parent, &[page], true),
-            Some(parent)
-        );
-        assert_eq!(
-            tree.smithay_surface_under(parent, &[page], false),
-            Some(page)
         );
     }
 

@@ -913,12 +913,15 @@ impl WaylandWindow {
             globals.subcompositor.clone(),
             globals.qh.clone(),
             super::attached_host(),
-            Some(super::native_views::BackdropGlobals {
-                compositor: globals.compositor.clone(),
-                viewporter: globals.viewporter.clone(),
-                single_pixel_buffer: globals.single_pixel_buffer.clone(),
-                shm: globals.shm.clone(),
-            }),
+            globals
+                .viewporter
+                .clone()
+                .map(|viewporter| super::native_views::BackdropGlobals {
+                    compositor: globals.compositor.clone(),
+                    viewporter,
+                    single_pixel_buffer: globals.single_pixel_buffer.clone(),
+                    shm: globals.shm.clone(),
+                }),
         );
         native_views.set_keyboard_released(Box::new({
             let client = client.clone();
