@@ -1282,7 +1282,7 @@ fn cycling_and_shortcuts_handle_collapsed_groups_and_live_folders() {
     e.collapse(&group);
     e.activate(&first);
     let visited: Vec<TabId> = (0..4).map(|_| e.step(1)).collect();
-    assert_eq!(visited, [a, c.clone(), d.clone(), first]);
+    assert_eq!(visited, [a.clone(), c.clone(), d.clone(), first]);
     e.activate(&c);
     e.cycle(-1);
     assert_eq!(e.step(1), c);
