@@ -548,7 +548,16 @@ pub fn group_choices(
     value: Option<&str>,
     verb: &'static str,
 ) -> Vec<Choice> {
-    let groups = route_groups(&view.state, profile);
+    group_choices_in(&view.state, profile, value, verb)
+}
+
+pub(super) fn group_choices_in(
+    state: &ardia_state::BrowserState,
+    profile: &ProfileId,
+    value: Option<&str>,
+    verb: &'static str,
+) -> Vec<Choice> {
+    let groups = route_groups(state, profile);
     let known = value.is_none_or(|key| groups.iter().any(|g| g.key == key));
     let mut items = vec![Choice::new("None", value.is_none(), command(verb, ""))];
     if let (false, Some(key)) = (known, value) {
