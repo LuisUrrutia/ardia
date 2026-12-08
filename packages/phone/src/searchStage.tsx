@@ -13,6 +13,7 @@ export type SearchStageCorners = { anchor?: number; panel: number; field?: numbe
 
 export type SearchStageHandle = {
   present(anchor?: SearchStageAnchor | null): Promise<void>;
+  lead(anchor: SearchStageAnchor): void;
   holdLift(): void;
   releaseLift(): void;
   close(exit: SearchStageExit, velocity?: number): void;
@@ -35,6 +36,8 @@ export type SearchStageProps = ViewProps & {
   fieldCenter?: number;
   commandTop?: number | null;
   landsDirectly?: boolean;
+  docked?: boolean;
+  backdropNativeId?: string | null;
   morphLook?: SearchStageMorphLook;
   morphCorners?: SearchStageCorners;
   morphClarity?: number;
@@ -49,15 +52,16 @@ export type SearchStageProps = ViewProps & {
   children?: ReactNode;
 };
 
-type NativeHandle = { present(anchorId: string | null, faceId: string | null): Promise<void>; holdLift(): Promise<void>; releaseLift(): Promise<void>; close(exit: string, velocity: number): Promise<void>; finish(): Promise<void> };
+type NativeHandle = { present(anchorId: string | null, faceId: string | null): Promise<void>; lead(anchorId: string, faceId: string): Promise<void>; holdLift(): Promise<void>; releaseLift(): Promise<void>; close(exit: string, velocity: number): Promise<void>; finish(): Promise<void> };
 
-type NativeProps = Omit<SearchStageProps, "onLift" | "onReveal" | "onSettled" | "onLanding" | "morphLook" | "morphCorners" | "anchorNativeId" | "faceNativeId" | "focusNativeId" | "revealNativeId" | "rowsRevealNativeId" | "commandTop"> & {
+type NativeProps = Omit<SearchStageProps, "onLift" | "onReveal" | "onSettled" | "onLanding" | "morphLook" | "morphCorners" | "anchorNativeId" | "faceNativeId" | "focusNativeId" | "revealNativeId" | "rowsRevealNativeId" | "commandTop" | "backdropNativeId"> & {
   ref?: Ref<NativeHandle>;
   anchorNativeId?: string;
   faceNativeId?: string;
   focusNativeId?: string;
   revealNativeId?: string;
   rowsRevealNativeId?: string;
+  backdropNativeId?: string;
   commandTop?: number;
   morphUsesGlass?: boolean;
   morphPanelTint?: ColorValue;
@@ -91,6 +95,7 @@ export const SearchStage = forwardRef<SearchStageHandle, SearchStageProps>(funct
       present: async (anchor) => {
         await native.current?.present(anchor?.anchor ?? null, anchor?.face ?? null);
       },
+      lead: (anchor) => void native.current?.lead(anchor.anchor, anchor.face),
       holdLift: () => void native.current?.holdLift(),
       releaseLift: () => void native.current?.releaseLift(),
       close: (exit, velocity) => void native.current?.close(exit, velocity ?? 0),
@@ -98,7 +103,7 @@ export const SearchStage = forwardRef<SearchStageHandle, SearchStageProps>(funct
     }),
     [],
   );
-  const { onLift, onReveal, onSettled, onLanding, morphLook, morphCorners, anchorNativeId, faceNativeId, focusNativeId, revealNativeId, rowsRevealNativeId, commandTop, morphClarity, ...rest } = props;
+  const { onLift, onReveal, onSettled, onLanding, morphLook, morphCorners, anchorNativeId, faceNativeId, focusNativeId, revealNativeId, rowsRevealNativeId, backdropNativeId, commandTop, morphClarity, ...rest } = props;
   if (!hasNative) return createElement(View, { ...rest, pointerEvents: props.shown ? "box-none" : "none" });
   return createElement(stage(), {
     ...rest,
@@ -108,6 +113,7 @@ export const SearchStage = forwardRef<SearchStageHandle, SearchStageProps>(funct
     focusNativeId: focusNativeId ?? undefined,
     revealNativeId: revealNativeId ?? undefined,
     rowsRevealNativeId: rowsRevealNativeId ?? undefined,
+    backdropNativeId: backdropNativeId ?? undefined,
     commandTop: commandTop ?? undefined,
     morphUsesGlass: morphLook?.usesGlass,
     morphPanelTint: morphLook?.panelTint,

@@ -73,6 +73,8 @@ public final class SearchStageModule: Module {
       Prop("cardGap") { (view: SearchStageView, value: Double?) in view.cardPlace.cardGap = value.map { CGFloat($0) } ?? BrowseLayout.panelAboveKeyboard }
       Prop("fieldInset") { (view: SearchStageView, value: Double?) in view.cardPlace.fieldInset = value.map { CGFloat($0) } ?? BrowseLayout.panelFieldInset }
       Prop("fieldTop") { (view: SearchStageView, value: Double?) in view.cardPlace.fieldTop = value.map { CGFloat($0) } ?? BrowseLayout.panelFieldInset }
+      Prop("docked") { (view: SearchStageView, value: Bool?) in view.docked = value ?? false }
+      Prop("backdropNativeId") { (view: SearchStageView, value: String?) in view.backdropNativeId = value }
       Prop("landsDirectly") { (view: SearchStageView, value: Bool?) in view.landsDirectly = value ?? false }
       Prop("morphUsesGlass") { (view: SearchStageView, value: Bool?) in view.look.usesGlass = value ?? true }
       Prop("morphFrosted") { (view: SearchStageView, value: Bool?) in view.look.frosted = value ?? false }
@@ -92,6 +94,9 @@ public final class SearchStageModule: Module {
           }
           view.present { promise.resolve(nil) }
         }
+      }.runOnQueue(.main)
+      AsyncFunction("lead") { (view: SearchStageView, anchorId: String?, faceId: String?) in
+        MainActor.assumeIsolated { view.lead(anchorId: anchorId, faceId: faceId) }
       }.runOnQueue(.main)
       AsyncFunction("holdLift") { (view: SearchStageView) in
         MainActor.assumeIsolated { view.holdLift() }

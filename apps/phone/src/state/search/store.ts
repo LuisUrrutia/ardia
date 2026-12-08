@@ -246,7 +246,14 @@ export function whenSearchPresents(hook: ((presenting: SearchPresenting) => stri
   presentsWith = hook;
 }
 
+let leadsWith: ((from: SearchFrom) => void) | null = null;
+
+export function whenSearchLeads(hook: ((from: SearchFrom) => void) | null) {
+  leadsWith = hook;
+}
+
 export function presentSearch(origin: SearchOrigin, text = "", incognitoOnCancel: boolean | null = null, page: SuggestContext | null = null, arrival: TrayArrival = "rises", from: SearchFrom = "address") {
+  if (arrival !== "atRest" && !useSearch.getState().open) leadsWith?.(from);
   markSearchPressed(Date.now(), useTabs.getState().incognito);
   if (arrival !== "atRest") beginInteraction("tray open", INTERACTION_WINDOW_MS.trayOpen);
   dropQueuedDraft();

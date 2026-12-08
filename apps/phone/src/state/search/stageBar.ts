@@ -8,6 +8,7 @@ export const SEARCH_PLUS_FACE_ID = "searchStagePlusFace";
 export const SEARCH_FIELD_ID = "searchStageField";
 export const SEARCH_REVEAL_ID = "searchStageReveal";
 export const SEARCH_ROWS_REVEAL_ID = "searchStageRowsReveal";
+export const SEARCH_BACKDROP_ID = "searchStageBackdrop";
 
 export type StageExit = "morph" | "depart" | "drop";
 
@@ -31,14 +32,11 @@ export function stageExit(ending: SearchEnding, morphs: boolean): StageExit {
 
 export const barCentreShown = (open: boolean, ending: SearchEnding, bar: Pick<StageBar, "onScreen" | "presented" | "morphs">) => (open ? !bar.presented : !(bar.onScreen && searchLandsInBar(ending, bar.morphs)));
 
-export type DimPress = { closes: boolean; held: boolean };
+export const BACKDROP_TAP_SLOP = 10;
 
-export function dimPressIn(revealed: boolean): DimPress {
-  return { closes: revealed, held: true };
-}
-
-export function dimPressUp(held: boolean, revealed: boolean): DimPress {
-  return { closes: !held && revealed, held: false };
+export function backdropTapCloses(travel: number) {
+  "worklet";
+  return travel <= BACKDROP_TAP_SLOP;
 }
 
 export const stageOpened = (from: SearchFrom) => useStageBar.setState({ onScreen: true, presented: false, landed: false, from });

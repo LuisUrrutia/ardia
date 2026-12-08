@@ -21,7 +21,7 @@ import { activateRow, cancelSearch, pageCovered, submitSearch, toggleTrayIncogni
 import { copyLink, menuOpenedHaptic, trayRowActions, trayRowHoldAction, type RowAction } from "../../state/browse/tabMenus";
 import { rowMenuItems, useRowConfirm } from "./rowConfirm";
 import { useSearchEditsPage, useSearchFieldVersion, useSearchFrom, useSearchInitialText, useSearchOpen, useSearchOrigin, useSearchRows, useSearchSession, useSearchText, useSearchToneCoverage } from "../../state/search/hooks";
-import { dimPressIn, dimPressUp, SEARCH_FIELD_ID, SEARCH_REVEAL_ID, SEARCH_ROWS_REVEAL_ID, setStageMorphs, stageAnchorIds, stageExit, stageOpened, stagePresented, stageSettled, useStageBar } from "../../state/search/stageBar";
+import { BACKDROP_TAP_SLOP, backdropTapCloses, SEARCH_BACKDROP_ID, SEARCH_FIELD_ID, SEARCH_REVEAL_ID, SEARCH_ROWS_REVEAL_ID, setStageMorphs, stageAnchorIds, stageExit, stageOpened, stagePresented, stageSettled, useStageBar } from "../../state/search/stageBar";
 import { SystemGlass, systemGlassIsNative } from "../../platform/systemGlass";
 import { SearchStage, SearchStagePanel, searchStageIsNative, type SearchStageHandle, type SearchStageLift } from "../../platform/searchStage";
 import { useScreenLayout } from "../../state/app/screenLayout";
@@ -39,7 +39,7 @@ import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { FaviconLoading } from "../ui/Favicon";
-import { preparedIdleKey, preparedIdleRows, searchPresented, subscribeIdleRows, searchState, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
+import { preparedIdleKey, preparedIdleRows, searchPresented, subscribeIdleRows, searchState, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchLeads, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
 import { useBrowse } from "../../state/browse/store";
 import { pageUi } from "../../state/page/store";
 import { useGlassClarity } from "../../state/settings/appearance";
@@ -445,7 +445,6 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     openTrayHeight.current = liveTrayHeight;
   }, [closing, liveResting, liveTrayHeight]);
   const extend = placement === "underKeyboard" ? window.height : 0;
-  const closedOnPressIn = useRef(false);
   const closeFromTouch = (): boolean => {
     const now = searchState();
     const generation = armedNow.current;
@@ -461,16 +460,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     if (!now.open) return false;
     return session === STANDBY_SESSION ? standbyAdopted(armedNow.current) : now.session === session;
   }, [session]);
-  const closeOnPressIn = () => {
-    closedOnPressIn.current = closeFromTouch();
-  };
-  const closeOnPress = () => {
-    if (closedOnPressIn.current) {
-      closedOnPressIn.current = false;
-      return;
-    }
-    closeFromTouch();
-  };
+  const backdropTap = useBackdropTap(closeFromTouch, !closing && !standby);
 
   useEffect(() => {
     if (closing || standby) return;
@@ -730,14 +720,18 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
       {closing || standby ? null : <FabricCatchUp motion={trayMotionNow} testID="trayFabricCatchUp" />}
       {bornStandby ? <UiFrameMark testID="traySearchUiMark" style={[uiFrameMarkStyle, revealStyle]} animatedProps={shownMark} /> : null}
       <Animated.View testID="trayDim" style={[StyleSheet.absoluteFill, dimStyle]}>
-        <Pressable
-          accessibilityLabel="Close Search"
-          accessibilityRole="button"
-          {...screenReaderActions([{ name: "activate", run: closeFromTouch }])}
-          onPressIn={closeOnPressIn}
-          onPress={closeOnPress}
-          style={[StyleSheet.absoluteFill, { backgroundColor: origin === "page" ? theme.trayDim : ink.clear }]}
-        />
+        <GestureDetector gesture={backdropTap}>
+          <View
+            testID="trayDimTap"
+            accessible
+            accessibilityLabel={CLOSE_SEARCH}
+            accessibilityRole="button"
+            {...screenReaderActions([{ name: "activate", run: closeFromTouch }])}
+            onAccessibilityEscape={closeFromTouch}
+            collapsable={false}
+            style={[StyleSheet.absoluteFill, { backgroundColor: origin === "page" ? theme.trayDim : ink.clear }]}
+          />
+        </GestureDetector>
       </Animated.View>
       {panel ? (
         <MotionView style={StyleSheet.absoluteFill} pointerEvents="box-none" to={departed ? PANEL_DEPARTED : PANEL_HOME} motion={PANEL_DEPART}>
@@ -828,7 +822,28 @@ type StagedField = { holdsScroll: boolean; presented: boolean; onFieldHeight: (h
 
 const StagedFieldContext = createContext<StagedField | null>(null);
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+const CLOSE_SEARCH = "Close Search";
+
+function useBackdropTap(close: () => unknown, enabled: boolean) {
+  const closeNow = useRef(close);
+  closeNow.current = close;
+  const run = useCallback(() => void closeNow.current(), []);
+  const down = useSharedValue({ x: 0, y: 0 });
+  return useMemo(
+    () =>
+      Gesture.Tap()
+        .withTestId("trayBackdropTap")
+        .enabled(enabled)
+        .maxDistance(BACKDROP_TAP_SLOP)
+        .onBegin((event) => {
+          down.value = { x: event.absoluteX, y: event.absoluteY };
+        })
+        .onEnd((event, success) => {
+          if (success && backdropTapCloses(Math.hypot(event.absoluteX - down.value.x, event.absoluteY - down.value.y))) runOnJS(run)();
+        }),
+    [enabled, run, down],
+  );
+}
 
 
 function StagedTray() {
@@ -919,6 +934,12 @@ function StagedTray() {
   }, []);
   useEffect(() => warmSearchWhenIdle(), []);
   useEffect(() => clearHeldRelease, []);
+  useEffect(() => {
+    whenSearchLeads((from) => {
+      if (live.current.mounted === null && live.current.morphs) stage.current?.lead(stageAnchorIds(from));
+    });
+    return () => whenSearchLeads(null);
+  }, []);
 
   useLayoutEffect(() => {
     const now = live.current;
@@ -1028,19 +1049,8 @@ function StagedTray() {
     voiceWasUp.current = voice;
   }, [voice, closing]);
 
-  const dimHeld = useRef(false);
   const closeFromTouch = () => {
     if (searchState().open && searchState().session === live.current.mounted) cancelSearch();
-  };
-  const closeOnPressIn = () => {
-    const press = dimPressIn(live.current.revealed);
-    dimHeld.current = press.held;
-    if (press.closes) closeFromTouch();
-  };
-  const closeOnPress = () => {
-    const press = dimPressUp(dimHeld.current, live.current.revealed);
-    dimHeld.current = press.held;
-    if (press.closes) closeFromTouch();
   };
 
   const liftHeld = useRef(false);
@@ -1165,6 +1175,9 @@ function StagedTray() {
   const morphCorners = useMemo(() => ({ panel: panelRadius, field: searchFieldRadius(fieldHeight) }), [panelRadius, fieldHeight]);
   const overPage = origin === "page";
   const dimTakesTouches = (arcPanel || lift.up) && !closing;
+  const backdropTap = useBackdropTap(closeFromTouch, dimTakesTouches);
+  const nativeBackdrop = searchStageIsNative() && systemGlassIsNative();
+  const wouldDock = searchPanelShown(phoneLayout, command !== null);
   const field = useMemo<StagedField>(() => ({ holdsScroll, presented, onFieldHeight: measuredField }), [holdsScroll, presented, measuredField]);
 
   return (
@@ -1185,6 +1198,8 @@ function StagedTray() {
       fieldTop={docked ? 0 : place.fieldTop + pinsBlock.height}
       commandTop={command ? command.top : null}
       landsDirectly={landsDirectly}
+      docked={wouldDock}
+      backdropNativeId={wouldDock && nativeBackdrop ? SEARCH_BACKDROP_ID : null}
       morphLook={morphLook}
       morphCorners={morphCorners}
       morphClarity={incognito ? undefined : clarity}
@@ -1193,25 +1208,28 @@ function StagedTray() {
       onSettled={settled}
       onLanding={landing}
     >
-      <AnimatedPressable
+      <GestureDetector gesture={backdropTap}>
+      <Animated.View
         testID="trayDim"
-        accessibilityLabel="Close Search"
+        nativeID={SEARCH_BACKDROP_ID}
+        accessible={dimTakesTouches}
+        accessibilityLabel={CLOSE_SEARCH}
         accessibilityRole="button"
         {...screenReaderActions([{ name: "activate", run: closeFromTouch }])}
+        onAccessibilityEscape={closeFromTouch}
         collapsable={false}
         pointerEvents={dimTakesTouches ? "auto" : "none"}
         importantForAccessibility={dimTakesTouches ? "auto" : "no-hide-descendants"}
         accessibilityElementsHidden={!dimTakesTouches}
-        onPressIn={closeOnPressIn}
-        onPress={closeOnPress}
-        style={[StyleSheet.absoluteFill, { backgroundColor: overPage && !docked ? theme.trayDim : ink.clear }, docked ? dragFade : dimStyle]}
+        style={[StyleSheet.absoluteFill, { backgroundColor: overPage && !wouldDock ? theme.trayDim : ink.clear }, wouldDock ? dragFade : dimStyle]}
       >
-        {docked ? <SystemGlass testID="trayBackdrop" backdrop incognito={incognito} shown={dimUp} shownMs={stageMotion.dimMs} style={StyleSheet.absoluteFill} /> : null}
+        {docked && !nativeBackdrop ? <SystemGlass testID="trayBackdrop" backdrop incognito={incognito} shown={dimUp} shownMs={stageMotion.dimMs} style={StyleSheet.absoluteFill} /> : null}
         {docked ? null : overPage && !solid && !(usesGlass() && systemGlassIsNative()) ? <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={theme.trayDim} dark={incognito || theme.dark} style={StyleSheet.absoluteFill} /> : null}
         {arcPanel && !docked && !overPage && !incognito ? <DeckLookBackdrop /> : null}
-      </AnimatedPressable>
+      </Animated.View>
+      </GestureDetector>
       {docked && mounted !== null ? (
-        <Animated.View testID="trayDocked" collapsable={false} pointerEvents={closing ? "none" : "box-none"} importantForAccessibility={closing ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={closing} style={[styles.dockedCompanion, { top: insets.top + space.s, bottom: resting + place.cardGap + fieldHeight + space.s }, dockedFade, dragStyle]}>
+        <Animated.View testID="trayDocked" collapsable={false} onAccessibilityEscape={closeFromTouch} pointerEvents={closing ? "none" : "box-none"} importantForAccessibility={closing ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={closing} style={[styles.dockedCompanion, { top: insets.top + space.s, bottom: resting + place.cardGap + fieldHeight + space.s }, dockedFade, dragStyle]}>
           <View testID="trayRowsReveal" nativeID={SEARCH_ROWS_REVEAL_ID} collapsable={false} pointerEvents="box-none" style={styles.dockedReveal}>
             <DockedPins closing={closing} />
             <TrayContentContext.Provider value={measuredRows}>
@@ -1235,6 +1253,7 @@ function StagedTray() {
               key={presentation}
               style={command ? { marginLeft: command.left, width: command.width } : { paddingLeft: insets.left + place.cardInset, paddingRight: insets.right + place.cardInset, paddingBottom: place.cardGap }}
               testID="trayStagedContent"
+              onAccessibilityEscape={closeFromTouch}
               onLayout={stagedContentLaidOut}
               {...closingGate(closing)}
             >

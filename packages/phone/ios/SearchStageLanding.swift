@@ -103,11 +103,11 @@ extension SearchStageView {
     let direct = landsDirectly || StageMorph.landsOffCentre(from: morph.view.frame, to: target)
     let arrival: TimeInterval
     if abs(velocity) < Self.stillReleaseSpeed, let clock = StageKeyboardClock(layer: keyboardSentinel.layer) {
-      arrival = morph.fly(to: target, style: anchor.style, carrying: carried, timing: clock.timing, duration: clock.duration, direct: direct)
+      arrival = morph.fly(to: target, style: anchor.style, tint: anchorTint, carrying: carried, timing: clock.timing, duration: clock.duration, direct: direct)
     } else {
       let distance = target.midY - morph.view.frame.midY
       let timing = Motion.smoothSpring.stageTimingParameters(initialVelocity: Motion.relativeVelocity(velocity, over: distance))
-      arrival = morph.fly(to: target, style: anchor.style, carrying: carried, timing: timing, duration: Motion.smoothSpring.settlingDuration, direct: direct)
+      arrival = morph.fly(to: target, style: anchor.style, tint: anchorTint, carrying: carried, timing: timing, duration: Motion.smoothSpring.settlingDuration, direct: direct)
     }
     reportArrival(after: arrival, of: morph)
     hidePanelUnderMorph()

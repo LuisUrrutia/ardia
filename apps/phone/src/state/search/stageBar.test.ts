@@ -1,27 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { barCentreShown, dimPressIn, dimPressUp, SEARCH_ANCHOR_ID, SEARCH_FACE_ID, SEARCH_PLUS_ANCHOR_ID, SEARCH_PLUS_FACE_ID, stageAnchorIds } from "./stageBar.ts";
+import { BACKDROP_TAP_SLOP, backdropTapCloses, barCentreShown, SEARCH_ANCHOR_ID, SEARCH_FACE_ID, SEARCH_PLUS_ANCHOR_ID, SEARCH_PLUS_FACE_ID, stageAnchorIds, stageExit } from "./stageBar.ts";
 
-function tapDim(revealedAtDown: boolean, revealedAtUp: boolean) {
-  const down = dimPressIn(revealedAtDown);
-  const up = dimPressUp(down.held, revealedAtUp);
-  return down.closes || up.closes;
-}
-
-test("a second tap on + while the panel is still growing never closes it", () => {
-  assert.equal(tapDim(false, false), false);
-  assert.equal(tapDim(false, true), false);
+test("a tap on the backdrop closes search, and a drag past the slop does not", () => {
+  assert.equal(backdropTapCloses(0), true);
+  assert.equal(backdropTapCloses(BACKDROP_TAP_SLOP), true);
+  assert.equal(backdropTapCloses(BACKDROP_TAP_SLOP + 1), false);
 });
 
-test("a tap on the dim closes the panel on touch-down once it has opened", () => {
-  const down = dimPressIn(true);
-  assert.equal(down.closes, true);
-  assert.equal(dimPressUp(down.held, true).closes, false);
-});
-
-test("a release with no touch-down closes only an opened panel", () => {
-  assert.equal(dimPressUp(false, true).closes, true);
-  assert.equal(dimPressUp(false, false).closes, false);
+test("a backdrop tap with typed text cancels and folds back into its control", () => {
+  assert.equal(stageExit("cancelled", true), "morph");
+  assert.equal(stageExit("cancelled", false), "drop");
 });
 
 test("each open grows out of, and folds back into, the control that opened it", () => {
