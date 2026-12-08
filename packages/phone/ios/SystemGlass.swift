@@ -25,6 +25,7 @@ final class SystemGlassView: ExpoView {
   var tint: UIColor? { didSet { if tint != oldValue { restyle() } } }
   var interactive = false { didSet { if interactive != oldValue { restyle() } } }
   var backdrop = false { didSet { if backdrop != oldValue { restyle() } } }
+  var clear = false { didSet { if clear != oldValue { restyle() } } }
   var shown = true
   var shownMs: Double = 0
   let onInkChange = EventDispatcher()
@@ -154,7 +155,7 @@ final class SystemGlassView: ExpoView {
 
   private func makeEffect() -> UIVisualEffect {
     if backdrop { return UIBlurEffect(style: .systemThickMaterial) }
-    let effect = UIGlassEffect(style: .regular)
+    let effect = UIGlassEffect(style: clear ? .clear : .regular)
     effect.tintColor = tint
     effect.isInteractive = interactive
     return effect
@@ -171,6 +172,7 @@ public final class SystemGlassModule: Module {
       Prop("tint") { (view: SystemGlassView, value: UIColor?) in view.tint = value }
       Prop("interactive") { (view: SystemGlassView, value: Bool?) in view.interactive = value ?? false }
       Prop("backdrop") { (view: SystemGlassView, value: Bool?) in view.backdrop = value ?? false }
+      Prop("clear") { (view: SystemGlassView, value: Bool?) in view.clear = value ?? false }
       Prop("radius") { (view: SystemGlassView, value: Double?) in view.shape.radius = value.map { CGFloat($0) } }
       Prop("squareBottom") { (view: SystemGlassView, value: Bool?) in view.shape.squareBottom = value ?? false }
       Prop("concentric") { (view: SystemGlassView, value: Bool?) in view.shape.concentric = value ?? false }
