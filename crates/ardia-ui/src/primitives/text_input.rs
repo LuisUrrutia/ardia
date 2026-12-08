@@ -2983,10 +2983,19 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(bounds) = self.bounds.filter(|_| !self.wraps()) else {
+        let Some(bounds) = self.bounds else {
             self.select_to(self.index_for_position(position), cx);
             return;
         };
+        if self.wraps() {
+            let last_row_y = (bounds.bottom() - px(1.)).max(bounds.top());
+            let inside = point(
+                position.x.clamp(bounds.left(), bounds.right()),
+                position.y.clamp(bounds.top(), last_row_y),
+            );
+            self.select_to(self.index_for_position(inside), cx);
+            return;
+        }
         self.drag_pointer = Some(position);
         let inside = point(position.x.clamp(bounds.left(), bounds.right()), position.y);
         self.select_to(self.index_for_position(inside), cx);
@@ -4755,6 +4764,32 @@ mod tests {
             ),
             held
         );
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn dragging_below_a_wrapping_field_stops_at_its_last_visible_row(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, true);
+        type_text(&input, cx, "1\n2\n3\n4\n5\n6");
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.run_until_parked();
+        let bounds = field_bounds(&input, cx);
+        let none = gpui::Modifiers::none();
+
+        cx.simulate_mouse_down(
+            bounds.origin + point(px(1.), px(1.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(
+            point(bounds.left() + px(1.), bounds.bottom() + px(200.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..4);
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+        cx.simulate_mouse_up(bounds.origin, MouseButton::Left, none);
     }
 
     #[test]
