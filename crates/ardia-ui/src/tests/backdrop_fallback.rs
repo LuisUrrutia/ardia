@@ -24,24 +24,40 @@ const GREEN: Rgba = Rgba {
     a: 1.0,
 };
 
+const BLUE: Rgba = Rgba {
+    r: 0.165,
+    g: 0.357,
+    b: 0.863,
+    a: 1.0,
+};
+
 fn green_space(host: &MockUiHost, appearance: &str) {
     grainy_green_space(host, appearance, 0.0);
 }
 
 fn grainy_green_space(host: &MockUiHost, appearance: &str, grain: f32) {
+    grainy_space(host, appearance, grain, GREEN, GREEN);
+}
+
+fn grainy_gradient_space(host: &MockUiHost, appearance: &str, grain: f32) {
+    grainy_space(host, appearance, grain, GREEN, BLUE);
+}
+
+fn grainy_space(host: &MockUiHost, appearance: &str, grain: f32, first: Rgba, second: Rgba) {
     host.dispatch(Action::UpdateSettings {
         patch: SettingsPatch::new()
             .set("appearance", appearance)
             .set("spacesFollowAppearance", false),
         from_sync: false,
     });
-    let green = serde_json::json!({"a": 1, "r": GREEN.r, "g": GREEN.g, "b": GREEN.b});
+    let start = serde_json::json!({"a": 1, "r": first.r, "g": first.g, "b": first.b});
+    let end = serde_json::json!({"a": 1, "r": second.r, "g": second.g, "b": second.b});
     let theme: Arc<ardia_theme::ProfileTheme> = Arc::new(
         serde_json::from_value(serde_json::json!({
-            "angle": 135, "grain": grain, "intensity": 1, "mode": appearance, "texture": "grain", "translucency": 0,
+            "angle": 90, "grain": grain, "intensity": 1, "mode": appearance, "texture": "grain", "translucency": 0,
             "stops": [
-                {"color": green, "x": 0.3, "y": 0.3},
-                {"color": green, "x": 0.7, "y": 0.7}
+                {"color": start, "x": 0.1, "y": 0.5},
+                {"color": end, "x": 0.9, "y": 0.5}
             ]
         }))
         .expect("a profile theme"),
@@ -489,9 +505,11 @@ fn a_grainy_window_with_native_materials_leaves_the_grain_to_them(cx: &mut TestA
 
 struct PanelScene {
     panel: Bounds<gpui::ScaledPixels>,
+    window_frame: Bounds<gpui::ScaledPixels>,
     radius: f32,
     scale: f32,
     backdrop: Option<FallbackBackdrop>,
+    image: Option<Arc<gpui::RenderImage>>,
     grain: Option<crate::window::backdrop_fallback::GrainKey>,
     window_raster: Option<gpui::PolychromeSprite>,
     sprites: Vec<gpui::PolychromeSprite>,
@@ -550,9 +568,11 @@ fn panel_scene(browser: &Browser, cx: &mut TestAppContext, selector: &'static st
                 .collect();
             PanelScene {
                 panel,
+                window_frame: full,
                 radius,
                 scale,
                 backdrop: view.backdrop().fallback_backdrop(window),
+                image: view.backdrop().fallback_image().cloned(),
                 grain: view.backdrop().fallback_grain().map(|(key, _)| key),
                 window_raster,
                 sprites: scene
@@ -612,12 +632,23 @@ fn grain_sprites<'a>(
         .collect()
 }
 
+fn sample_image_rgb(image: &gpui::RenderImage, x: i32, y: i32) -> [u8; 3] {
+    let dims = image.size(0);
+    let width = dims.width.0.max(1);
+    let height = dims.height.0.max(1);
+    let x = x.clamp(0, width - 1) as usize;
+    let y = y.clamp(0, height - 1) as usize;
+    let bytes = image.as_bytes(0).expect("raster bytes");
+    let offset = (y * width as usize + x) * 4;
+    [bytes[offset + 2], bytes[offset + 1], bytes[offset]]
+}
+
 #[gpui::test]
 fn the_floating_sidebar_paints_the_theme_gradient_and_grain_without_native_materials(
     cx: &mut TestAppContext,
 ) {
     for appearance in ["light", "dark"] {
-        let browser = Browser::open_with(cx, |host| grainy_green_space(host, appearance, 0.8));
+        let browser = Browser::open_with(cx, |host| grainy_gradient_space(host, appearance, 0.8));
         open_floating_sidebar(&browser, cx);
         let scene = panel_scene(&browser, cx, "peek-sidebar");
         let backdrop = scene
@@ -643,6 +674,54 @@ fn the_floating_sidebar_paints_the_theme_gradient_and_grain_without_native_mater
                 )
             });
         assert!(gradient.order > fill, "{appearance} gradient over the fill");
+        let raster_tile = raster.tile.bounds;
+        let panel_tile = gradient.tile.bounds;
+        let expected_x = raster_tile.origin.x.0 as f32
+            + (scene.panel.origin.x.0 / scene.window_frame.size.width.0)
+                * raster_tile.size.width.0 as f32;
+        let expected_y = raster_tile.origin.y.0 as f32
+            + (scene.panel.origin.y.0 / scene.window_frame.size.height.0)
+                * raster_tile.size.height.0 as f32;
+        let expected_w = (scene.panel.size.width.0 / scene.window_frame.size.width.0)
+            * raster_tile.size.width.0 as f32;
+        let expected_h = (scene.panel.size.height.0 / scene.window_frame.size.height.0)
+            * raster_tile.size.height.0 as f32;
+        assert!(
+            (panel_tile.origin.x.0 as f32 - expected_x).abs() <= 2.0
+                && (panel_tile.origin.y.0 as f32 - expected_y).abs() <= 2.0
+                && (panel_tile.size.width.0 as f32 - expected_w).abs() <= 2.0
+                && (panel_tile.size.height.0 as f32 - expected_h).abs() <= 2.0,
+            "the {appearance} floating sidebar samples the window gradient at the panel's position \
+             ({expected_x:.1}, {expected_y:.1}, {expected_w:.1}x{expected_h:.1}), not {panel_tile:?} \
+             of {raster_tile:?}"
+        );
+        let image = scene
+            .image
+            .as_ref()
+            .expect("the window caches its theme raster image");
+        let border = crate::window::backdrop_fallback::RASTER_BORDER as i32;
+        let mid_y = border
+            + (panel_tile.origin.y.0 - raster_tile.origin.y.0)
+            + panel_tile.size.height.0 / 2;
+        let panel_left_x = border + (panel_tile.origin.x.0 - raster_tile.origin.x.0);
+        let panel_right_x = panel_left_x + panel_tile.size.width.0 - 1;
+        let window_right_x = border + raster_tile.size.width.0 - 1;
+        let panel_left_rgb = sample_image_rgb(image, panel_left_x, mid_y);
+        let panel_right_rgb = sample_image_rgb(image, panel_right_x, mid_y);
+        let window_right_rgb = sample_image_rgb(image, window_right_x, mid_y);
+        assert!(
+            panel_left_rgb[1] > panel_left_rgb[2],
+            "the {appearance} panel left edge sits on the green start of the window gradient: {panel_left_rgb:?}"
+        );
+        assert!(
+            window_right_rgb[2] > window_right_rgb[1],
+            "the {appearance} window right edge reaches the blue end of the gradient: {window_right_rgb:?}"
+        );
+        assert!(
+            panel_right_rgb[1] > panel_right_rgb[2] && panel_right_rgb[2] < window_right_rgb[2],
+            "the {appearance} panel right edge stays in the left portion of the window gradient \
+             ({panel_right_rgb:?}) instead of stretching the window's blue right edge ({window_right_rgb:?})"
+        );
         let corner = scene.radius * scene.scale;
         for radius in [
             gradient.corner_radii.top_left,
