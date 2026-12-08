@@ -690,6 +690,16 @@ fn next_segment(q: &str, c: &Candidate, host_len: usize, origin: &str) -> Option
     Some((text.to_owned(), format!("{origin}{}", &path[..=cut])))
 }
 
+fn segment_key(shown: &str) -> String {
+    let folder = shown.trim_end_matches('/');
+    let host_end = folder.find('/').unwrap_or(folder.len());
+    format!(
+        "{}{}",
+        folder[..host_end].to_lowercase(),
+        &folder[host_end..]
+    )
+}
+
 fn typed_is_page(c: &Candidate, q: &str) -> bool {
     (!c.shown_clipped && q == c.shown_lower) || q == c.host_lower
 }
@@ -928,6 +938,7 @@ pub fn build_suggestions(
     let mut inline: Option<Ranked<'_>> = None;
     let by_segment = q.contains('/');
     let mut segments: HashMap<String, (u64, Ranked<'_>)> = HashMap::new();
+    let mut segment_counted_pages: HashSet<&str> = HashSet::new();
     let mut order = 0usize;
     let has_renamed = !renamed_keys.is_empty();
     let mut page_tab_cursor = 0usize;
@@ -985,9 +996,11 @@ pub fn build_suggestions(
                 s,
             };
             if by_segment {
-                let target = inline_target(&q, c).0.trim_end_matches('/').to_lowercase();
+                let target = segment_key(&inline_target(&q, c).0);
                 let (visits, best) = segments.entry(target).or_insert((0, ranked.clone()));
-                *visits += u64::from(c.visits);
+                if segment_counted_pages.insert(c.key.as_str()) {
+                    *visits += u64::from(c.visits);
+                }
                 if s > best.s {
                     *best = ranked;
                 }
@@ -1607,6 +1620,14 @@ mod tests {
     }
 
     fn suggest_in(text: &str, pages: &[(&'static str, u32)]) -> SuggestionResult {
+        suggest_in_with_tabs(text, pages, &[])
+    }
+
+    fn suggest_in_with_tabs(
+        text: &str,
+        pages: &[(&'static str, u32)],
+        tabs: &[OpenTabRow<'_>],
+    ) -> SuggestionResult {
         let rows: Vec<PageRow<'static>> = pages
             .iter()
             .map(|&(url, visits)| PageRow {
@@ -1619,7 +1640,7 @@ mod tests {
             .collect();
         let index = SuggestionIndex::build(rows, Vec::new());
         let engines = built_in_engines();
-        build_suggestions(text, &index, &[], &SuggestOptions::new(&engines[0], NOW))
+        build_suggestions(text, &index, tabs, &SuggestOptions::new(&engines[0], NOW))
     }
 
     fn first_url(result: &SuggestionResult) -> Option<&str> {
@@ -1688,6 +1709,52 @@ mod tests {
             first_url(&result),
             Some("https://github.com/rust-lang/rust")
         );
+    }
+
+    #[test]
+    fn folders_differing_only_in_path_case_count_their_visits_apart() {
+        let result = suggest_in(
+            "example.com/",
+            &[
+                ("https://example.com/Alpha/one", 20),
+                ("https://example.com/alpha/two", 20),
+                ("https://example.com/beta/one", 30),
+            ],
+        );
+        assert_eq!(result.completion, "beta/");
+        assert_eq!(first_url(&result), Some("https://example.com/beta/"));
+    }
+
+    #[test]
+    fn renamed_tabs_on_one_page_count_its_visits_once() {
+        let first = TabId::new("tab-1");
+        let second = TabId::new("tab-2");
+        let tabs = [
+            OpenTabRow {
+                id: &first,
+                url: "https://example.com/alpha/one",
+                title: "Alpha",
+                custom_title: Some("Work"),
+                favicon: None,
+            },
+            OpenTabRow {
+                id: &second,
+                url: "https://example.com/alpha/one",
+                title: "Alpha",
+                custom_title: Some("Notes"),
+                favicon: None,
+            },
+        ];
+        let result = suggest_in_with_tabs(
+            "example.com/",
+            &[
+                ("https://example.com/alpha/one", 10),
+                ("https://example.com/beta/one", 15),
+            ],
+            &tabs,
+        );
+        assert_eq!(result.completion, "beta/");
+        assert_eq!(first_url(&result), Some("https://example.com/beta/"));
     }
 
     #[test]
