@@ -559,11 +559,12 @@ fn resolve_leave_window<T: PartialEq, W: Clone>(
     tracked_window: Option<&W>,
     leaving_surface: &T,
 ) -> Option<W> {
-    resolved.or_else(|| {
-        (tracked_surface == Some(leaving_surface))
-            .then(|| tracked_window.cloned())
-            .flatten()
-    })
+    if tracked_surface == Some(leaving_surface)
+        && let Some(tracked_window) = tracked_window
+    {
+        return Some(tracked_window.clone());
+    }
+    resolved
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4598,9 +4599,13 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_leave_falls_back_to_tracked_window_for_detached_subsurface() {
+    fn keyboard_leave_blurs_the_window_enter_focused_even_after_the_surface_moved() {
         assert_eq!(
             resolve_leave_window(Some("resolved"), Some(&1u32), Some(&"tracked"), &1u32),
+            Some("tracked")
+        );
+        assert_eq!(
+            resolve_leave_window(Some("resolved"), Some(&2u32), Some(&"tracked"), &1u32),
             Some("resolved")
         );
         assert_eq!(
