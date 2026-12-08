@@ -797,6 +797,24 @@ mod tests {
             "brave\nardia\n"
         );
 
+        for restricted in [0o700, 0o750] {
+            chmod(&dir, restricted);
+            assert_eq!(
+                ardia_ui::settings::extras::read_allowed_browsers(&dir, false),
+                None,
+                "a {restricted:o} folder is hidden from the reader until opened"
+            );
+            assert!(
+                run_allow_script(&dir),
+                "a trusted {restricted:o} folder is opened to 0755"
+            );
+            assert_eq!(mode(&dir), 0o755);
+            assert_eq!(
+                ardia_ui::settings::extras::read_allowed_browsers(&dir, false).as_deref(),
+                Some("brave\nardia\n")
+            );
+        }
+
         let tools = root.path().join("tools");
         std::fs::create_dir(&tools).expect("dir");
         let broken_find = tools.join("find");
