@@ -546,11 +546,19 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
                 .state
                 .shortcut_map(platform)
                 .primary("toggleSidebar")
-                .map(|shortcut| format!(" {} toggles.", shortcut.format(platform)))
+                .map(|shortcut| {
+                    crate::i18n::tf(" {keys} toggles.", &[("keys", &shortcut.format(platform))])
+                })
                 .unwrap_or_default();
-            Some(format!(
-                "Tabs slide away until you point at the {}.{keys}",
-                if top_tabs(&view.state) { "top edge" } else { "edge" }
+            Some(crate::i18n::tf(
+                "Tabs slide away until you point at the {edge}.{keys}",
+                &[
+                    (
+                        "edge",
+                        crate::i18n::t(if top_tabs(&view.state) { "top edge" } else { "edge" }),
+                    ),
+                    ("keys", &keys),
+                ],
             ))
         }
         "advanced.programControl" => view.host.program_control_note(),
@@ -779,7 +787,7 @@ fn section_header(
                 .text_size(px(crate::primitives::tokens::type_size::body()))
                 .line_height(px(crate::primitives::tokens::line_height::body()))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
+                .child(crate::i18n::shared(title.into())),
         )
         .when_some(detail, |this, detail| {
             this.child(
@@ -788,7 +796,7 @@ fn section_header(
                     .text_size(px(crate::primitives::tokens::type_size::small()))
                     .line_height(px(crate::primitives::tokens::line_height::body()))
                     .text_color(p.text_secondary)
-                    .child(detail),
+                    .child(crate::i18n::t(detail)),
             )
         })
         .into_any_element()
@@ -1259,6 +1267,8 @@ fn picture_card(view: &SettingsWindowView, card: Card) -> AnyElement {
         picture,
         msg,
     } = card;
+    let title = crate::i18n::t(title);
+    let caption = crate::i18n::shared(caption);
     let p = view.look.p;
     let selector = id.clone();
     let group_name = SharedString::from(format!("picture:{id}"));
@@ -1536,7 +1546,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .text_size(px(crate::primitives::tokens::type_size::body()))
                                 .line_height(px(crate::primitives::tokens::line_height::body()))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Theme"),
+                                .child(crate::i18n::t("Theme")),
                         )
                         .child(
                             div()
@@ -1751,7 +1761,7 @@ fn command_bar_placement(view: &SettingsWindowView, row: &'static Row) -> AnyEle
                     .text_center()
                     .text_size(px(crate::primitives::tokens::type_size::caption()))
                     .text_color(p.text_tertiary)
-                    .child("Minimalism mode hides the address, so ⌘L opens in the center while it’s on."),
+                    .child(crate::i18n::t("Minimalism mode hides the address, so ⌘L opens in the center while it’s on.")),
             )
         })
         .into_any_element()
@@ -2664,7 +2674,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
                         div()
                             .text_size(px(crate::primitives::tokens::type_size::body()))
                             .text_color(p.placeholder)
-                            .child("Type Shortcut")
+                            .child(crate::i18n::t("Type Shortcut"))
                             .into_any_element()
                     } else {
                         view.shortcut_search.clone().into_any_element()
@@ -2711,7 +2721,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
                 .mt(px(16.))
                 .text_size(px(crate::primitives::tokens::type_size::caption()))
                 .text_color(p.text_tertiary)
-                .child("To use a mouse button, click a shortcut, then press the middle button or a side button."),
+                .child(crate::i18n::t("To use a mouse button, click a shortcut, then press the middle button or a side button.")),
         )
         .when(shown.indices.is_empty(), |this| {
             this.child(
@@ -2723,7 +2733,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
                     .gap(px(6.))
                     .text_color(p.text_secondary)
                     .child(icon(Icon::Search, 22., p.text_tertiary))
-                    .child(div().text_size(px(crate::primitives::tokens::type_size::body())).child("No matching commands")),
+                    .child(div().text_size(px(crate::primitives::tokens::type_size::body())).child(crate::i18n::t("No matching commands"))),
             )
         })
         .child(
@@ -3535,7 +3545,7 @@ pub fn kept_site_sheet(view: &SettingsWindowView, error: Option<&'static str>) -
                 .mb(px(4.))
                 .text_size(px(crate::primitives::tokens::type_size::caption()))
                 .text_color(p.text_secondary)
-                .child("Site"),
+                .child(crate::i18n::t("Site")),
         )
         .child(
             crate::primitives::controls::field_box(&p)
@@ -3787,7 +3797,7 @@ pub fn clean_up_sheet(view: &SettingsWindowView, unit: &'static str, invalid: bo
                     .mt(px(10.))
                     .text_size(px(crate::primitives::tokens::type_size::caption()))
                     .text_color(p.destructive)
-                    .child("Enter a number above zero, up to 365 days."),
+                    .child(crate::i18n::t("Enter a number above zero, up to 365 days.")),
             )
         })
         .child(dialog_actions(
@@ -4167,7 +4177,7 @@ pub fn what_syncs(view: &SettingsWindowView, synced: usize, all_tabs: usize) -> 
             div()
                 .text_size(px(crate::primitives::tokens::type_size::body()))
                 .line_height(px(crate::primitives::tokens::line_height::body()))
-                .child("What syncs"),
+                .child(crate::i18n::t("What syncs")),
         )
         .child(
             div()

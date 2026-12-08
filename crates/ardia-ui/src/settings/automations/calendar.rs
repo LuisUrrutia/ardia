@@ -419,13 +419,13 @@ pub fn blocks(view: &SettingsWindowView) -> Vec<Block> {
                 div()
                     .text_size(px(crate::primitives::tokens::type_size::body()))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("No calendars found"),
+                    .child(crate::i18n::t("No calendars found")),
             )
             .child(
                 div()
                     .text_size(px(crate::primitives::tokens::type_size::caption()))
                     .text_color(p.text_secondary)
-                    .child("Add accounts in the Calendar app."),
+                    .child(crate::i18n::t("Add accounts in the Calendar app.")),
             )
             .into_any_element()
     } else {

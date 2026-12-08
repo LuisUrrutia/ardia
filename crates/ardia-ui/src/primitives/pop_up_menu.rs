@@ -20,7 +20,7 @@ impl PopUpChoice {
     pub fn new(title: impl Into<SharedString>, checked: bool, msgs: Vec<Msg>) -> Self {
         PopUpChoice {
             value: None,
-            title: title.into(),
+            title: crate::i18n::shared(title.into()),
             checked,
             separator_before: false,
             enabled: true,

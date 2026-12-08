@@ -497,7 +497,8 @@ impl Segmented {
     }
 
     pub fn option(mut self, label: impl Into<SharedString>, glyph: Option<Icon>) -> Self {
-        self.options.push((label.into(), glyph));
+        self.options
+            .push((crate::i18n::shared(label.into()), glyph));
         self
     }
 
@@ -727,7 +728,7 @@ impl Checkbox {
             disabled: false,
             look: CheckLook::Form,
             size: CheckSize::M,
-            label: label.into(),
+            label: crate::i18n::shared(label.into()),
             p: *p,
             on_toggle: None,
         }
@@ -1224,7 +1225,7 @@ impl PopUp {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
         PopUp {
             id: id.into(),
-            title: title.into(),
+            title: crate::i18n::shared(title.into()),
             min_width: pop_up_metrics::MIN_WIDTH,
             disabled: false,
             native: false,

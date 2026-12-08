@@ -42,7 +42,7 @@ impl MenuRow {
         MenuRow {
             id: id.into(),
             glyph: None,
-            title: title.into(),
+            title: crate::i18n::shared(title.into()),
             trailing: None,
             destructive: false,
             checked: false,

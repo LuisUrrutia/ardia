@@ -133,8 +133,16 @@ impl<'a> Chrome<'a> {
     }
 }
 
+pub fn display_title(tab: &Tab) -> String {
+    let title = tab.display_title();
+    if tab.own_title().is_empty() && title == "New Tab" {
+        return crate::i18n::tr(&title).to_owned();
+    }
+    title
+}
+
 pub fn tab_title(tab: &Tab) -> SharedString {
-    SharedString::from(tab.display_title())
+    SharedString::from(display_title(tab))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -300,7 +308,7 @@ impl TabHoverCard {
                             div()
                                 .text_size(px(crate::primitives::tokens::type_size::caption()))
                                 .text_color(p.text_tertiary)
-                                .child("This tab needs to reload"),
+                                .child(crate::i18n::t("This tab needs to reload")),
                         ),
                 )
             })

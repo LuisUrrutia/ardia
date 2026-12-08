@@ -124,6 +124,7 @@ struct MenuSyncKey {
     peek_bound: bool,
     active_reader: Option<ardia_ui::ReaderStatus>,
     peek_reader: Option<ardia_ui::ReaderStatus>,
+    locale: ardia_ui::i18n::Locale,
 }
 
 fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
@@ -159,13 +160,13 @@ pub struct Shell {
 }
 
 fn utility_title(kind: UtilityWindowKind) -> &'static str {
-    match kind {
+    ardia_ui::i18n::t(match kind {
         UtilityWindowKind::Settings => "Settings",
         UtilityWindowKind::Import => "Import",
         UtilityWindowKind::Onboarding => "Welcome to Ardia",
         UtilityWindowKind::Intro => "Ardia",
         UtilityWindowKind::PluginInspector => ardia_ui::plugins::inspector::TITLE,
-    }
+    })
 }
 
 impl Shell {
@@ -1053,6 +1054,7 @@ impl Shell {
             peek_bound,
             active_reader,
             peek_reader,
+            locale: ardia_ui::i18n::active(),
         };
         (key, command_window, on_top)
     }
@@ -1099,7 +1101,8 @@ impl Shell {
         let signature = native::titled_signature(&context, &titles)
             .wrapping_add(u64::from(on_top))
             .wrapping_add(native::marks_signature(&marks))
-            .wrapping_add(availability);
+            .wrapping_add(availability)
+            .wrapping_add(ardia_ui::i18n::active().index() << 48);
         let shortcuts = (!draws_its_own_menus).then(|| ardia_ui::keybindings::signature(&state));
         let signature = (signature, shortcuts);
         if self.menu_signature == Some(signature) {
@@ -1109,6 +1112,7 @@ impl Shell {
         let shortcuts_changed = self.menu_signature.is_none_or(|(_, old)| old != shortcuts);
         let mut bar = initial_bar.unwrap_or_else(|| native::menu_bar(&context));
         native::retitle(&mut bar, &titles);
+        localize_menus(&mut bar.menus);
         crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
         native::add_tile_pin_item(&mut bar, tile_pin);
         native::apply_marks(&mut bar, &marks);
@@ -1124,7 +1128,8 @@ impl Shell {
         if routes_undo {
             native::route_undo(&mut bar);
         }
-        let dock = ardia_engine::macos::dock_menu::dock_menu(&context);
+        let mut dock = ardia_engine::macos::dock_menu::dock_menu(&context);
+        localize_menus(std::slice::from_mut(&mut dock));
         match self.mode {
             ShellMode::Hosted => {
                 if let Err(problem) = bar.install() {
@@ -1152,6 +1157,31 @@ impl Shell {
 
     #[cfg(not(target_os = "macos"))]
     fn sync_menu(&mut self, _: &mut App) {}
+}
+
+#[cfg(target_os = "macos")]
+pub fn localize_menus(menus: &mut [ardia_engine::macos::menu::Menu]) {
+    use ardia_engine::macos::menu::MenuItem;
+    use ardia_ui::i18n::Locale;
+    if ardia_ui::i18n::active() == Locale::English {
+        return;
+    }
+    let localize = |title: &mut String| {
+        if let Some(found) = ardia_ui::i18n::lookup(ardia_ui::i18n::active(), title) {
+            *title = found.to_owned();
+        }
+    };
+    for menu in menus {
+        localize(&mut menu.title);
+        for item in &mut menu.items {
+            match item {
+                MenuItem::Command(command) => localize(&mut command.title),
+                MenuItem::Standard(standard) => localize(&mut standard.title),
+                MenuItem::Submenu(submenu) => localize_menus(std::slice::from_mut(submenu)),
+                MenuItem::Separator => {}
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -2504,6 +2534,7 @@ mod tests {
             peek_bound: false,
             active_reader: None,
             peek_reader: None,
+            locale: ardia_ui::i18n::Locale::English,
         };
         let key_on = super::MenuSyncKey {
             on_top: true,

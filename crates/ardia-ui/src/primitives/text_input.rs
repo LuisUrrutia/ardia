@@ -3293,8 +3293,8 @@ impl Render for TextInput {
         let shown = self.a11y_shown_text();
         let selection = self.a11y_selection();
         let role = self.a11y_role();
-        let placeholder = self.placeholder.clone();
-        let spoken = self.spoken_label().clone();
+        let placeholder = crate::i18n::shared(self.placeholder.clone());
+        let spoken = crate::i18n::shared(self.spoken_label().clone());
         let wraps = self.wraps();
         let line_height = if wraps {
             self.multiline_line_height
@@ -3619,7 +3619,10 @@ impl Element for InputLine {
         let style = input.style;
         let focused = input.focus.is_focused(window);
         let (shown, color) = if input.text.is_empty() {
-            (input.placeholder.clone(), style.placeholder)
+            (
+                crate::i18n::shared(input.placeholder.clone()),
+                style.placeholder,
+            )
         } else if input.secure {
             (SharedString::from(secure_display(&input.text)), style.text)
         } else {

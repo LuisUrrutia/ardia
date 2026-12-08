@@ -567,10 +567,13 @@ impl NativeBuilder {
             self.picks.insert(id.clone(), item.msgs.clone());
         }
         let symbol = item.symbol_name();
-        let mut native =
-            NativeMenuItem::new(&id, item.title.to_string(), symbol.as_deref().unwrap_or(""))
-                .enabled(enabled)
-                .checked(item.checked);
+        let mut native = NativeMenuItem::new(
+            &id,
+            crate::i18n::tr(&item.title),
+            symbol.as_deref().unwrap_or(""),
+        )
+        .enabled(enabled)
+        .checked(item.checked);
         if symbol.is_none()
             && let Some(color) = item.swatch
         {
@@ -589,7 +592,7 @@ impl NativeBuilder {
                 MenuEntry::Separator => out.push(NativeMenuItem::separator()),
                 MenuEntry::Header(title) => {
                     let id = self.id("header");
-                    out.push(NativeMenuItem::new(&id, title.to_string(), "").enabled(false));
+                    out.push(NativeMenuItem::new(&id, crate::i18n::tr(title), "").enabled(false));
                 }
                 MenuEntry::Item(item) => match &item.alternate {
                     None => {
@@ -635,7 +638,7 @@ impl NativeBuilder {
                     out.push(
                         NativeMenuItem::new(
                             &id,
-                            sub.title.to_string(),
+                            crate::i18n::tr(&sub.title),
                             symbol.as_deref().unwrap_or(""),
                         )
                         .enabled(sub.enabled && !sub.children.is_empty())

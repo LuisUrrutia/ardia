@@ -702,7 +702,7 @@ pub fn rule_sheet(
                         .text_size(px(type_size::caption()))
                         .line_height(px(line_height::caption()))
                         .text_color(p.text_secondary)
-                        .child("Website"),
+                        .child(crate::i18n::t("Website")),
                 )
                 .child(
                     crate::primitives::controls::field_box(&p)
@@ -723,7 +723,7 @@ pub fn rule_sheet(
                         .text_size(px(type_size::caption()))
                         .line_height(px(line_height::caption()))
                         .text_color(p.text_secondary)
-                        .child("Opens in"),
+                        .child(crate::i18n::t("Opens in")),
                 )
                 .child(engine_popup(
                     view,

@@ -110,7 +110,7 @@ impl TooltipView {
         let (fill, color) = native_tooltip_colors(dark);
         let wait = tooltip_reveal_after(LAST_TOOLTIP_SHOWN.with(Cell::get), now);
         TooltipView {
-            text,
+            text: crate::i18n::shared(text),
             fill,
             color,
             glass,
@@ -332,7 +332,7 @@ pub fn section_label(text: impl Into<SharedString>, p: &Palette) -> impl IntoEle
         .text_size(px(crate::primitives::tokens::type_size::caption()))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.text_tertiary)
-        .child(text.into())
+        .child(crate::i18n::shared(text.into()))
 }
 
 pub const TOOLTIP_PAD_X: f32 = 6.5;
@@ -370,7 +370,7 @@ pub fn tooltip_above_plate(text: impl Into<SharedString>, p: &Palette) -> gpui::
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.tooltip_text)
                 .whitespace_nowrap()
-                .child(text.into()),
+                .child(crate::i18n::shared(text.into())),
         )
 }
 
