@@ -2312,6 +2312,19 @@ Metal.
   the dim, two view trees at different depths, so one container cannot hold both without moving the +'s glass into
   the stage while search is up. That belongs with the bar container in the glass migration (G2), where the tabs
   circle and address capsule join the +. The rest of the bar keeps the custom Metal glass until then.
+- **The phone's search is a docked field over a material, like Safari and Spotlight.** On a phone without the
+  command bar (`docked` in `StagedTray`) the stage's card is only the field: one glass capsule (`SEARCH_DOCK_PLACE`:
+  16 pt side insets, `searchPanel.dockGap` 8 pt above the keyboard, corners `fieldHeight / 2`, the field's own fill
+  and edge dropped), so the morph engine grows the + or the address capsule straight into it and folds it back with
+  no change to its springs. That capsule is the scene's only glass. Behind it the dim carries a `SystemGlass` with
+  `backdrop`, a `UIBlurEffect(.systemThickMaterial)` that materializes and clears with the same effect spring
+  (`didMoveToWindow` runs a spring that was asked for before the view had a window, since the backdrop mounts with
+  the open). The suggestions and pins sit outside the card in `trayDocked`, above the field and on the material,
+  bottom-up so the best match is nearest the thumb: plain rows with hairline separators inset to the text, no
+  cards, and with an empty query one row of 52 pt pinned icons (the favicon at the app-icon corner, 22.37 %)
+  above them, hidden while typing. The list reveals with the stage's `rowsReveal` fade and leaves on a 0.28 s,
+  damping 1 spring (a short fade under Reduce Motion). The incognito switch in the field is the SF Symbol `eyes`
+  (`eyes.inverse` when on) at the mic's size and colour; `hat.and.glasses` isn't in the iOS 27 symbol set.
 - **Seen on the simulator** (an iPhone 18 Pro simulator on the Mac, iOS 27.0, 60 Hz, 2026-11-24), late frames
   against capture off (`none`), two runs each: a 14 s scroll of Wikipedia's Glass up and down 1,926 points 0.24 and
   0.36 % off, 0.72 and 0.84 % with the lens; a fling (the same page every 0.8 s, up to 9,400 points a second) 0.24

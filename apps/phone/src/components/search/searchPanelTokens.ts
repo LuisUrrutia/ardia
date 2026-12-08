@@ -5,6 +5,7 @@ export const searchPanel = {
   fieldHeight: browseLayout.searchFieldHeight,
   accessorySlot: controlSize.hitTarget,
   fieldInset: space.l,
+  dockGap: space.s,
   fieldLeading: space.xl,
   fieldTrailing: space.s,
   fieldEdge: stroke.chrome,

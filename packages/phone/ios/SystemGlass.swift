@@ -22,9 +22,11 @@ final class SystemGlassView: ExpoView {
   var incognito = false { didSet { if incognito != oldValue { restyle() } } }
   var tint: UIColor? { didSet { if tint != oldValue { restyle() } } }
   var interactive = false { didSet { if interactive != oldValue { restyle() } } }
+  var backdrop = false { didSet { if backdrop != oldValue { restyle() } } }
   var shown = true
   var shownMs: Double = 0
   private var effectShown = false
+  private var materializesOnWindow = false
   private var held: (frame: CGRect, radius: CGFloat)?
   private var emerging: UIViewPropertyAnimator?
 
@@ -51,11 +53,26 @@ final class SystemGlassView: ExpoView {
   func propsDidUpdate() {
     guard shown != effectShown else { return }
     effectShown = shown
-    let effect = shown ? makeEffect() : nil
-    guard shownMs > 0, window != nil else {
-      UIView.performWithoutAnimation { glass.effect = effect }
+    guard shownMs > 0 else {
+      UIView.performWithoutAnimation { glass.effect = shown ? makeEffect() : nil }
       return
     }
+    guard window != nil else {
+      materializesOnWindow = true
+      return
+    }
+    materialize()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil, materializesOnWindow else { return }
+    materializesOnWindow = false
+    materialize()
+  }
+
+  private func materialize() {
+    let effect = effectShown ? makeEffect() : nil
     UIView.animate(springDuration: Self.materialize, bounce: 0) { [glass] in glass.effect = effect }
   }
 
@@ -101,7 +118,8 @@ final class SystemGlassView: ExpoView {
     glass.effect = makeEffect()
   }
 
-  private func makeEffect() -> UIGlassEffect {
+  private func makeEffect() -> UIVisualEffect {
+    if backdrop { return UIBlurEffect(style: .systemThickMaterial) }
     let effect = UIGlassEffect(style: .regular)
     effect.tintColor = tint
     effect.isInteractive = interactive
@@ -118,6 +136,7 @@ public final class SystemGlassModule: Module {
       Prop("incognito") { (view: SystemGlassView, value: Bool?) in view.incognito = value ?? false }
       Prop("tint") { (view: SystemGlassView, value: UIColor?) in view.tint = value }
       Prop("interactive") { (view: SystemGlassView, value: Bool?) in view.interactive = value ?? false }
+      Prop("backdrop") { (view: SystemGlassView, value: Bool?) in view.backdrop = value ?? false }
       Prop("radius") { (view: SystemGlassView, value: Double?) in view.shape.radius = value.map { CGFloat($0) } }
       Prop("squareBottom") { (view: SystemGlassView, value: Bool?) in view.shape.squareBottom = value ?? false }
       Prop("shown") { (view: SystemGlassView, value: Bool?) in view.shown = value ?? true }
@@ -131,7 +150,7 @@ public final class SystemGlassModule: Module {
 
 extension UIView {
   func firstSystemGlass() -> SystemGlassView? {
-    if let glass = self as? SystemGlassView { return glass }
+    if let glass = self as? SystemGlassView, !glass.backdrop { return glass }
     for child in subviews {
       if let found = child.firstSystemGlass() { return found }
     }

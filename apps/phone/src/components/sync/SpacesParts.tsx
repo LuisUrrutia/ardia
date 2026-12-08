@@ -6,13 +6,16 @@ import { openRemote, opensRemotely } from "../../state/sync/actions";
 import { remoteTitle } from "../../state/sync/spaces";
 import type { PinnedTile, SyncedProfile } from "../../state/sync/store";
 import { copyLink, shareUrl } from "../../state/browse/tabMenus";
-import { capsule, Favicon, font, iconRoles, isSymbolName, screenReaderActions, space, spacesLayout, Symbol, useTheme, ActionButton, slopToReach, Tappable, usePressStyle, type MenuItem } from "../ui";
+import { capsule, Favicon, ink, font, iconRoles, isSymbolName, screenReaderActions, space, spacesLayout, Symbol, useTheme, ActionButton, slopToReach, Tappable, usePressStyle, type MenuItem } from "../ui";
 import type { Point } from "../../lib/menuPlace";
 import { actionWords, destinationWords } from "../../lib/sharedWords";
 
 const TILE_MIN_WIDTH = 72;
 const TILE_HEIGHT = 56;
 const TILE_HEIGHT_MAX = 72;
+const TILE_ICON_SLOT = 64;
+const APP_ICON_CORNER = 0.2237;
+const appIconRadius = (side: number) => side * APP_ICON_CORNER;
 export const SPACES_LARGE_TEXT = 1.5;
 
 export type PinOpener = (url: string, title: string, pinnedKey: string | null) => void;
@@ -41,7 +44,9 @@ export function pinnedFolderMenu(tile: PinnedTile, profileId: string, open: PinO
 
 const tileColumns = (width: number) => Math.max(1, Math.floor((width - space.l * 2 + space.s) / (TILE_MIN_WIDTH + space.s)));
 
-export type TileSpacing = { spacing: number; faceRadius: number };
+export type TileLook = { spacing: number; faceRadius?: number; fill?: string; icon?: number };
+
+const iconColumns = (width: number, look: TileLook & { icon: number }) => Math.max(1, Math.floor((width - look.spacing * 2 + look.spacing) / (Math.max(look.icon, TILE_ICON_SLOT) + look.spacing)));
 
 export function tilesHeight(count: number, width: number, fontScale: number, spacing: number = space.s): number {
   if (count <= 0) return 0;
@@ -51,19 +56,21 @@ export function tilesHeight(count: number, width: number, fontScale: number, spa
   return space.xs + space.s + rows * tile + (rows - 1) * spacing;
 }
 
-export function Tiles({ tiles, profileId, onFolder, onLink, open = opensRemote(profileId), spacing }: { tiles: PinnedTile[]; profileId: string; onFolder: (tile: PinnedTile, anchor: RefObject<ViewInstance | null>) => void; onLink: (url: string, title: string, at: Point | null, pinnedKey: string | null, from?: RefObject<ViewInstance | null>) => void; open?: PinOpener; spacing?: TileSpacing }) {
+export function Tiles({ tiles, profileId, onFolder, onLink, open = opensRemote(profileId), spacing }: { tiles: PinnedTile[]; profileId: string; onFolder: (tile: PinnedTile, anchor: RefObject<ViewInstance | null>) => void; onLink: (url: string, title: string, at: Point | null, pinnedKey: string | null, from?: RefObject<ViewInstance | null>) => void; open?: PinOpener; spacing?: TileLook }) {
   const { width, fontScale } = useWindowDimensions();
   const height = Math.min(TILE_HEIGHT * fontScale, TILE_HEIGHT_MAX);
   const titled = fontScale < SPACES_LARGE_TEXT;
-  const columns = tileColumns(width);
+  const icon = spacing?.icon;
+  const columns = icon ? iconColumns(width, { ...spacing!, icon }) : tileColumns(width);
   const rows: PinnedTile[][] = [];
-  for (let i = 0; i < tiles.length; i += columns) rows.push(tiles.slice(i, i + columns));
+  if (icon) rows.push(tiles.slice(0, columns));
+  else for (let i = 0; i < tiles.length; i += columns) rows.push(tiles.slice(i, i + columns));
   return (
     <View style={[styles.tiles, spacing ? { gap: spacing.spacing, paddingHorizontal: spacing.spacing } : null]}>
       {rows.map((row, index) => (
         <View key={index} style={[styles.tileRow, spacing ? { gap: spacing.spacing } : null]}>
           {row.map((tile) => (
-            <TileButton key={tile.key} tile={tile} height={height} titled={titled} faceRadius={spacing?.faceRadius} onFolder={onFolder} onLink={onLink} open={open} />
+            <TileButton key={tile.key} tile={tile} height={height} titled={titled} faceRadius={spacing?.faceRadius} faceFill={spacing?.fill} icon={icon} onFolder={onFolder} onLink={onLink} open={open} />
           ))}
           {Array.from({ length: columns - row.length }, (_, i) => (
             <View key={`gap${i}`} style={styles.tile} />
@@ -79,6 +86,8 @@ function TileButton({
   height,
   titled,
   faceRadius,
+  faceFill,
+  icon,
   onFolder,
   onLink,
   open,
@@ -87,6 +96,8 @@ function TileButton({
   height: number;
   titled: boolean;
   faceRadius?: number;
+  faceFill?: string;
+  icon?: number;
   onFolder: (tile: PinnedTile, anchor: RefObject<ViewInstance | null>) => void;
   onLink: (url: string, title: string, at: Point | null, pinnedKey: string | null, from?: RefObject<ViewInstance | null>) => void;
   open: PinOpener;
@@ -112,8 +123,8 @@ function TileButton({
       {...(folder ? {} : screenReaderActions([{ name: "longpress", run: () => onLink(tile.url, tile.title, null, tile.key, anchor) }]))}
       style={tileStyle}
     >
-      <View testID="spaceTileFace" style={[styles.tileFace, { height, backgroundColor: theme.groupFill }, faceRadius === undefined ? null : { borderRadius: faceRadius }]}>
-        {folder ? <Symbol name="folderFill" size={22} color={theme.secondaryLabel} /> : <Favicon iconUrl={null} pageUrl={tile.url} size={24} />}
+      <View testID="spaceTileFace" style={[styles.tileFace, { height, backgroundColor: faceFill ?? theme.groupFill }, faceRadius === undefined ? null : { borderRadius: faceRadius }, icon ? [styles.iconFace, { width: icon, height: icon, borderRadius: appIconRadius(icon) }, folder ? null : styles.iconFaceClear] : null]}>
+        {folder ? <Symbol name="folderFill" size={22} color={theme.secondaryLabel} /> : <Favicon iconUrl={null} pageUrl={tile.url} size={icon ?? 24} />}
       </View>
       {titled ? (
         <Text style={[font.caption, styles.medium, { color: theme.secondaryLabel }]} numberOfLines={1}>
@@ -187,6 +198,8 @@ const styles = StyleSheet.create({
   tiles: { gap: space.s, paddingHorizontal: space.l, paddingTop: space.xs, paddingBottom: space.s },
   tileRow: { flexDirection: "row", gap: space.s },
   tile: { flex: 1, alignItems: "center", gap: spacesLayout.tileGap },
+  iconFace: { alignSelf: "center", overflow: "hidden", borderCurve: "continuous" },
+  iconFaceClear: { backgroundColor: ink.clear },
   tileFace: { alignSelf: "stretch", borderRadius: spacesLayout.tileFaceRadius, alignItems: "center", justifyContent: "center" },
   switcherRow: { alignItems: "center", paddingTop: space.xs },
   switcherContent: { flexDirection: "row", alignItems: "center", paddingHorizontal: space.xs },
