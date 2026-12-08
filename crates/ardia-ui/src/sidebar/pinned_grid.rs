@@ -574,7 +574,7 @@ fn tile(
         ghost.art = Some(drag::GhostArt::Mosaic(
             folders::mosaic_rows(members)
                 .into_iter()
-                .map(|row| row.iter().map(|t| c.favicon(t)).collect())
+                .map(|row| row.iter().map(|t| c.pinned_favicon(t)).collect())
                 .collect(),
         ));
         (
@@ -986,7 +986,7 @@ fn folder_tile(
         ghost.art = Some(drag::GhostArt::Mosaic(
             folders::mosaic_rows(members)
                 .into_iter()
-                .map(|row| row.iter().map(|t| c.favicon(t)).collect())
+                .map(|row| row.iter().map(|t| c.pinned_favicon(t)).collect())
                 .collect(),
         ));
         (

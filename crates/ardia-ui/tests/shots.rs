@@ -793,11 +793,17 @@ mod mac {
 
     fn shoot_a_pinned_tile_on_a_sign_in_page() {
         let sign_in = "https://accounts.example/signin";
-        let icons = [[38, 132, 255, 255], [22, 163, 74, 255], [234, 88, 12, 255]];
+        let icons = [
+            [38, 132, 255, 255],
+            [22, 163, 74, 255],
+            [234, 88, 12, 255],
+            [147, 51, 234, 255],
+            [219, 39, 119, 255],
+        ];
         for appearance in ["light", "dark"] {
             let mut tabs: Vec<TabId> = Vec::new();
             let mut shot = Shot::open(|host, window| {
-                tabs = titled_tabs(host, window, 4);
+                tabs = titled_tabs(host, window, icons.len() + 1);
                 host.dispatch(Action::UpdateSettings {
                     patch: SettingsPatch::new().set("appearance", appearance),
                     from_sync: false,
@@ -810,21 +816,31 @@ mod mac {
                 }
                 host.set_page_favicon(sign_in, flat_icon([120, 120, 120, 255], true));
             });
-            for tab in &tabs[..3] {
+            for tab in &tabs[..icons.len()] {
                 shot.act(Action::SetPin {
                     tab: tab.clone(),
                     pin: Some(ardia_state::model::TabPin::TILE),
                 });
             }
-            shot.act(Action::UpdatePage {
-                tab: tabs[1].clone(),
-                update: ardia_state::actions::PageUpdate {
-                    url: Some(sign_in.to_owned()),
-                    title: Some("Sign in".to_owned()),
-                    ..Default::default()
-                },
+            shot.act(Action::AddToTileFolder {
+                tabs: tabs[4..icons.len()].to_vec(),
+                onto: tabs[3].clone(),
+                before: None,
             });
-            shot.save(&format!("pinned-tile-sign-in-{appearance}"), 0, 200);
+            shot.act(Action::ActivateTab {
+                tab: tabs[icons.len()].clone(),
+            });
+            for redirected in [&tabs[1], &tabs[4]] {
+                shot.act(Action::UpdatePage {
+                    tab: redirected.clone(),
+                    update: ardia_state::actions::PageUpdate {
+                        url: Some(sign_in.to_owned()),
+                        title: Some("Sign in".to_owned()),
+                        ..Default::default()
+                    },
+                });
+            }
+            shot.save(&format!("pinned-tile-sign-in-{appearance}"), 0, 260);
         }
     }
 
