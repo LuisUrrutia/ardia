@@ -321,6 +321,36 @@ fn check_start(name: &str, t: i64, batches: Vec<Value>, keep: &[i64]) {
     check_start_step(name, t, batches, keep, false, None);
 }
 
+fn check_start_keys(name: &str, t: i64, batches: Vec<Value>, keep: &[(i64, &[usize])]) {
+    let mut state = state_with(batches);
+    let at_of: std::collections::HashMap<i64, i64> =
+        map_batches(&state, |b| (b.id, b.at)).into_iter().collect();
+    let prefix_of: std::collections::HashMap<i64, String> =
+        map_batches(&state, |b| (b.id, b.p.clone()))
+            .into_iter()
+            .collect();
+    let before = state.applying.clone();
+    run_start(&mut state, t, later());
+    let wanted: Vec<(i64, Vec<String>, i64)> = keep
+        .iter()
+        .map(|&(id, ks)| {
+            (
+                id,
+                ks.iter()
+                    .map(|&i| format!("{}{i:02}", prefix_of[&id]))
+                    .collect(),
+                at_of[&id],
+            )
+        })
+        .collect();
+    assert_eq!(batch_summary(&state), wanted, "{name}");
+    assert_eq!(
+        reload_batches(&state, before.as_ref()),
+        state.applying,
+        "{name} reload"
+    );
+}
+
 #[test]
 fn refusing_repeated_and_failed_write_ahead_batches_stay_bounded() {
     let mut h = Harness::new(None);
@@ -533,7 +563,7 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
     let b = |id, at, ks, fl| batch(id, "kv:", "earlier", at, ks, "new", fl);
     let bp = |id, p, at, ks, fl| batch(id, p, "earlier", at, ks, "new", fl);
 
-    check_start_step(
+    check_start_keys(
         "distinct steps kept and repeats dropped",
         t,
         vec![
@@ -543,9 +573,7 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
             failed_batch(13, "an-earlier-launch", &[0, 1, 2, 3], "new"),
             failed_batch(14, LAUNCH, &[0, 1], "new"),
         ],
-        &[11, 12, 13, 14],
-        true,
-        None,
+        &[(11, &[0, 1, 2]), (12, &[1]), (13, &[1, 3]), (14, &[0, 1])],
     );
     check_start(
         "recent recovered kept when 48h expires",
@@ -559,18 +587,18 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
         vec![b(1, t - 48 * H, &[0], "f"), b(2, t - H, &[0], "f")],
         &[2],
     );
-    check_start(
-        "interleaved same-prefix batches keep order",
+    check_start_keys(
+        "interleaved unrecovered repeat of an unchanged step is dropped",
         t,
         vec![
             b(1, t - 2 * H, &[0], "f"),
             b(2, t - H, &[1], "f"),
             b(3, t - H + 1_000, &[0], "f"),
         ],
-        &[1, 2, 3],
+        &[(1, &[0]), (2, &[1])],
     );
-    check_start(
-        "adjacent repeats after intervening batch collapse in place",
+    check_start_keys(
+        "unrecovered repeats after an intervening batch drop to the first step",
         t,
         vec![
             b(1, t - 20 * H, &[0], "f"),
@@ -578,13 +606,13 @@ fn start_applying_compaction_dedupe_and_retention_cases() {
             b(3, t - H, &[0], "f"),
             b(4, t - H + 1_000, &[0], "f"),
         ],
-        &[1, 2, 4],
+        &[(1, &[0]), (2, &[1])],
     );
-    check_start(
-        "overlapping unrecovered batches keep original deadlines",
+    check_start_keys(
+        "overlapping unrecovered batches keep original deadlines and only new steps",
         t,
         vec![b(1, t - 23 * H, &[0, 1], "f"), b(2, t - H, &[0, 2], "f")],
-        &[1, 2],
+        &[(1, &[0, 1]), (2, &[2])],
     );
     check_start_step(
         "newer recovered keeps full 24h window",
@@ -748,5 +776,89 @@ fn compact_earlier_applying_expires_old_recovered_batches_before_deduping() {
     assert_eq!(
         map_batches(&state, |b| (b.id, b.at)),
         vec![(2, t - 2 * H), (3, t - H), (4, t - 48 * H)]
+    );
+}
+
+fn growing_failed_batches(count: usize, first_keys: usize) -> Vec<Value> {
+    (0..count)
+        .map(|n| {
+            let keys: Vec<usize> = (0..first_keys + n).collect();
+            failed_batch(now() - 10_000 + n as i64, "an-earlier-launch", &keys, "new")
+        })
+        .collect()
+}
+
+#[test]
+fn earlier_launch_batches_repeating_a_growing_failing_set_keep_one_step_per_key_change() {
+    let mut state = state_with(growing_failed_batches(60, 5));
+    let bloated = held_steps(&state);
+    run_start(&mut state, now(), later());
+    assert_eq!(bloated, (5..65).sum::<usize>());
+    assert_eq!(held_steps(&state), 64);
+    assert_eq!(
+        map_batches(&state, |b| b.k.len()),
+        std::iter::once(5)
+            .chain(std::iter::repeat_n(1, 59))
+            .collect::<Vec<_>>()
+    );
+
+    let mut migrated = state_with(growing_failed_batches(60, 5));
+    assert_eq!(
+        compact_earlier_applying(&mut migrated, now()),
+        (bloated - 64) as u64
+    );
+    assert_eq!(batch_summary(&migrated), batch_summary(&state));
+    assert!(
+        map_batches(&migrated, |b| b.cut.is_none())
+            .into_iter()
+            .all(|none| none)
+    );
+    let before = state_with(growing_failed_batches(60, 5)).applying;
+    assert_eq!(reload_batches(&state, before.as_ref()), state.applying);
+}
+
+#[test]
+fn earlier_launch_per_key_compaction_keeps_changed_steps_and_flags_apart() {
+    let t = now();
+    let b = |id, ks: &[usize], to, fl| batch(id, "kv:", "earlier", t - 10 * H + id, ks, to, fl);
+    let mut state = state_with(vec![
+        b(1, &[0, 1], "new", "f"),
+        b(2, &[0, 1, 2], "other", "f"),
+        b(3, &[0, 1, 2], "other", "o"),
+        b(4, &[0, 1, 2, 3], "other", "f"),
+        b(5, &[0, 1, 2, 3], "new", "f"),
+    ]);
+    run_start(&mut state, t, later());
+    let keys = |ks: &[usize]| ks.iter().map(|&i| key(i)).collect::<Vec<_>>();
+    assert_eq!(
+        map_batches(&state, |b| (b.id, b.k.keys().cloned().collect::<Vec<_>>())),
+        vec![
+            (1, keys(&[0, 1])),
+            (2, keys(&[0, 1, 2])),
+            (3, keys(&[0, 1, 2])),
+            (4, keys(&[0, 1, 2, 3])),
+            (5, keys(&[0, 1, 2, 3])),
+        ]
+    );
+    let mut repeated = state_with(vec![
+        b(1, &[0, 1], "new", "f"),
+        b(2, &[0, 1, 2], "other", "f"),
+        b(3, &[0, 1, 2, 3], "other", "f"),
+        b(4, &[1], "new", "rf"),
+        b(5, &[1], "new", "f"),
+    ]);
+    run_start(&mut repeated, t, later());
+    assert_eq!(
+        map_batches(&repeated, |b| (
+            b.id,
+            b.k.keys().cloned().collect::<Vec<_>>()
+        )),
+        vec![
+            (1, keys(&[0, 1])),
+            (2, keys(&[0, 1, 2])),
+            (3, keys(&[3])),
+            (4, keys(&[1])),
+            (5, keys(&[1])),
+        ]
     );
 }
