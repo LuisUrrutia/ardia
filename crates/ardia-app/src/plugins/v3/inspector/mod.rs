@@ -52,7 +52,9 @@ pub fn run(manager: &Arc<Manager>, action: InspectorAction) -> Result<(), String
         InspectorAction::Reload(id) => manager.reload_timed(&id).map(|_| ()),
         InspectorAction::Disable(id) => {
             manager.set_grant(&id, AccessToggle::Enabled, false)?;
-            manager.reconcile(&id)
+            let reconciled = manager.reconcile(&id);
+            manager.notify_changed();
+            reconciled
         }
         InspectorAction::Kill {
             plugin,
