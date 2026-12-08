@@ -480,7 +480,12 @@ so writing them moves no key.
 
 `engine/patches/series.py` does everything with it:
 
-- `apply`: applies the series to the tree, skipping what is applied. Step 4 doesn't use it any more:
+- `apply`: applies the series to the tree, skipping what is applied. With a base that holds `.ardia-series-target` (every
+  `capture-base` writes one), on every platform, a patch counts as applied when each of its files equals the series
+  rebuilt from the base at that patch or any later one, so a patch whose context a later patch rewrote
+  (`chromium-devtools-control-token` under `chromium-drag-always-ends`) still reads as applied, and a base the series
+  no longer applies to refuses `apply` (#3480); without one, only the reverse `git apply` / `patch` probe decides. Step 4
+  doesn't use it any more:
   `apply-chromium-patches.sh` checks the tree (`sync_tree.py --preflight`), captures the base and then runs
   `scripts/engine/ci/sync_tree.py`. Engine CI and `scripts/agent/engine-build` run `sync_tree.py` alone, without
   `capture-base` (requiring a matching `.ardia-series-target` in the base so a missing or wrong-target base is refused

@@ -247,8 +247,8 @@ def reached_after(states, index, live):
 def cmd_apply(args):
     steps = read_series()
     final_applied = set()
-    if TARGET_OS == "linux" and os.path.isfile(os.path.join(BASE, '.ardia-series-target')):
-        with tempfile.TemporaryDirectory(prefix="ac-linux-applied-") as scratch:
+    if os.path.isfile(os.path.join(BASE, '.ardia-series-target')):
+        with tempfile.TemporaryDirectory(prefix="ac-series-applied-") as scratch:
             states = {}
 
             def note_states(index, step, out):
@@ -479,7 +479,7 @@ def main():
     if args.command in ("check", "capture-base", "materialize"):
         refuse_live_base_for_scratch_tree()
     guard_writes(args)
-    if args.command in ("check", "capture-base", "materialize") or (args.command == "apply" and TARGET_OS == "linux"):
+    if args.command in ("apply", "check", "capture-base", "materialize"):
         marker = pathlib.Path(BASE, '.ardia-series-target')
         if marker.exists():
             try:

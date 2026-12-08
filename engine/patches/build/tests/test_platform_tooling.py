@@ -442,6 +442,23 @@ cp "$here/../external.h" "$src/shared/external.h"
         self.run_command('check', platform='mac')
         self.assertIn('already applied mac.patch', self.run_command('apply', platform='mac').stdout)
 
+    def test_a_patch_whose_context_a_later_patch_rewrote_reads_as_applied_on_mac(self):
+        (self.tree / 'value').write_text('a\nb\nc\nd\ne\nf\ng\n')
+        for unused in ('mac.patch', 'linux.patch'):
+            (self.here / unused).unlink()
+        (self.here / 'first.patch').write_text('--- a/value\n+++ b/value\n@@ -1,5 +1,5 @@\n a\n b\n-c\n+c1\n d\n e\n')
+        (self.here / 'second.patch').write_text('--- a/value\n+++ b/value\n@@ -3,3 +3,4 @@\n c1\n d\n+x\n e\n')
+        (self.here / 'series').write_text('chromium first.patch mac\nchromium second.patch mac\n')
+        self.run_command('capture-base', platform='mac')
+        self.run_command('apply', platform='mac')
+        patched = 'a\nb\nc1\nd\nx\ne\nf\ng\n'
+        self.assertEqual((self.tree / 'value').read_text(), patched)
+        again = self.run_command('apply', platform='mac')
+        self.assertIn('already applied first.patch', again.stdout)
+        self.assertIn('already applied second.patch', again.stdout)
+        self.assertEqual((self.tree / 'value').read_text(), patched)
+        self.run_command('check', platform='mac')
+
     def test_mac_selection_and_separate_default_base(self):
         self.run_command('capture-base', platform='mac')
         self.run_command('apply', platform='mac')
