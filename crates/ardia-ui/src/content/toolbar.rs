@@ -1151,7 +1151,7 @@ fn action_button(
     div()
         .id(SharedString::from(action_selector.clone()))
         .debug_selector(move || action_selector)
-        .a11y_button(action.title.clone())
+        .a11y_raw(crate::primitives::a11y::Role::Button, action.title.clone())
         .aria_disabled(!action.enabled)
         .relative()
         .flex_none()

@@ -125,7 +125,7 @@ impl RenderOnce for MenuRow {
         div().px(px(panel::ROW_INSET)).child(
             keyboard_only(div().id(self.id), &focus)
                 .debug_selector(move || selector)
-                .a11y(Role::MenuItem, title)
+                .a11y_raw(Role::MenuItem, title)
                 .aria_disabled(self.disabled)
                 .min_h(px(panel::ROW_HEIGHT))
                 .when(self.disabled, |this| {
