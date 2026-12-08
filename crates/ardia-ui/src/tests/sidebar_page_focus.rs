@@ -292,7 +292,7 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "switching profiles asks the engine to focus the new profile's page: {asks:?}"
     );
 
-    let _chrome_control = focus_chrome_control(&browser, cx);
+    drop_keys(&browser, cx);
     assert!(!page_holds_focus(&browser, cx, &work_tab));
     let asks_before_same = browser.host.page_focus_asks().len();
     press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
@@ -308,13 +308,13 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "clicking the already-active profile dot asks the engine to focus its page: {asks:?}"
     );
 
-    let _chrome_control = focus_chrome_control(&browser, cx);
+    drop_keys(&browser, cx);
     press(&browser, cx, dot_selector(&home), 6.0, MouseButton::Left);
     frames(&browser, cx, retry);
     assert_eq!(browser.active(), home_tab);
     assert!(
         page_holds_focus(&browser, cx, &home_tab),
-        "switching profiles via the footer moves keyboard focus to the new page even from a focused chrome control"
+        "switching profiles via the footer moves keyboard focus to the new page when nothing holds it"
     );
 
     open_tab_rename(&browser, cx, &home_tab);
@@ -390,13 +390,12 @@ fn run_command(browser: &Browser, cx: &mut TestAppContext, command: String) {
     cx.run_until_parked();
 }
 
-fn focus_chrome_control(browser: &Browser, cx: &mut TestAppContext) -> gpui::FocusHandle {
-    let chrome_control = cx.update(|cx| cx.focus_handle().tab_stop(true));
+fn drop_keys(browser: &Browser, cx: &mut TestAppContext) {
     browser
         .handle
-        .update(cx, |_, window, cx| window.focus(&chrome_control, cx))
+        .update(cx, |_, window, cx| window.blur(cx))
         .expect("the window is open");
-    chrome_control
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -441,7 +440,7 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
     let empty = create(&browser, cx, "Empty");
     let retry = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 4;
 
-    let _chrome_control = focus_chrome_control(&browser, cx);
+    drop_keys(&browser, cx);
     run_command(&browser, cx, format!("switchProfile:{}", home.as_str()));
     frames(&browser, cx, retry);
     assert_eq!(browser.active(), home_tab);
@@ -450,7 +449,7 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
         "a profile shortcut or command hands keyboard focus to the new profile's page"
     );
 
-    let _chrome_control = focus_chrome_control(&browser, cx);
+    drop_keys(&browser, cx);
     browser.act(
         cx,
         Action::SwitchProfile {
@@ -486,7 +485,7 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
         "switching back from a profile without pages hands keyboard focus to the shown page"
     );
 
-    let _chrome_control = focus_chrome_control(&browser, cx);
+    drop_keys(&browser, cx);
     run_command(&browser, cx, format!("switchProfile:{}", work.as_str()));
     frames(&browser, cx, retry);
     assert!(

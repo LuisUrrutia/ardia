@@ -1998,23 +1998,18 @@ impl BrowserWindowView {
         }
     }
 
-    fn modal_holds_keys(&self) -> bool {
-        let key = self.window_id.as_str();
-        self.confirm_close
-            || self.host.extension_install(&self.window_id).is_some()
-            || self.host.pin_dialog_open(&self.window_id)
-            || crate::sidebar::tab_switcher::is_open(key)
-            || crate::sidebar::search_tabs::is_open(key)
-            || crate::sidebar::icon_picker::is_open(key)
-    }
-
     fn hover_field_may_take_focus(&self, window: &Window, cx: &App) -> bool {
         let key = self.window_id.as_str();
         let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
             || self.ui.rename.is_some()
             || self.ui.menu.is_some()
+            || self.confirm_close
             || self.state.shown_peek(key).is_some()
-            || self.modal_holds_keys()
+            || self.host.extension_install(&self.window_id).is_some()
+            || self.host.pin_dialog_open(&self.window_id)
+            || crate::sidebar::tab_switcher::is_open(key)
+            || crate::sidebar::search_tabs::is_open(key)
+            || crate::sidebar::icon_picker::is_open(key)
             || crate::window::hover_hold::hover_held(key);
         let keys_free = match window.focused(cx) {
             None => true,
@@ -2059,16 +2054,12 @@ impl BrowserWindowView {
                         .as_ref()
                         .is_some_and(|wait| wait.tab == *tab))
         });
-        let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
-            || self.ui.menu.is_some()
+        if page_has_keys
+            || !self.chrome_free_for_page(window, cx)
+            || (self.panel.is_open() && !self.panel.is_hero())
             || self.state.shown_peek(self.window_id.as_str()).is_some()
-            || self.modal_holds_keys()
-            || self.people.read(cx).is_open()
-            || self
-                .state
-                .window(self.window_id.as_str())
-                .is_none_or(|browser| browser.chrome.popover.is_some());
-        if page_has_keys || overlay_holds_keys {
+            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
             return;
         }
         ardia_telemetry::counts::count("page_focus_returns_after_profile_switch");
