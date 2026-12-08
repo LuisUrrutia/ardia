@@ -374,7 +374,7 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   assert.match(summary, /PASS  command bar: Ctrl\+T over the page opened the command bar over it, covering 66000 of the page's pixels \(wayland-command-bar\.png\)/);
   assert.match(summary, /PASS  command bar: Escape closed it and the page shows whole again \(wayland-command-bar-closed\.png\)/);
   assert.ok(existsSync(join(out, "wayland-menu.png")) && existsSync(join(out, "wayland-menu-closed.png")));
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, "look.json"), "utf8")), grainLook(1));
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "look.json"), "utf8")), grainLook(0));
   assert.match(summary, /PASS  grain: a theme with grain 1 textures the 216x270 sidebar box at \(12,550\) at \d+\.\d\d levels between neighbouring pixels, against 0\.00 at grain 0 \(wayland-sidebar-flat\.png, wayland-sidebar-grain\.png\)/);
   assert.ok(existsSync(join(out, "wayland-sidebar-flat.png")) && existsSync(join(out, "wayland-sidebar-grain.png")));
   assert.match(summary, /PASS  \/proc maps: the browser process \d+ maps only the packaged libwayland-client\.so\.0/);

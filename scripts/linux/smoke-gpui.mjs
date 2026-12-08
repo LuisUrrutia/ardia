@@ -30,8 +30,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
        text exactly once, a right-click on the sidebar opens its context menu over the page and Escape shows
        the page through that area again (wayland-menu.png, wayland-menu-closed.png), with New Tab set to the
        command bar Ctrl+T over the page shows the bar over it and Escape shows the whole page again
-       (wayland-command-bar.png, wayland-command-bar-closed.png), a flat theme with grain 1 set through
-       profiles.setLook textures the sidebar where grain 0 leaves it smooth (wayland-sidebar-flat.png,
+       (wayland-command-bar.png, wayland-command-bar-closed.png), a flat theme set through
+       profiles.setLook textures the sidebar at grain 1 and leaves it smooth at grain 0 (wayland-sidebar-flat.png,
        wayland-sidebar-grain.png), and the browser process maps only the packaged lib/ardia/libwayland-client.so.0
      - the packaged features (scripts/verify-packaged-features.mjs, in this same launch): content blocking answers
        Settings, uBlock Origin blocks an ad request, Settings › Updates is set up, Settings copy names no other
@@ -1192,10 +1192,10 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
         await waitTick(200);
       }
     };
+    await setLook(grainLook(1));
+    const grainy = await settle("wayland-sidebar-grain.png", (measured) => measured >= GRAIN_MIN_TEXTURE);
     await setLook(grainLook(0));
     const flat = await settle("wayland-sidebar-flat.png", (measured) => measured < GRAIN_MIN_TEXTURE);
-    await setLook(grainLook(1));
-    const grainy = await settle("wayland-sidebar-grain.png", (measured) => measured - flat >= GRAIN_MIN_TEXTURE);
     const where = `the ${grainBox.width}x${grainBox.height} sidebar box at (${grainBox.x},${grainBox.y})`;
     if (grainy - flat < GRAIN_MIN_TEXTURE) throw new Error(`grain: a theme with grain 1 left ${where} at ${grainy.toFixed(2)} levels between neighbouring pixels, against ${flat.toFixed(2)} at grain 0, under the ${GRAIN_MIN_TEXTURE} more the grain draws (wayland-sidebar-flat.png, wayland-sidebar-grain.png)`);
     results.push(`PASS  grain: a theme with grain 1 textures ${where} at ${grainy.toFixed(2)} levels between neighbouring pixels, against ${flat.toFixed(2)} at grain 0 (wayland-sidebar-flat.png, wayland-sidebar-grain.png)`);
