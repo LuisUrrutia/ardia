@@ -365,6 +365,16 @@ pub(crate) enum WorkerMsg {
         event: Arc<str>,
         payload: String,
     },
+    ScheduleTimer {
+        epoch: Epoch,
+        id: u64,
+        delay_ms: u64,
+        repeat: bool,
+    },
+    CancelTimer {
+        epoch: Epoch,
+        id: u64,
+    },
     SetPalette(Arc<ThemePalette>),
     Barrier(SyncSender<()>),
     Shutdown,
@@ -382,6 +392,19 @@ impl HostLink {
             call,
             outcome,
         })
+    }
+
+    pub fn schedule_timer(&self, epoch: Epoch, id: u64, delay_ms: u64, repeat: bool) -> bool {
+        self.queue.send(WorkerMsg::ScheduleTimer {
+            epoch,
+            id,
+            delay_ms,
+            repeat,
+        })
+    }
+
+    pub fn cancel_timer(&self, epoch: Epoch, id: u64) -> bool {
+        self.queue.send(WorkerMsg::CancelTimer { epoch, id })
     }
 
     pub fn emit(&self, module: &Arc<str>, event: &Arc<str>, payload: String) -> bool {
@@ -640,6 +663,8 @@ impl ShellRuntime {
                     event_seq: 0,
                     next_revision: 0,
                     retired_revisions: 0,
+                    timers: BTreeMap::new(),
+                    timer_origin: Instant::now(),
                 }
                 .run(rx)
             })
@@ -838,6 +863,16 @@ struct Worker {
     event_seq: u64,
     next_revision: u64,
     retired_revisions: usize,
+    timers: BTreeMap<u64, TimerEntry>,
+    timer_origin: Instant,
+}
+
+const MAX_TIMERS: usize = 4096;
+const MIN_INTERVAL_MS: u64 = 4;
+
+struct TimerEntry {
+    deadline: Instant,
+    interval: Option<Duration>,
 }
 
 fn coalesce<T: Carried>(batch: Vec<T>) -> Vec<T> {
@@ -951,43 +986,111 @@ impl Worker {
         self.pending_render.entry(view).or_insert(stamp);
     }
 
+    fn next_timer_deadline(&self) -> Option<Instant> {
+        self.timers.values().map(|entry| entry.deadline).min()
+    }
+
+    fn fire_due_timers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<u64> = self
+            .timers
+            .iter()
+            .filter_map(|(&id, entry)| (entry.deadline <= now).then_some(id))
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        for id in due {
+            let Some(entry) = self.timers.remove(&id) else {
+                continue;
+            };
+            if let Some(interval) = entry.interval {
+                self.timers.insert(
+                    id,
+                    TimerEntry {
+                        deadline: Instant::now() + interval,
+                        interval: Some(interval),
+                    },
+                );
+            }
+            let now_ms = self.timer_origin.elapsed().as_secs_f64() * 1000.0;
+            let outcome = self
+                .engine
+                .as_mut()
+                .map(|engine| engine.fire_timer(id, now_ms));
+            if let Some(outcome) = outcome {
+                match outcome {
+                    Ok(failures) => {
+                        for (owner, error) in failures {
+                            match owner {
+                                Some(view) => self.fail_view(view, error),
+                                None => self.fail_all(error),
+                            }
+                        }
+                    }
+                    Err(error) => self.fail_all(error),
+                }
+            }
+        }
+        self.after_turn(&None);
+    }
+
     fn run(mut self, rx: Receiver<Queued>) {
         let _closes = ClosesBudget(Arc::clone(&self.budget));
         let mut batch = Vec::with_capacity(MAX_BATCH);
-        while let Ok(first) = rx.recv() {
-            if matches!(first.message, WorkerMsg::Event { .. }) {
-                self.pending_events.fetch_sub(1, Ordering::AcqRel);
-            }
-            batch.push(first);
-            while batch.len() < MAX_BATCH
-                && let Ok(next) = rx.try_recv()
-            {
-                if matches!(next.message, WorkerMsg::Event { .. }) {
+        loop {
+            let received = match self.next_timer_deadline() {
+                Some(deadline) => {
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    match rx.recv_timeout(wait) {
+                        Ok(first) => Some(first),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None => match rx.recv() {
+                    Ok(first) => Some(first),
+                    Err(_) => break,
+                },
+            };
+            let mut running = true;
+            if let Some(first) = received {
+                if matches!(first.message, WorkerMsg::Event { .. }) {
                     self.pending_events.fetch_sub(1, Ordering::AcqRel);
                 }
-                batch.push(next);
-            }
-            let mut running = true;
-            let mut last: Option<DispatchStamp> = None;
-            for queued in coalesce(std::mem::take(&mut batch)) {
-                let Queued {
-                    stamp,
-                    held,
-                    message,
-                } = queued;
-                if let Some(previous) = last.take()
-                    && previous != stamp
+                batch.push(first);
+                while batch.len() < MAX_BATCH
+                    && let Ok(next) = rx.try_recv()
                 {
-                    self.after_turn(&previous);
+                    if matches!(next.message, WorkerMsg::Event { .. }) {
+                        self.pending_events.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    batch.push(next);
                 }
-                running = self.deliver(&stamp, |worker| worker.handle(message));
-                drop(held);
-                last = Some(stamp);
-                if !running {
-                    break;
+                let mut last: Option<DispatchStamp> = None;
+                for queued in coalesce(std::mem::take(&mut batch)) {
+                    let Queued {
+                        stamp,
+                        held,
+                        message,
+                    } = queued;
+                    if let Some(previous) = last.take()
+                        && previous != stamp
+                    {
+                        self.after_turn(&previous);
+                    }
+                    running = self.deliver(&stamp, |worker| worker.handle(message));
+                    drop(held);
+                    last = Some(stamp);
+                    if !running {
+                        break;
+                    }
                 }
+                self.after_turn(&last.flatten());
             }
-            self.after_turn(&last.flatten());
+            if running {
+                self.fire_due_timers();
+            }
             for barrier in self.barriers.drain(..) {
                 let _ = barrier.send(());
             }
@@ -1005,6 +1108,7 @@ impl Worker {
             let engine = self.factory.create(env)?;
             self.stats.engine_starts.fetch_add(1, Ordering::Relaxed);
             self.loaded.clear();
+            self.timers.clear();
             self.retired_revisions = 0;
             for record in self.views.values_mut() {
                 record.mounted = false;
@@ -1138,6 +1242,35 @@ impl Worker {
                     }
                 }
             }
+            WorkerMsg::ScheduleTimer {
+                epoch,
+                id,
+                delay_ms,
+                repeat,
+            } => {
+                if epoch == self.epoch
+                    && (self.timers.contains_key(&id) || self.timers.len() < MAX_TIMERS)
+                {
+                    let effective_ms = if repeat {
+                        delay_ms.max(MIN_INTERVAL_MS)
+                    } else {
+                        delay_ms
+                    };
+                    let delay = Duration::from_millis(effective_ms);
+                    self.timers.insert(
+                        id,
+                        TimerEntry {
+                            deadline: Instant::now() + delay,
+                            interval: repeat.then_some(delay),
+                        },
+                    );
+                }
+            }
+            WorkerMsg::CancelTimer { epoch, id } => {
+                if epoch == self.epoch {
+                    self.timers.remove(&id);
+                }
+            }
             WorkerMsg::SetPalette(palette) => {
                 self.cache.set_palette(palette);
                 let live: Vec<ViewId> = self
@@ -1199,6 +1332,7 @@ impl Worker {
             .collect();
         self.engine = None;
         self.loaded.clear();
+        self.timers.clear();
         self.retired_revisions = 0;
         self.pending_render.clear();
         for record in self.views.values_mut() {

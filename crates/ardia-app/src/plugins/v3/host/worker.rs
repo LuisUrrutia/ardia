@@ -4,18 +4,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ardia_shell::{
-    DirectorySource, HostEmitter, HostModule, RuntimeConfig, ShellRuntime, Signature,
+    DirectorySource, EngineLimits, HostEmitter, HostModule, RuntimeConfig, ShellRuntime, Signature,
 };
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::{PluginCtx, STOPPED, number_arg, text_arg};
+use super::{PluginCtx, STOPPED, number_arg, text_arg, worker_modules};
 use crate::plugins::v3::manifest::valid_entry;
 
 pub const MODULE: &str = "ardia/worker";
 pub const SELF_MODULE: &str = "ardia/worker/self";
 pub const MAX_WORKERS: usize = 8;
-pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const WORKER_MEMORY_BYTES: usize = 512 * 1024 * 1024;
+pub const WORKER_TURN_BUDGET: Duration = Duration::from_secs(10);
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -120,7 +122,15 @@ fn self_module(ctx: &Arc<PluginCtx>, id: u64) -> HostModule {
 
 fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> {
     let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(ctx.dir.clone())))
+        .limits(EngineLimits {
+            memory_bytes: WORKER_MEMORY_BYTES,
+            turn_budget: WORKER_TURN_BUDGET,
+            ..EngineLimits::default()
+        })
         .host_module(self_module(ctx, id));
+    for module in worker_modules(ctx) {
+        config = config.host_module(module);
+    }
     config.thread_name = format!("ardia-plugin-worker-{}", ctx.id);
     let runtime = ShellRuntime::spawn(config).map_err(|error| error.message)?;
     if let Err(error) = runtime.load_blocking(entry, LOAD_TIMEOUT) {

@@ -2,6 +2,7 @@ pub mod browser;
 pub mod cdp;
 pub mod chrome;
 pub mod clipboard;
+pub mod engine;
 pub mod extensions;
 pub mod fs;
 pub mod fs_guard;
@@ -14,6 +15,7 @@ pub mod programs;
 pub mod scripts;
 pub mod secrets;
 pub mod shortcuts;
+pub mod state;
 pub mod storage;
 pub mod theme;
 pub mod worker;
@@ -112,6 +114,8 @@ pub struct PluginCtx {
     pub cdp: cdp::Sessions,
     pub cdp_routes: Arc<cdp::Routes>,
     pub processes: Arc<super::inspector::ProcessLedger>,
+    pub audit: Arc<super::inspector::AccessAudit>,
+    pub journal: Arc<super::event_journal::EventJournal>,
     emitters: Mutex<HashMap<(String, String), HostEmitter>>,
     runtime: Mutex<Option<ShellRuntime>>,
     io_threads: Arc<AtomicUsize>,
@@ -129,6 +133,7 @@ pub struct CtxParts {
     pub ui: Arc<dyn UiSink>,
     pub theme: Arc<RwLock<ThemeInfo>>,
     pub cdp_routes: Arc<cdp::Routes>,
+    pub journal: Arc<super::event_journal::EventJournal>,
 }
 
 impl PluginCtx {
@@ -149,6 +154,8 @@ impl PluginCtx {
             cdp: cdp::Sessions::default(),
             cdp_routes: parts.cdp_routes,
             processes: Arc::default(),
+            audit: Arc::default(),
+            journal: parts.journal,
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),
@@ -329,7 +336,7 @@ pub fn modules(
     if caps.process.is_some() {
         out.push(process::module(ctx));
     }
-    if caps.fs.is_some() {
+    if caps.fs.is_some() || caps.ardia_data {
         out.push(fs::module(ctx));
     }
     if caps.net.is_some() {
@@ -345,10 +352,16 @@ pub fn modules(
         out.push(worker::module(ctx));
     }
     if caps.tabs || caps.browser {
-        out.push(browser::tabs_module(ctx));
+        out.push(browser::tabs_module_with_watch(ctx, true));
     }
     if caps.browser {
         out.push(browser::browser_module(ctx));
+    }
+    if caps.state || caps.browser {
+        out.push(state::module_with_watch(ctx, true));
+    }
+    if caps.engine {
+        out.push(engine::module(ctx));
     }
     if caps.cdp {
         out.push(cdp::module(ctx));
@@ -358,6 +371,39 @@ pub fn modules(
     }
     if caps.chrome {
         out.push(chrome::module(ctx));
+    }
+    out
+}
+
+pub fn worker_modules(ctx: &Arc<PluginCtx>) -> Vec<HostModule> {
+    let caps = &ctx.manifest.capabilities;
+    let mut out = vec![storage::module(ctx)];
+    if caps.process.is_some() {
+        out.push(process::module(ctx));
+    }
+    if caps.fs.is_some() || caps.ardia_data {
+        out.push(fs::module(ctx));
+    }
+    if caps.net.is_some() {
+        out.push(net::module(ctx));
+    }
+    if caps.secrets {
+        out.push(secrets::module(ctx));
+    }
+    if caps.clipboard {
+        out.push(clipboard::module(ctx));
+    }
+    if caps.tabs || caps.browser {
+        out.push(browser::tabs_module_with_watch(ctx, false));
+    }
+    if caps.browser {
+        out.push(browser::browser_module(ctx));
+    }
+    if caps.state || caps.browser {
+        out.push(state::module_with_watch(ctx, false));
+    }
+    if caps.engine {
+        out.push(engine::module(ctx));
     }
     out
 }

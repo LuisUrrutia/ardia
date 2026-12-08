@@ -190,6 +190,7 @@ impl Manager {
     pub fn shutdown(&self) -> usize {
         self.stopped.store(true, Ordering::Release);
         self.stop_hot_reload();
+        let _ = self.journal_watch.lock().take();
         super::super::crash_guard::mark_healthy(
             &super::super::crash_guard::path(&self.config.data_dir),
             ardia_shell::diagnostics::now_ms(),

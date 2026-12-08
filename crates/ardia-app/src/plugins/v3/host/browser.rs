@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use ardia_shell::{HostModule, Signature};
+use ardia_state::model::TabPin;
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, BrowserState, NewTab, TabId, WindowId};
+use ardia_state::{Action, BrowserState, NewTab, ProfileId, TabId, WindowId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -12,7 +13,7 @@ use super::{PluginCtx, STOPPED, options_arg, text_arg};
 pub const TABS: &str = "ardia/tabs";
 pub const BROWSER: &str = "ardia/browser";
 pub const MAX_URL_BYTES: usize = 8 * 1024;
-pub const TAB_INFO: &str = "{ id: string; windowId: string; url: string; title: string; profile: string; profileName: string; space: string; loading: boolean; active: boolean; pinned: boolean; private: boolean }";
+pub const TAB_INFO: &str = "{ id: string; windowId: string; url: string; title: string; profile: string; profileName: string; space: string; loading: boolean; active: boolean; pinned: boolean; pinKind: \"tile\" | \"row\" | null; homeUrl: string | null; groupId: string | null; splitId: string | null; order: number | null; favicon: string | null; audible: boolean; muted: boolean; discarded: boolean; canGoBack: boolean; canGoForward: boolean; unreadCount: number; lastActiveAt: number; private: boolean }";
 pub const CONTROL_METHODS: &[&str] = &[
     "tabs.list",
     "tabs.get",
@@ -34,10 +35,11 @@ pub const CONTROL_METHODS: &[&str] = &[
 pub const PAGE_METHODS: &[&str] = &["tabs.snapshot", "tabs.waitSettled"];
 
 pub fn call_refusal(method: &str, cdp: bool) -> Option<String> {
-    if !CONTROL_METHODS.contains(&method) {
-        return Some(format!("{method} isn't open to plugins"));
+    if !CONTROL_METHODS.contains(&method) && crate::control_ops::table::find(method).is_none() {
+        return Some(format!("{method} isn't a known control method"));
     }
-    (PAGE_METHODS.contains(&method) && !cdp)
+    let needs_cdp = PAGE_METHODS.contains(&method) || method.starts_with("devtools.");
+    (needs_cdp && !cdp)
         .then(|| format!("{method} reads page contents, so the plugin must ask for cdp"))
 }
 
@@ -52,6 +54,19 @@ pub struct TabInfo {
     pub loading: bool,
     pub active: bool,
     pub pinned: bool,
+    pub pin_kind: Option<&'static str>,
+    pub home_url: Option<String>,
+    pub group_id: Option<String>,
+    pub split_id: Option<String>,
+    pub order: Option<usize>,
+    pub favicon: Option<String>,
+    pub audible: bool,
+    pub muted: bool,
+    pub discarded: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub unread_count: u32,
+    pub last_active_at: i64,
     pub private: bool,
 }
 
@@ -68,6 +83,19 @@ impl TabInfo {
             "loading": self.loading,
             "active": self.active,
             "pinned": self.pinned,
+            "pinKind": self.pin_kind,
+            "homeUrl": self.home_url,
+            "groupId": self.group_id,
+            "splitId": self.split_id,
+            "order": self.order,
+            "favicon": self.favicon,
+            "audible": self.audible,
+            "muted": self.muted,
+            "discarded": self.discarded,
+            "canGoBack": self.can_go_back,
+            "canGoForward": self.can_go_forward,
+            "unreadCount": self.unread_count,
+            "lastActiveAt": self.last_active_at,
             "private": self.private,
         })
     }
@@ -89,6 +117,14 @@ pub fn tab_info(state: &BrowserState, tab: &TabId) -> Option<TabInfo> {
         .profile(found.profile_id.as_str())
         .map(|profile| profile.name.clone())
         .unwrap_or_default();
+    let pin_kind = match &found.pin {
+        Some(TabPin::Tile { .. }) => Some("tile"),
+        Some(TabPin::Row) => Some("row"),
+        None => None,
+    };
+    let order = state
+        .window(found.window_id.as_str())
+        .and_then(|window| window.tab_ids.iter().position(|id| id == &found.id));
     Some(TabInfo {
         id: found.id.to_string(),
         window: found.window_id.to_string(),
@@ -104,6 +140,19 @@ pub fn tab_info(state: &BrowserState, tab: &TabId) -> Option<TabInfo> {
             .active_tab(found.window_id.as_str())
             .is_some_and(|active| active.id == found.id),
         pinned: found.pin.is_some(),
+        pin_kind,
+        home_url: found.pinned_url.clone(),
+        group_id: state.group_of(found.id.as_str()).map(|g| g.id.to_string()),
+        split_id: state.split_of(found.id.as_str()).map(|s| s.id.to_string()),
+        order,
+        favicon: found.favicon.clone(),
+        audible: found.live.audible,
+        muted: found.muted,
+        discarded: found.live.discarded,
+        can_go_back: found.live.can_go_back,
+        can_go_forward: found.live.can_go_forward,
+        unread_count: found.live.unread_count,
+        last_active_at: found.last_active_at,
         private: found.profile_id.is_incognito(),
     })
 }
@@ -178,6 +227,8 @@ impl TabWatch {
         if let Some(last) = self.last.as_ref()
             && Arc::ptr_eq(&last.tabs, &state.tabs)
             && Arc::ptr_eq(&last.windows, &state.windows)
+            && Arc::ptr_eq(&last.groups, &state.groups)
+            && Arc::ptr_eq(&last.splits, &state.splits)
             && Arc::ptr_eq(&last.focus_order, &state.focus_order)
             && Arc::ptr_eq(&last.profiles, &state.profiles)
         {
@@ -197,6 +248,8 @@ impl TabWatch {
                     .get(&tab.id)
                     .is_some_and(|old| Arc::ptr_eq(old, tab))
                     && Arc::ptr_eq(&previous.windows, &state.windows)
+                    && Arc::ptr_eq(&previous.groups, &state.groups)
+                    && Arc::ptr_eq(&previous.splits, &state.splits)
                     && Arc::ptr_eq(&previous.profiles, &state.profiles)
             });
             let info = match (unchanged, self.seen.get(&id)) {
@@ -356,6 +409,7 @@ fn target_tab_is_local_file(state: &BrowserState, params: &Value, private_window
     }
 }
 
+#[cfg(test)]
 fn checked_url(args: &[Value]) -> Result<String, String> {
     let url = text_arg(args, 0, "url")?;
     plugin_openable_url(&url)
@@ -373,8 +427,57 @@ fn visible_tab(ctx: &PluginCtx, raw: &str) -> Result<TabId, String> {
     Ok(tab)
 }
 
+pub fn plugin_browser_url(url: &str) -> Result<String, String> {
+    if url.is_empty() || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
+        return Err(format!("url must be 1 to {MAX_URL_BYTES} bytes"));
+    }
+    let input = url.trim();
+    if input.is_empty() {
+        return Err("url can't be empty".into());
+    }
+    if input.eq_ignore_ascii_case("about:blank") {
+        return Ok("about:blank".into());
+    }
+    if let Some((scheme, rest)) = input.split_once(':') {
+        let lower = scheme.to_ascii_lowercase();
+        if lower == "javascript" {
+            return Err("plugins can't navigate to javascript: URLs".into());
+        }
+        if matches!(
+            lower.as_str(),
+            "http" | "https" | "about" | "file" | "chrome" | "chrome-extension" | "devtools"
+        ) || lower == ardia_state::omnibox::url::APP_SCHEME
+        {
+            return Ok(format!("{lower}:{rest}"));
+        }
+    }
+    plugin_openable_url(input)
+}
+
+fn checked_url_for(ctx: &PluginCtx, args: &[Value]) -> Result<String, String> {
+    let url = text_arg(args, 0, "url")?;
+    if ctx.manifest.capabilities.browser {
+        plugin_browser_url(&url)
+    } else {
+        plugin_openable_url(&url)
+    }
+}
+
+fn parse_pin(value: Option<&Value>) -> Option<TabPin> {
+    match value {
+        Some(Value::String(kind)) if kind.eq_ignore_ascii_case("tile") => Some(TabPin::TILE),
+        Some(Value::String(kind)) if kind.eq_ignore_ascii_case("row") => Some(TabPin::Row),
+        Some(Value::Bool(true)) => Some(TabPin::Row),
+        _ => None,
+    }
+}
+
 pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
-    if ctx.manifest.capabilities.tabs {
+    tabs_module_with_watch(ctx, true)
+}
+
+pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
+    if watch && ctx.manifest.capabilities.tabs {
         watch_tabs(ctx);
     }
     let active_ctx = Arc::clone(ctx);
@@ -383,8 +486,9 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
     let activate_ctx = Arc::clone(ctx);
     let close_ctx = Arc::clone(ctx);
     let navigate_ctx = Arc::clone(ctx);
+    let restore_ctx = Arc::clone(ctx);
     HostModule::new(TABS)
-        .doc("The active tab and live tab events, as they happen.")
+        .doc("The active tab, full tab layout metadata, and live tab events.")
         .sync_fn(
             "active",
             Signature::new().returns(format!("{TAB_INFO} | null")),
@@ -403,7 +507,13 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     visible_tabs(&state, list_ctx.effective.private_windows)
                         .into_values()
                         .collect();
-                tabs.sort_by(|a, b| (&a.window, &a.id).cmp(&(&b.window, &b.id)));
+                tabs.sort_by(|a, b| {
+                    (&a.window, a.order.unwrap_or(usize::MAX), &a.id).cmp(&(
+                        &b.window,
+                        b.order.unwrap_or(usize::MAX),
+                        &b.id,
+                    ))
+                });
                 Ok(Value::Array(tabs.iter().map(TabInfo::to_json).collect()))
             },
         )
@@ -411,11 +521,14 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
             "open",
             Signature::new()
                 .param("url", "string")
-                .param("options", "{ background?: boolean; windowId?: string }")
+                .param(
+                    "options",
+                    "{ background?: boolean; windowId?: string; profile?: string; index?: number; after?: string; pin?: \"tile\" | \"row\" | boolean; opensSplit?: boolean }",
+                )
                 .returns("string | null"),
             move |args, responder| {
                 open_ctx.io(responder, move |ctx| {
-                    let url = checked_url(&args)?;
+                    let url = checked_url_for(ctx, &args)?;
                     let options = options_arg(&args, 1);
                     let state = ctx.env.state().ok_or(STOPPED)?;
                     let window = match options.get("windowId").and_then(Value::as_str) {
@@ -429,10 +542,35 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
                         None => focused_window(&state, ctx.effective.private_windows)
                             .ok_or("there's no browser window open")?,
                     };
+                    let profile = options
+                        .get("profile")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.is_empty())
+                        .map(ProfileId::new);
+                    let index = options
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize);
+                    let after = options
+                        .get("after")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())
+                        .map(TabId::new);
+                    let pin = parse_pin(options.get("pin"));
+                    let opens_split = options
+                        .get("opensSplit")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    ctx.audit.record("tabs", &format!("open {url}"));
                     let tab = ctx.env.dispatch(Action::NewTab {
                         window,
                         tab: NewTab {
                             url: Some(url),
+                            profile,
+                            index,
+                            after,
+                            pin,
+                            opens_split,
                             background: options
                                 .get("background")
                                 .and_then(Value::as_bool)
@@ -450,6 +588,7 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 activate_ctx.io(responder, move |ctx| {
                     let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
+                    ctx.audit.record("tabs", &format!("activate {tab}"));
                     ctx.env.dispatch(Action::ActivateTab { tab })?;
                     Ok(Value::Null)
                 });
@@ -461,6 +600,7 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 close_ctx.io(responder, move |ctx| {
                     let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
+                    ctx.audit.record("tabs", &format!("close {tab}"));
                     ctx.env.dispatch(Action::CloseTabs {
                         tabs: vec![tab],
                         last_closes_window: false,
@@ -478,9 +618,106 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 navigate_ctx.io(responder, move |ctx| {
                     let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
-                    let input = checked_url(args.get(1..).unwrap_or(&[]))?;
+                    let input = checked_url_for(ctx, args.get(1..).unwrap_or(&[]))?;
+                    ctx.audit.record("tabs", &format!("navigate {tab} {input}"));
                     ctx.env.dispatch(Action::Navigate { tab, input })?;
                     Ok(Value::Null)
+                });
+            },
+        )
+        .async_fn(
+            "restoreLayout",
+            Signature::new()
+                .param(
+                    "options",
+                    "{ windowId?: string; profile?: string; closeOthers?: boolean; tabs: Array<{ url: string; pin?: \"tile\" | \"row\" | boolean; active?: boolean }> }",
+                )
+                .returns("{ tabIds: string[] }"),
+            move |args, responder| {
+                restore_ctx.io(responder, move |ctx| {
+                    let options = options_arg(&args, 0);
+                    let state = ctx.env.state().ok_or(STOPPED)?;
+                    let window = match options.get("windowId").and_then(Value::as_str) {
+                        Some(raw) => {
+                            let window = WindowId::new(raw);
+                            if !window_visible(&state, &window, ctx.effective.private_windows) {
+                                return Err(format!("there's no window {raw}"));
+                            }
+                            window
+                        }
+                        None => focused_window(&state, ctx.effective.private_windows)
+                            .ok_or("there's no browser window open")?,
+                    };
+                    let default_profile = options
+                        .get("profile")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.is_empty())
+                        .map(ProfileId::new);
+                    let close_others = options
+                        .get("closeOthers")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let existing: Vec<TabId> = if close_others {
+                        state
+                            .window(window.as_str())
+                            .map(|w| w.tab_ids.clone())
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let entries = options
+                        .get("tabs")
+                        .and_then(Value::as_array)
+                        .ok_or("tabs must be an array")?;
+                    ctx.audit
+                        .record("tabs", &format!("restoreLayout ({} tabs)", entries.len()));
+                    let mut created = Vec::new();
+                    let mut active_target: Option<TabId> = None;
+                    for entry in entries {
+                        let Some(raw_url) = entry.get("url").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let url = if ctx.manifest.capabilities.browser {
+                            plugin_browser_url(raw_url)?
+                        } else {
+                            plugin_openable_url(raw_url)?
+                        };
+                        let pin = parse_pin(entry.get("pin"));
+                        let profile = entry
+                            .get("profile")
+                            .and_then(Value::as_str)
+                            .filter(|p| !p.is_empty())
+                            .map(ProfileId::new)
+                            .or_else(|| default_profile.clone());
+                        let tab = ctx.env.dispatch(Action::NewTab {
+                            window: window.clone(),
+                            tab: NewTab {
+                                url: Some(url),
+                                profile,
+                                pin,
+                                background: true,
+                                ..NewTab::default()
+                            },
+                        })?;
+                        if let Some(tab) = tab {
+                            if entry.get("active").and_then(Value::as_bool) == Some(true) {
+                                active_target = Some(tab.clone());
+                            }
+                            created.push(tab);
+                        }
+                    }
+                    if close_others && !existing.is_empty() && !created.is_empty() {
+                        let _ = ctx.env.dispatch(Action::CloseTabs {
+                            tabs: existing,
+                            last_closes_window: false,
+                        });
+                    }
+                    if let Some(tab) = active_target.or_else(|| created.last().cloned()) {
+                        let _ = ctx.env.dispatch(Action::ActivateTab { tab });
+                    }
+                    Ok(json!({
+                        "tabIds": created.into_iter().map(|id| id.to_string()).collect::<Vec<_>>()
+                    }))
                 });
             },
         )
@@ -546,7 +783,7 @@ pub(crate) fn prepare_browser_call(
     if method == "tabs.navigate"
         && let Some(raw) = params.get("url").and_then(Value::as_str)
     {
-        let resolved = plugin_openable_url(raw)?;
+        let resolved = plugin_browser_url(raw)?;
         if let Some(map) = params.as_object_mut() {
             map.insert("url".into(), Value::String(resolved));
         }
@@ -561,9 +798,10 @@ pub(crate) fn prepare_browser_call(
 
 pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
     let call_ctx = Arc::clone(ctx);
+    let methods_ctx = Arc::clone(ctx);
     let windows_ctx = Arc::clone(ctx);
     HostModule::new(BROWSER)
-        .doc("Browser windows and Ardia's control methods for tabs, Spaces, bookmarks and history.")
+        .doc("Browser windows and Ardia's full control catalog for tabs, groups, splits, Spaces, bookmarks, history and settings.")
         .async_fn(
             "call",
             Signature::new()
@@ -589,6 +827,7 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     Ok(params) => params,
                     Err(problem) => return responder.reject(problem),
                 };
+                call_ctx.audit.record("browser", &method);
                 call_ctx.env.control(
                     &method,
                     params,
@@ -597,6 +836,28 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                         Err(problem) => responder.reject(problem),
                     }),
                 );
+            },
+        )
+        .sync_fn(
+            "methods",
+            Signature::new().returns(
+                "{ name: string; area: string; mutates: boolean; description: string; result: string }[]",
+            ),
+            move |_| {
+                methods_ctx.audit.record("browser", "methods");
+                Ok(Value::Array(
+                    crate::control_ops::table::listed()
+                        .map(|method| {
+                            json!({
+                                "name": method.name,
+                                "area": method.area(),
+                                "mutates": method.mutates,
+                                "description": method.description,
+                                "result": method.result,
+                            })
+                        })
+                        .collect(),
+                ))
             },
         )
         .sync_fn(
@@ -636,12 +897,38 @@ mod tests {
     #[test]
     fn page_contents_need_the_disclosed_cdp_capability() {
         assert_eq!(call_refusal("tabs.list", false), None);
+        assert_eq!(call_refusal("splits.list", false), None);
+        assert_eq!(call_refusal("settings.get", false), None);
         for method in PAGE_METHODS {
             assert!(CONTROL_METHODS.contains(method));
             assert!(call_refusal(method, false).is_some_and(|why| why.contains("cdp")));
             assert_eq!(call_refusal(method, true), None);
         }
-        assert!(call_refusal("eval_command", true).is_some_and(|why| why.contains("isn't open")));
+        assert!(
+            call_refusal("eval_command", true)
+                .is_some_and(|why| why.contains("known control method"))
+        );
+    }
+
+    #[test]
+    fn browser_urls_allow_internal_and_file_pages_but_block_javascript() {
+        assert_eq!(
+            plugin_browser_url("ardia://settings").as_deref(),
+            Ok("ardia://settings")
+        );
+        assert_eq!(
+            plugin_browser_url("ardia://history").as_deref(),
+            Ok("ardia://history")
+        );
+        assert_eq!(
+            plugin_browser_url("file:///tmp/demo.html").as_deref(),
+            Ok("file:///tmp/demo.html")
+        );
+        assert_eq!(
+            plugin_browser_url("https://example.com").as_deref(),
+            Ok("https://example.com")
+        );
+        assert!(plugin_browser_url("javascript:alert(1)").is_err());
     }
 
     #[test]

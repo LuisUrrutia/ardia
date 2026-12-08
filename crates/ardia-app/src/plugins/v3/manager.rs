@@ -101,6 +101,8 @@ pub struct Manager {
     stopped: AtomicBool,
     pending_work: AtomicUsize,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
+    journal: Arc<super::event_journal::EventJournal>,
+    journal_watch: Mutex<Option<super::env::Guard>>,
     cdp_routes: Arc<host::cdp::Routes>,
     pillar_shared: Arc<pillars::Shared>,
     safe_mode: Mutex<Option<super::safe_mode::SafeModeReason>>,
@@ -147,7 +149,11 @@ impl Manager {
             Arc::new(crate::plugins::official::HttpDownload)
                 as Arc<dyn crate::plugins::official::Download>
         });
-        Arc::new(Manager {
+        let journal = Arc::new(super::event_journal::EventJournal::open(
+            &config.data_dir,
+            config.persist_grants,
+        ));
+        let manager = Arc::new(Manager {
             config,
             env,
             ui,
@@ -159,6 +165,8 @@ impl Manager {
             stopped: AtomicBool::new(false),
             pending_work: AtomicUsize::new(0),
             folder_watch: Mutex::new(None),
+            journal,
+            journal_watch: Mutex::new(None),
             cdp_routes: Arc::default(),
             pillar_shared,
             safe_mode: Mutex::new(None),
@@ -171,7 +179,9 @@ impl Manager {
             intact_cache: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             intact_hash_passes: AtomicUsize::new(0),
-        })
+        });
+        manager.start_journal_watch();
+        manager
     }
 
     #[cfg(test)]
@@ -214,6 +224,7 @@ impl Manager {
 
     pub fn start(self: &Arc<Self>) {
         let started = Instant::now();
+        self.start_journal_watch();
         self.discover();
         self.warm_intact_cache();
         self.recover_parked();
@@ -248,6 +259,28 @@ impl Manager {
 
     pub fn profiles_changed(&self) {
         self.pillar_shared.profiles_changed();
+    }
+
+    pub(super) fn start_journal_watch(&self) {
+        if self.closing() || self.journal_watch.lock().is_some() {
+            return;
+        }
+        if let Some(state) = self.env.state() {
+            self.journal.prime(&state);
+        }
+        let journal = Arc::clone(&self.journal);
+        let data_dir = self.config.data_dir.clone();
+        let guard = self.env.watch(Box::new(move |state| {
+            let deleted_profiles = journal.observe(&state);
+            for profile in deleted_profiles {
+                host::storage::wipe_profile_storage(&data_dir, &profile);
+            }
+        }));
+        let mut slot = self.journal_watch.lock();
+        if self.closing() || slot.is_some() {
+            return;
+        }
+        *slot = guard;
     }
 
     pub fn discover(&self) {
@@ -435,6 +468,7 @@ impl Manager {
             ui: Arc::clone(&self.ui),
             theme: Arc::clone(&self.theme),
             cdp_routes: Arc::clone(&self.cdp_routes),
+            journal: Arc::clone(&self.journal),
         });
         let pillars = if pillars::wanted(&manifest) {
             match Pillars::new(&ctx, &self.pillar_shared) {

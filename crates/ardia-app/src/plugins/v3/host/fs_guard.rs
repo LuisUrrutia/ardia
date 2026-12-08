@@ -6,6 +6,7 @@ pub struct ProtectedRoots<'a> {
     pub storage_dir: &'a Path,
     pub plugin_dir: &'a Path,
     pub config_dir: &'a Path,
+    pub allow_ardia_data: bool,
 }
 
 #[cfg(windows)]
@@ -98,6 +99,22 @@ pub(super) fn check_resolved(
     let storage_real = resolve_real(roots.storage_dir)?;
     let plugin_real = resolve_real(roots.plugin_dir)?;
     let config_real = resolve_real(roots.config_dir)?;
+    let data_dir = roots.storage_dir.parent().and_then(Path::parent);
+    if roots.allow_ardia_data {
+        if let Some(data_dir) = data_dir {
+            let grants_real =
+                resolve_real(&data_dir.join(crate::plugins::v3::grants::GRANTS_FOLDER))?;
+            if path_starts_with(real, &grants_real) {
+                return Err("plugins can't access Ardia's plugin grant ledger".into());
+            }
+            if for_mutation && path_starts_with(&grants_real, real) {
+                return Err(
+                    "plugins can't modify folders containing Ardia's plugin grant ledger".into(),
+                );
+            }
+        }
+        return Ok(());
+    }
     if path_starts_with(real, &plugin_real) {
         return Err("plugins can't access plugin installation folders".into());
     }
@@ -110,7 +127,7 @@ pub(super) fn check_resolved(
     if for_mutation && path_starts_with(&config_real, real) {
         return Err("plugins can't modify folders containing Ardia's config".into());
     }
-    if let Some(data_dir) = roots.storage_dir.parent().and_then(Path::parent) {
+    if let Some(data_dir) = data_dir {
         let data_real = resolve_real(data_dir)?;
         if path_starts_with(real, &data_real) && !path_starts_with(real, &storage_real) {
             return Err("plugins can't access Ardia's internal data folder".into());
@@ -153,13 +170,22 @@ fn check_entry_identity(
             i128::from(meta.dev()) == entry_dev && i128::from(meta.ino()) == entry_ino
         })
     };
-    let mut protected = vec![
-        roots.plugin_dir.to_path_buf(),
-        roots.config_dir.to_path_buf(),
-    ];
-    if let Some(data_dir) = roots.storage_dir.parent().and_then(Path::parent) {
-        protected.push(data_dir.to_path_buf());
-    }
+    let mut protected = if roots.allow_ardia_data {
+        match roots.storage_dir.parent().and_then(Path::parent) {
+            Some(data_dir) => vec![data_dir.join(crate::plugins::v3::grants::GRANTS_FOLDER)],
+            None => Vec::new(),
+        }
+    } else {
+        let mut protected = vec![
+            roots.plugin_dir.to_path_buf(),
+            roots.config_dir.to_path_buf(),
+        ];
+        if let Some(data_dir) = roots.storage_dir.parent().and_then(Path::parent) {
+            protected.push(data_dir.to_path_buf());
+        }
+        protected
+    };
+    protected.retain(|path| !path.as_os_str().is_empty());
     for root in protected {
         if matches_path(&root) {
             return Err("plugins can't access Ardia's protected folders".into());
@@ -626,6 +652,7 @@ mod tests {
             storage_dir: &own_storage,
             plugin_dir: &own_plugin,
             config_dir: &config_dir,
+            allow_ardia_data: false,
         };
         let grants_file = grants_dir.join("grants.json");
         std::fs::write(&grants_file, "{}").unwrap();
@@ -690,5 +717,19 @@ mod tests {
         assert!(entry_refusal(&own_storage.join("notes.txt"), &roots, true).is_ok());
         assert!(path_refusal(&outside.join("readme.md"), &roots).is_ok());
         assert!(entry_refusal(&outside, &roots, true).is_ok());
+
+        let open_roots = ProtectedRoots {
+            storage_dir: &own_storage,
+            plugin_dir: &own_plugin,
+            config_dir: &config_dir,
+            allow_ardia_data: true,
+        };
+        assert!(path_refusal(&data_dir.join("History"), &open_roots).is_ok());
+        assert!(path_refusal(&config_dir.join("settings.json"), &open_roots).is_ok());
+        assert!(path_refusal(&own_plugin.join("main.ts"), &open_roots).is_ok());
+        assert!(
+            path_refusal(&grants_file, &open_roots).is_err(),
+            "grants ledger stays protected even with ardiaData access"
+        );
     }
 }

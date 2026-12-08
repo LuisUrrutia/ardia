@@ -396,6 +396,8 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
     let argv: Vec<String> = std::iter::once(request.command.clone())
         .chain(request.args.iter().cloned())
         .collect();
+    ctx.audit
+        .record("process", &format!("spawn {}", argv.join(" ")));
     let proc = Arc::new(Proc {
         id,
         pid,

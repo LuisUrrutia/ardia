@@ -260,7 +260,7 @@ impl Snapshot {
                     }))
                 });
             let index = nodes.len() as u32;
-            let accepts_children = matches!(node_kind, NodeKind::Div);
+            let accepts_children = matches!(node_kind, NodeKind::Div | NodeKind::Widget(_));
             nodes.push(Node {
                 kind: node_kind,
                 style,
