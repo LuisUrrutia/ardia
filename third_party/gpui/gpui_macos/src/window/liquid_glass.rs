@@ -1471,12 +1471,7 @@ pub(super) fn pinned_side(
 pub(super) fn window_side(window: &AnyObject) -> BackdropAppearance {
     let appearance: Option<Retained<NSAppearance>> =
         unsafe { msg_send![window, effectiveAppearance] };
-    let (aqua, dark_aqua) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
-    let names = objc2_foundation::NSArray::from_slice(&[aqua, dark_aqua]);
-    let dark = appearance
-        .and_then(|appearance| appearance.bestMatchFromAppearancesWithNames(&names))
-        .is_some_and(|name| name.isEqualToString(dark_aqua));
-    if dark {
+    if appearance.is_some_and(|appearance| crate::window_appearance::is_dark(&appearance)) {
         BackdropAppearance::Dark
     } else {
         BackdropAppearance::Light
