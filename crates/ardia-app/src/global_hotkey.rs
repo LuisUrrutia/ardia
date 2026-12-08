@@ -218,13 +218,18 @@ mod mac {
 
     thread_local! {
         static SHIFT_LAYER: RefCell<Option<ShiftLayer>> = const { RefCell::new(None) };
+        static SHIFT_LAYER_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     }
 
     static TEXT_INPUT_SOURCES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    static SHIFT_LAYER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
     pub fn shift_layer_epoch() -> u64 {
-        SHIFT_LAYER_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+        SHIFT_LAYER_EPOCH.with(std::cell::Cell::get)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_shift_layer(layer: ShiftLayer) {
+        SHIFT_LAYER.with(|held| *held.borrow_mut() = Some(layer));
     }
 
     pub fn shift_layer() -> ShiftLayer {
@@ -427,7 +432,7 @@ mod mac {
     pub(crate) fn input_source_changed(coordinator: Option<&AppCoordinator>) {
         HOT_KEY.with(|h| h.borrow_mut().layout = None);
         SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
-        SHIFT_LAYER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        SHIFT_LAYER_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
         if let Some(coordinator) = coordinator {
             coordinator.effect(crate::coordinator::ShellEffect::InstallMenu);
         }
@@ -578,6 +583,11 @@ pub fn shift_layer_epoch() -> u64 {
 #[cfg(all(target_os = "macos", test))]
 pub(crate) fn input_source_changed(coordinator: &AppCoordinator) {
     mac::input_source_changed(Some(coordinator));
+}
+
+#[cfg(all(target_os = "macos", test))]
+pub(crate) fn hold_shift_layer(layer: ardia_state::shortcuts::ShiftLayer) {
+    mac::hold_shift_layer(layer);
 }
 
 #[cfg(target_os = "macos")]

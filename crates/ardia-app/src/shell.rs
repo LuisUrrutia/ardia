@@ -2769,8 +2769,11 @@ mod tests {
         let engine: Arc<dyn BrowserEngine> = mock.clone();
         let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
         let (sender, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+        let test_thread = std::thread::current().id();
         app.set_waker(move || {
-            let _ = sender.unbounded_send(());
+            if std::thread::current().id() == test_thread {
+                let _ = sender.unbounded_send(());
+            }
         });
         let mut take_wakes = move || {
             let mut taken = 0;
@@ -2833,37 +2836,6 @@ mod tests {
             "unchanged menu state during tracking must not mark a deferred sync"
         );
 
-        let live_layer = crate::global_hotkey::live_shift_layer();
-        let stale_layer = if live_layer == ardia_state::shortcuts::ShiftLayer::us() {
-            ardia_state::shortcuts::ShiftLayer::default()
-        } else {
-            ardia_state::shortcuts::ShiftLayer::us()
-        };
-        assert!(stale_layer != live_layer);
-        cx.update(|cx| {
-            ardia_ui::keybindings::set_shift_layer(stale_layer.clone(), cx);
-        });
-        crate::global_hotkey::input_source_changed(&app);
-        assert!(
-            take_wakes() >= 1,
-            "an input source change must wake the shell"
-        );
-        pump_until_idle(cx, &mut shell);
-        take_wakes();
-        cx.update(|cx| {
-            assert!(
-                ardia_ui::keybindings::shift_layer(cx) == live_layer,
-                "GPUI key handling must take the new shift layer while a native menu tracks"
-            );
-        });
-        assert!(crate::menu_tracking::is_tracking());
-        assert_eq!(
-            shell.menu_rebuilds(),
-            initial_rebuilds,
-            "an input source change must not reinstall the open menu bar"
-        );
-        assert!(shell.menu_sync_deferred());
-
         app.dispatch_action(Action::AddBookmark {
             profile,
             parent: Some(bar),
@@ -2885,6 +2857,38 @@ mod tests {
             shell.menu_rebuilds(),
             initial_rebuilds,
             "sync_menu must not rebuild or install while a native menu is tracking"
+        );
+        assert!(shell.menu_sync_deferred());
+
+        let live_layer = crate::global_hotkey::live_shift_layer();
+        let stale_layer = if live_layer == ardia_state::shortcuts::ShiftLayer::us() {
+            ardia_state::shortcuts::ShiftLayer::default()
+        } else {
+            ardia_state::shortcuts::ShiftLayer::us()
+        };
+        assert!(stale_layer != live_layer);
+        crate::global_hotkey::hold_shift_layer(stale_layer.clone());
+        cx.update(|cx| {
+            ardia_ui::keybindings::set_shift_layer(stale_layer.clone(), cx);
+        });
+        crate::global_hotkey::input_source_changed(&app);
+        assert!(
+            take_wakes() >= 1,
+            "an input source change must wake the shell"
+        );
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
+        cx.update(|cx| {
+            assert!(
+                ardia_ui::keybindings::shift_layer(cx) == live_layer,
+                "GPUI key handling must take the new shift layer while a native menu tracks"
+            );
+        });
+        assert!(crate::menu_tracking::is_tracking());
+        assert_eq!(
+            shell.menu_rebuilds(),
+            initial_rebuilds,
+            "an input source change must not reinstall the open menu bar"
         );
         assert!(shell.menu_sync_deferred());
 

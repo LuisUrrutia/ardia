@@ -210,6 +210,28 @@ mod tests {
         assert!(!is_tracking());
         assert_eq!(closed.load(Ordering::Acquire), 2);
         assert_eq!(wakes.load(Ordering::Acquire), 2);
+
+        note_begin(bar);
+        note_begin(popup);
+        assert!(
+            !note_end(bar),
+            "closing the first root while a later root is open must keep tracking"
+        );
+        assert!(is_tracking());
+        assert!(
+            !note_end(bar),
+            "a second end for an already closed root must not release a different root"
+        );
+        assert!(is_tracking());
+        assert_eq!(closed.load(Ordering::Acquire), 2);
+        assert_eq!(wakes.load(Ordering::Acquire), 2);
+        assert!(
+            note_end(popup),
+            "the last open root's end must finish tracking"
+        );
+        assert!(!is_tracking());
+        assert_eq!(closed.load(Ordering::Acquire), 3);
+        assert_eq!(wakes.load(Ordering::Acquire), 3);
     }
 
     #[cfg(target_os = "macos")]
