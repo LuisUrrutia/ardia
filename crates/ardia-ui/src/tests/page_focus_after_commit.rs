@@ -490,6 +490,54 @@ fn a_native_menu_in_another_window_does_not_strand_commit_focus_on_menu_closed(
 }
 
 #[gpui::test]
+fn a_pop_up_menu_closed_before_its_answer_arrives_retries_commit_focus(cx: &mut TestAppContext) {
+    let (browser, tab) = shown_page(cx);
+    browser.host.hold_menus();
+    let shown = browser
+        .handle
+        .update(cx, |view, window, cx| {
+            crate::primitives::pop_up_menu::show_choices(
+                &view.host,
+                &view.emit,
+                &[
+                    crate::primitives::pop_up_menu::PopUpChoice::new("Full", true, Vec::new()),
+                    crate::primitives::pop_up_menu::PopUpChoice::new("Soft", false, Vec::new()),
+                ],
+                window,
+                cx,
+            )
+        })
+        .expect("the window is open");
+    assert!(shown, "the mock host shows the pop-up menu natively");
+    cx.run_until_parked();
+
+    let asks = asks_after_commit(&browser, cx, &tab);
+    assert!(
+        asks.is_empty(),
+        "an open native pop-up menu keeps the page from taking focus on commit"
+    );
+
+    let before = browser.host.page_focus_asks().len();
+    browser.host.close_menu(false);
+    frames(&browser, cx, 4);
+    assert_eq!(
+        browser.host.page_focus_asks().split_off(before),
+        vec![tab.clone()],
+        "AppKit's menu-closed signal retries commit focus before the pop-up's answer arrives"
+    );
+
+    let before = browser.host.page_focus_asks().len();
+    assert!(browser.host.resolve_menu(None));
+    frames(&browser, cx, 4);
+    assert!(
+        browser.host.page_focus_asks().split_off(before).is_empty(),
+        "the late answer asks for nothing more"
+    );
+    assert!(page_holds_focus(&browser, cx, &tab));
+    assert!(!crate::window::hover_hold::native_menu_shown());
+}
+
+#[gpui::test]
 fn peek_keeps_its_source_page_out_and_refocuses_its_own_page(cx: &mut TestAppContext) {
     let (browser, source) = shown_page(cx);
     browser.act(

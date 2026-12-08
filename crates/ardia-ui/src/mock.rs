@@ -1030,12 +1030,21 @@ impl MockUiHost {
     }
 
     pub fn resolve_menu(&self, pick: Option<String>) -> bool {
-        let sender = self
-            .recorded
-            .lock()
-            .held_menus
-            .as_mut()
-            .and_then(|held| (!held.is_empty()).then(|| held.remove(0)));
+        let sender = {
+            let mut recorded = self.recorded.lock();
+            let sender = recorded
+                .held_menus
+                .as_mut()
+                .and_then(|held| (!held.is_empty()).then(|| held.remove(0)));
+            if recorded
+                .held_menus
+                .as_ref()
+                .is_none_or(|held| held.is_empty())
+            {
+                recorded.native_menu_open = false;
+            }
+            sender
+        };
         if let Some(sender) = sender {
             let _ = sender.send(pick);
             true
@@ -2404,6 +2413,7 @@ impl UiHost for MockUiHost {
         let mut recorded = self.recorded.lock();
         if let Some(held) = recorded.held_menus.as_mut() {
             held.push(answer);
+            recorded.native_menu_open = true;
             recorded.calls.push(HostCall::ShowMenu(items));
             return Some(reply);
         }
@@ -2419,12 +2429,7 @@ impl UiHost for MockUiHost {
     }
 
     fn native_menu_open(&self) -> bool {
-        let recorded = self.recorded.lock();
-        recorded.native_menu_open
-            || recorded
-                .held_menus
-                .as_ref()
-                .is_some_and(|held| !held.is_empty())
+        self.recorded.lock().native_menu_open
     }
 
     fn prompt_in_window(
