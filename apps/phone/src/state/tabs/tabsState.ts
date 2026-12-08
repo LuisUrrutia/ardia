@@ -214,7 +214,7 @@ export function archiveTabs(data: TabsData, ids: readonly string[], undoable: bo
   const set = new Set(ids);
   const closing = data.open.filter((t) => set.has(t.id));
   if (!closing.length) return unchanged(data);
-  const closeSerial = data.closeSerial + 1;
+  const closeSerial = undoable ? data.closeSerial + 1 : data.closeSerial;
   const group: ClosedGroup = { id: closeSerial, tabs: closing.map((tab) => ({ tab, wasSelected: tab.id === data.selectedId })) };
   const undo = undoable ? [...data.undo, group].slice(-UNDO_LIMIT) : data.undo;
   const shown = spaceTabs(data);
@@ -299,7 +299,7 @@ export const closedBy = (before: Pick<TabsData, "undo">, after: Pick<TabsData, "
   return group !== null && group.id !== lastClosed(before)?.id ? { id: group.id, count: group.tabs.length } : null;
 };
 
-export const isLastClosed = (data: Pick<TabsData, "undo">, id: number): boolean => lastClosed(data)?.id === id;
+export const isLastClosed = (data: Pick<TabsData, "undo" | "closeSerial">, id: number): boolean => data.closeSerial === id && lastClosed(data)?.id === id;
 
 export function reopenLastClosed(data: TabsData, now: number, only?: number): { change: TabsChange; reopened: BrowserTab[] } {
   const group = lastClosed(data);

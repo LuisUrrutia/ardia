@@ -14,6 +14,7 @@ import {
   deleteArchived,
   emptyTabs,
   forgetAllTabs,
+  isLastClosed,
   launchTabs,
   moveToSpace,
   openTab,
@@ -205,6 +206,30 @@ test("an Undo offered for Close All does nothing once one of its tabs was restor
   const closedAgain = closeTab(restored, a.id, 22).data;
   assert.equal(reopenLastClosed(closedAgain, 30, group.id).reopened.length, 0);
   assert.equal(reopenLastClosed(closedAgain, 30, group.id).change.data, closedAgain);
+});
+
+test("an Undo offered for Close All stays off when deleting archived tabs empties the later close that replaced it", () => {
+  const { data, a, b, c } = threeTabs();
+  const closing = closeAllTabs(data, 20);
+  const group = closedBy(data, closing.data)!;
+  const restored = restoreArchived(closing.data, closing.put.find((t) => t.id === a.id)!, 21).data;
+  const closedAgain = closeTab(restored, a.id, 22).data;
+  const deleted = deleteArchived(closedAgain, [a.id]).data;
+  assert.equal(isLastClosed(deleted, group.id), false);
+  assert.equal(reopenLastClosed(deleted, 30, group.id).reopened.length, 0);
+  assert.equal(reopenLastClosed(deleted, 30, group.id).change.data, deleted);
+  assert.deepEqual(reopenLastClosed(deleted, 30).reopened.map((t) => t.id).sort(), [b.id, c.id].sort());
+});
+
+test("an Undo offered for Close All still works after auto archive swept an old tab, which is not a close the person made", () => {
+  const { data, a, b, c } = threeTabs();
+  const closing = closeAllTabs(data, 20).data;
+  const group = closedBy(data, closing)!;
+  const old = opened(closing, "https://old.example/", 0).change.data;
+  const swept = runAutoArchive({ ...old, selectedId: null }, "day", AUTO_ARCHIVE_INTERVALS.day! + 1);
+  assert.equal(swept.endedPages.length, 1);
+  assert.equal(isLastClosed(swept.data, group.id), true);
+  assert.deepEqual(reopenLastClosed(swept.data, AUTO_ARCHIVE_INTERVALS.day! + 2, group.id).reopened.map((t) => t.id).sort(), [a.id, b.id, c.id].sort());
 });
 
 test("moving a tab back to the Space it came from, even to none, puts it where it was", () => {
