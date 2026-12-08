@@ -5111,6 +5111,12 @@ mod tests {
         drag_to(a, cx);
         assert_eq!(selection_of(&input, cx), 0..4);
         assert!(input.read_with(cx, |i, _| i.reversed));
+        input.update(cx, |i, cx| i.set_text("é é", false, cx));
+        drag_to(a, cx);
+        let held = selection_of(&input, cx);
+        input.read_with(cx, |i, _| {
+            assert!(i.text.is_char_boundary(held.start) && i.text.is_char_boundary(held.end))
+        });
         cx.simulate_event(MouseUpEvent {
             position: a,
             button: MouseButton::Left,
@@ -5118,7 +5124,7 @@ mod tests {
             click_count: 2,
         });
         drag_to(d, cx);
-        assert_eq!(selection_of(&input, cx), 0..4);
+        assert_eq!(selection_of(&input, cx), held);
     }
 
     #[gpui::test]
