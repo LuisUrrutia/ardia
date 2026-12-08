@@ -890,15 +890,15 @@ new file mode 100644
 +
 +void WaylandHostedWindow::SetFullscreen(bool fullscreen,
 +                                        int64_t target_display_id) {
-+  const PlatformWindowState state =
++  const PlatformWindowState target =
 +      fullscreen ? PlatformWindowState::kFullScreen
 +                 : PlatformWindowState::kNormal;
-+  const PlatformWindowState previous = applied_state().window_state;
-+  if (previous == state) {
++  PlatformWindowDelegate::State state = GetLatestRequestedState();
++  if (state.window_state == target) {
 +    return;
 +  }
-+  ForceApplyWindowStateDoNotUse(state);
-+  delegate()->OnWindowStateChanged(previous, state);
++  state.window_state = target;
++  RequestStateFromClient(state);
 +}
 +
 +bool WaylandHostedWindow::OnInitialize(PlatformWindowInitProperties properties,
