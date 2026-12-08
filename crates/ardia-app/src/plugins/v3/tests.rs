@@ -321,8 +321,13 @@ fn a_plugin_runs_only_once_approved_and_stops_cleanly() {
             .iter()
             .any(|op| matches!(op, UiOp::Release { owner, .. } if owner == "plugin:keeper"))
     );
+    let before = world.env.changed.load(Ordering::Acquire);
     world.manager.reload("keeper").expect("it reloads");
     assert!(world.manager.is_running("keeper"));
+    assert!(
+        world.env.changed.load(Ordering::Acquire) > before,
+        "a reload tells Settings the plugin changed"
+    );
     world.manager.uninstall("keeper").unwrap();
     assert!(world.manager.ids().is_empty());
     assert_eq!(world.manager.shutdown(), 0);
