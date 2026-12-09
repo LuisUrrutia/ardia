@@ -121,6 +121,34 @@ test("Close All Undo returns the manually restored front tab and persists every 
 
 for (const os of ["ios", "android"] as const) {
   for (const privateSearch of [false, true]) {
+    test(`${os}: Close All Undo returns an already restored survivor and leaves ${privateSearch ? "Incognito" : "regular"} search`, (t) => {
+      const h = harness(os);
+      h.browse.closeAllFromDeck();
+      const undo = h.undo();
+      assert.equal(h.tabs.deleteArchivedTabsById(["b", "c"]), 2);
+      for (const id of ["a", "d"]) assert.equal(h.tabs.restoreArchivedTab(h.rows.get(id)!), true);
+      assert.deepEqual(h.visible(), ["a", "d"]);
+      if (privateSearch) h.browse.newIncognitoTab();
+      else h.browse.newTab();
+      h.browse.useBrowse.setState({ sheet: "archive" });
+      assert.equal(h.search.open, true);
+      const reopen = t.mock.method(h.tabs, "reopenClosedTab");
+      undo();
+      assert.equal(reopen.mock.calls[0]?.result?.id, "a");
+      assert.equal(h.tabs.useTabs.getState().incognito, false);
+      assert.equal(h.search.open, false);
+      assert.equal(h.search.incognitoOnCancel, null);
+      assert.equal(h.browse.useBrowse.getState().sheet, null);
+      assert.equal(h.browse.useBrowse.getState().surface, "deck");
+      assert.deepEqual(h.visible(), ["d", "a"]);
+      assert.equal(h.tabs.currentTabs().selectedId, "a");
+      assert.deepEqual(h.tabs.currentTabs().undo, []);
+      assert.deepEqual(h.counts, privateSearch ? [] : ["close_all_undone"]);
+      undo();
+      assert.equal(h.tabs.reopenClosedTab(), null);
+      assert.deepEqual(h.counts, privateSearch ? [] : ["close_all_undone"]);
+    });
+
     test(`${os}: Close All Undo leaves ${privateSearch ? "Incognito" : "regular"} search, restores space, order and front card`, () => {
       const h = harness(os);
       h.browse.closeAllFromDeck();
