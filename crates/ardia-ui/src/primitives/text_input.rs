@@ -422,7 +422,8 @@ pub struct TextInput {
     drag_pointer: Option<Point<Pixels>>,
     edge_scrolling: bool,
     swipe: SwipeClaim,
-    phased_device: bool,
+    phased_sources: PhasedSources,
+    gesture_bounds: GestureBounds,
     words: Option<std::sync::Arc<dyn editing::TextFieldServices>>,
     max_len: Option<usize>,
     refused_long: bool,
@@ -451,7 +452,57 @@ enum SwipeClaim {
     Owned { sideways: bool, stage: SwipeStage },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PhasedSources {
+    pointer: bool,
+    touch: bool,
+}
+
+impl PhasedSources {
+    fn note(&mut self, event: &ScrollEvent) -> bool {
+        let phased = match event.source {
+            gpui::ScrollSource::Pointer => &mut self.pointer,
+            gpui::ScrollSource::Touch => &mut self.touch,
+        };
+        *phased |= SwipeClaim::reports_touch_phases_only(event);
+        *phased
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GestureBounds {
+    in_window: u64,
+    reached_field: u64,
+}
+
+impl GestureBounds {
+    fn note_in_window(&mut self) {
+        self.in_window = self.in_window.wrapping_add(1);
+    }
+
+    fn missed_before(&mut self, event: &ScrollEvent) -> bool {
+        let this_one = u64::from(SwipeClaim::bounds_a_gesture(event));
+        let missed = self.in_window.wrapping_sub(self.reached_field) > this_one;
+        self.reached_field = self.in_window;
+        missed
+    }
+}
+
 impl SwipeClaim {
+    fn lifts(event: &ScrollEvent) -> bool {
+        matches!(
+            event.touch_phase,
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+        ) || matches!(
+            event.gesture_phase,
+            gpui::ScrollPhase::Ended | gpui::ScrollPhase::Cancelled
+        )
+    }
+
+    fn bounds_a_gesture(event: &ScrollEvent) -> bool {
+        event.touch_phase == gpui::TouchPhase::Started || Self::lifts(event)
+    }
+
     fn reports_touch_phases_only(event: &ScrollEvent) -> bool {
         event.touch_phase == gpui::TouchPhase::Started
             && event.gesture_phase == gpui::ScrollPhase::None
@@ -495,13 +546,7 @@ impl SwipeClaim {
             },
             claim => claim,
         };
-        let lifted = matches!(
-            event.touch_phase,
-            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
-        ) || matches!(
-            event.gesture_phase,
-            ScrollPhase::Ended | ScrollPhase::Cancelled
-        );
+        let lifted = Self::lifts(event);
         let coasted = matches!(
             event.momentum_phase,
             ScrollPhase::Ended | ScrollPhase::Cancelled
@@ -977,7 +1022,8 @@ impl TextInput {
             drag_pointer: None,
             edge_scrolling: false,
             swipe: SwipeClaim::Unseen,
-            phased_device: false,
+            phased_sources: PhasedSources::default(),
+            gesture_bounds: GestureBounds::default(),
             words: TextServices::get(cx),
             max_len: None,
             refused_long: false,
@@ -3076,11 +3122,11 @@ impl TextInput {
         });
         let wants = can_move && delta.x.abs() > delta.y.abs();
         let takes = if event.delta.precise() {
-            self.phased_device |= SwipeClaim::reports_touch_phases_only(event);
-            if self.swipe_was_interrupted(event) {
+            let phased_device = self.phased_sources.note(event);
+            if self.gesture_bounds.missed_before(event) || self.swipe_was_interrupted(event) {
                 self.swipe = SwipeClaim::Unseen;
             }
-            let (swipe, takes) = self.swipe.next(event, delta, wants, self.phased_device);
+            let (swipe, takes) = self.swipe.next(event, delta, wants, phased_device);
             self.swipe = swipe;
             takes
         } else {
@@ -3177,7 +3223,7 @@ impl TextInput {
     }
 
     fn edge_scroll_tick(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if !self.focus.is_focused(window) {
+        if !self.focus.is_focused(window) || !window.is_window_active() {
             self.end_drag();
             return false;
         }
@@ -4052,6 +4098,12 @@ impl Element for InputLine {
             }
         });
         let input = self.input.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+            if phase.capture() && SwipeClaim::bounds_a_gesture(event) {
+                input.update(cx, |input, _| input.gesture_bounds.note_in_window());
+            }
+        });
+        let input = self.input.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if !phase.capture() || !input.read(cx).dragging {
                 return;
@@ -4883,6 +4935,26 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    struct RoomyHost {
+        input: Entity<TextInput>,
+        behind: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Render for RoomyHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let behind = self.behind.clone();
+            div()
+                .w(px(FIELD_WIDTH))
+                .h(px(FIELD_HEIGHT * 3.))
+                .flex()
+                .flex_col()
+                .on_scroll(move |_, _, _| behind.set(behind.get() + 1))
+                .child(div().h(px(FIELD_HEIGHT)).flex().child(self.input.clone()))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     fn swipe_host(
         cx: &mut TestAppContext,
     ) -> (
@@ -5166,6 +5238,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn holding_a_selection_drag_past_an_edge_keeps_scrolling(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
+        cx.update(|window, _| window.activate_window());
         cx.simulate_input(LONG_LINE);
         input.update(cx, |i, cx| i.move_to(0, cx));
         cx.run_until_parked();
@@ -5206,6 +5279,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn letting_go_outside_the_field_stops_the_edge_scroll(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
+        cx.update(|window, _| window.activate_window());
         cx.simulate_input(LONG_LINE);
         input.update(cx, |i, cx| i.move_to(0, cx));
         cx.run_until_parked();
@@ -5233,6 +5307,136 @@ mod tests {
             ),
             held
         );
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn switching_apps_mid_drag_stops_the_edge_scroll(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_input(LONG_LINE);
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.run_until_parked();
+        let bounds = field_bounds(&input, cx);
+        let y = bounds.center().y;
+        let left = gpui::Modifiers::none();
+
+        cx.simulate_mouse_down(point(bounds.left() + px(1.), y), MouseButton::Left, left);
+        cx.simulate_mouse_move(point(bounds.right() + px(8.), y), MouseButton::Left, left);
+        hold_for_ticks(cx, 3);
+        cx.deactivate_window();
+        let held = (
+            input.read_with(cx, |i, _| i.scroll),
+            input.read_with(cx, |i, _| i.selection()),
+        );
+        assert!(held.0 > px(0.));
+
+        hold_for_ticks(cx, 30);
+        assert_eq!(
+            (
+                input.read_with(cx, |i, _| i.scroll),
+                input.read_with(cx, |i, _| i.selection()),
+            ),
+            held
+        );
+        assert!(!input.read_with(cx, |i, _| i.dragging));
+        assert!(!input.read_with(cx, |i, _| i.edge_scrolling));
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn a_swipe_that_lifts_outside_the_field_leaves_no_claim_for_the_next_one(
+        cx: &mut TestAppContext,
+    ) {
+        let behind = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = behind.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| RoomyHost {
+            input: cx.new(|cx| TextInput::new("", cx)),
+            behind: seen,
+        });
+        let input = view.read_with(cx, |host, _| host.input.clone());
+        cx.update(|window, cx| focus_input(&input, window, cx));
+        cx.simulate_input(LONG_LINE);
+        cx.run_until_parked();
+        let at_end = input.read_with(cx, |i, _| i.scroll);
+        assert!(at_end > px(0.));
+        let bounds = field_bounds(&input, cx);
+        let over = bounds.center();
+        let outside = point(over.x, bounds.bottom() + px(FIELD_HEIGHT));
+        let scroll = |cx: &mut VisualTestContext,
+                      at: Point<Pixels>,
+                      touch_phase: gpui::TouchPhase,
+                      (x, y): (f32, f32)| {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+                touch_phase,
+                ..ScrollEvent::default()
+            });
+            cx.run_until_parked();
+        };
+
+        scroll(cx, over, gpui::TouchPhase::Started, (8., 1.));
+        scroll(cx, over, gpui::TouchPhase::Moved, (8., 1.));
+        assert_eq!(input.read_with(cx, |i, _| i.scroll), at_end - px(16.));
+        assert_eq!(behind.get(), 0);
+        scroll(cx, outside, gpui::TouchPhase::Ended, (0., 0.));
+        scroll(cx, outside, gpui::TouchPhase::Started, (1., 8.));
+        assert_eq!(behind.get(), 2);
+
+        scroll(cx, over, gpui::TouchPhase::Moved, (1., 8.));
+        assert_eq!(input.read_with(cx, |i, _| i.scroll), at_end - px(16.));
+        assert_eq!(behind.get(), 3);
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn a_touch_pan_leaves_later_trackpad_scrolls_moving_the_text(cx: &mut TestAppContext) {
+        let (input, behind, cx) = swipe_host(cx);
+        let at_end = input.read_with(cx, |i, _| i.scroll);
+        assert!(at_end > px(0.));
+        let center = field_bounds(&input, cx).center();
+        let scroll = |cx: &mut VisualTestContext,
+                      touch_phase: gpui::TouchPhase,
+                      source: gpui::ScrollSource,
+                      x: f32,
+                      y: f32| {
+            cx.simulate_event(ScrollEvent {
+                position: center,
+                delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+                touch_phase,
+                source,
+                ..ScrollEvent::default()
+            });
+            cx.run_until_parked();
+        };
+
+        scroll(
+            cx,
+            gpui::TouchPhase::Started,
+            gpui::ScrollSource::Touch,
+            1.,
+            8.,
+        );
+        scroll(
+            cx,
+            gpui::TouchPhase::Ended,
+            gpui::ScrollSource::Touch,
+            0.,
+            0.,
+        );
+        assert_eq!(input.read_with(cx, |i, _| i.scroll), at_end);
+        let reached_behind = behind.get();
+
+        scroll(
+            cx,
+            gpui::TouchPhase::Moved,
+            gpui::ScrollSource::Pointer,
+            8.,
+            1.,
+        );
+        assert_eq!(input.read_with(cx, |i, _| i.scroll), at_end - px(8.));
+        assert_eq!(behind.get(), reached_behind);
     }
 
     #[gpui::test]
@@ -5357,11 +5561,11 @@ mod tests {
 
     fn claims(events: &[ScrollEvent]) -> Vec<bool> {
         let mut claim = SwipeClaim::Unseen;
-        let mut phased_device = false;
+        let mut phased_sources = PhasedSources::default();
         events
             .iter()
             .map(|event| {
-                phased_device |= SwipeClaim::reports_touch_phases_only(event);
+                let phased_device = phased_sources.note(event);
                 let delta = event.delta.pixel_delta(gpui::px(1.));
                 let wants = delta.x.abs() > delta.y.abs();
                 let (next, takes) = claim.next(event, delta, wants, phased_device);
@@ -5424,6 +5628,25 @@ mod tests {
                 swipe_event(Moved, Off, Off, -8., -1.),
             ]),
             [false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_touch_pan_does_not_mute_later_phaseless_pointer_scrolls() {
+        use gpui::ScrollPhase::None as Off;
+        use gpui::TouchPhase::{Ended as Lift, Moved, Started};
+        let touch = |event: ScrollEvent| ScrollEvent {
+            source: gpui::ScrollSource::Touch,
+            ..event
+        };
+        assert_eq!(
+            claims(&[
+                touch(swipe_event(Started, Off, Off, -1., -8.)),
+                touch(swipe_event(Lift, Off, Off, 0., 0.)),
+                swipe_event(Moved, Off, Off, -8., -1.),
+                touch(swipe_event(Moved, Off, Off, -8., -1.)),
+            ]),
+            [false, false, true, false]
         );
     }
 
