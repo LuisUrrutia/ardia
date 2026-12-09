@@ -858,7 +858,9 @@ impl CommandPanel {
         if self.freed_rows_key.as_deref() != Some(waiting.key.as_str()) {
             self.freed_rows_key = None;
         }
-        let holding = self.pointer_over_rows && self.freed_rows_key.is_none();
+        let dropping_completion = prevent_inline && !self.completion.is_empty();
+        let holding =
+            self.pointer_over_rows && self.freed_rows_key.is_none() && !dropping_completion;
         if rows_wait(
             holding,
             self.shown_rows_key.as_deref(),

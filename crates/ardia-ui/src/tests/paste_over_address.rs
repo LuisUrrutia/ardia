@@ -3,6 +3,7 @@ use gpui::{ClipboardItem, TestAppContext};
 
 use super::support::Browser;
 use crate::mock::HostCall;
+use crate::omnibox::PanelMsg;
 
 const CURRENT: &str = "https://example.com/a/current/page/that/is/long/enough";
 const VISITED: &str = "https://github.com/ardia-browser/ardia/issues/2364";
@@ -44,6 +45,16 @@ fn navigated_to(browser: &Browser, tab: &ardia_state::TabId) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+fn hover_rows(browser: &Browser, cx: &mut TestAppContext) {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.panel_msg(PanelMsg::RowsHovered(true), window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -101,4 +112,37 @@ fn one_character_typed_over_the_selected_address_still_completes_inline(cx: &mut
     browser.typed(cx, "g");
     let completion = browser.view(cx, |view| view.panel.shown_completion().to_owned());
     assert_eq!(completion, "ithub.com");
+}
+
+#[gpui::test]
+fn a_link_pasted_over_the_same_typed_link_is_not_completed_while_the_pointer_is_over_the_list(
+    cx: &mut TestAppContext,
+) {
+    let browser = on_a_long_page_with_a_visited_issue(cx);
+    let tab = browser.active();
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, PASTED);
+    let typed_completion = browser.view(cx, |view| view.panel.shown_completion().to_owned());
+    assert_eq!(typed_completion, VISITED.strip_prefix(PASTED).unwrap());
+
+    hover_rows(&browser, cx);
+    browser.keys(cx, "cmd-a");
+    cx.write_to_clipboard(ClipboardItem::new_string(PASTED.to_owned()));
+    browser.keys(cx, "cmd-v");
+    let (field, completion) = browser.view(cx, |view| {
+        (
+            view.panel.field_text(),
+            view.panel.shown_completion().to_owned(),
+        )
+    });
+    assert_eq!(completion, "");
+    assert_eq!(field, PASTED);
+
+    browser.keys(cx, "enter");
+    let navigations = navigated_to(&browser, &tab);
+    assert_eq!(
+        navigations.last().map(String::as_str),
+        Some(PASTED),
+        "{navigations:?}"
+    );
 }
