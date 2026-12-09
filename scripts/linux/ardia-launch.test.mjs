@@ -88,6 +88,15 @@ test("--skill reaches the command on its own or after shared options", HANDS_OVE
   }
 });
 
+test("--version and --help after a command-only shared option reach the command, but stay with the browser on their own or after --data-dir", HANDS_OVER, (t) => {
+  for (const args of [["--port", "9222", "-h"], ["--json", "--version"], ["--ws=ws://127.0.0.1:1/x", "--help"], ["--data-dir", "ROOT/d", "--timeout", "5", "--help"]]) {
+    assert.deepEqual(launch(t, args), args.map((arg) => `command ${arg}`), args.join(" "));
+  }
+  for (const args of [["--version"], ["--help"], ["-h"], ["--data-dir", "ROOT/d", "--version"], ["--data-dir=ROOT/d", "-h"]]) {
+    assert.deepEqual(launch(t, args), args.map((arg) => `browser ${arg}`), args.join(" "));
+  }
+});
+
 test("shared options without a command word after them still open the browser", (t) => {
   const launches = [
     ["--data-dir", "ROOT/d"],
