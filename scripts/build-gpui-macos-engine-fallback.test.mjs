@@ -38,6 +38,7 @@ function fakeTree(t, { published = false } = {}) {
   copyFileSync(join(root, "scripts/build-gpui-macos.sh"), join(repo, "scripts/build-gpui-macos.sh"));
   copyFileSync(join(root, "scripts/lib/releases.sh"), join(repo, "scripts/lib/releases.sh"));
   writeFileSync(join(repo, "packages/ardiacore/prebuilt-engines.tsv"), published ? `${requested}\tengine-${requested.slice(0, 12)}\t${"0".repeat(64)}\n` : "");
+  assert.equal(spawnSync("git", ["init", "-q", repo]).status, 0);
   writeTool(join(repo, "engine/engine-key.sh"), `[[ " $* " == *" --paths "* ]] && { echo engine; exit 0; }\necho ${requested}`);
   writeTool(join(bin, "curl"), `printf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nexit 22`);
   writeTool(join(bin, "gh"), "exit 1");
@@ -195,3 +196,17 @@ for (const [script, vendorVar, lockVar] of [
     }
   });
 }
+
+test("every release path that lets the bundler pick the engine runs it strict, so a release never bundles a cached engine", () => {
+  const callers = [
+    ["scripts/release.sh", /ARDIA_STRICT_ENGINE=1 "\$gpui_tree\/scripts\/build-gpui-macos\.sh" --release --print-framework/],
+    [".github/workflows/release.yml", /build-gpui-macos\.sh" --release (?:--arch x86_64 --engine-commit "\$PORT_SHA" )?--print-framework/],
+    ["scripts/release/gpui-archive.sh", /build_args=\(--release --brand release --framework "\$framework"/],
+  ];
+  for (const [file, strict] of callers) {
+    const source = readFileSync(join(root, file), "utf8");
+    const calls = source.split("\n").filter((line) => /build-gpui-macos\.sh"? .*--print-framework|build_args=\(/.test(line));
+    assert.ok(calls.length > 0, `${file} no longer calls the bundler where this test looks`);
+    for (const line of calls) assert.match(line, strict, `${file}: ${line.trim()}`);
+  }
+});
