@@ -555,6 +555,9 @@ impl BundleIconWriter {
 
     pub fn sync_now(&self, ticket: u64, shown: &str) -> Option<Synced> {
         let _turn = self.work.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.claim(ticket) {
+            return None;
+        }
         let exclusive = self.disk.exclusive();
         if !self.claim(ticket) {
             return None;
@@ -885,6 +888,37 @@ mod tests {
         assert_eq!(*disk.icon.lock().unwrap(), Some("noir".into()));
         assert_eq!(writer.state_now("noir"), "picked");
         assert_eq!(writer.waiting_pick(), None);
+    }
+
+    #[test]
+    fn a_superseded_sync_never_waits_for_or_writes_after_the_icon_lock() {
+        let disk = fake(None, true);
+        let writer = BundleIconWriter::new(disk.clone());
+        let (queued, untouched) = std::sync::mpsc::channel();
+        *disk.queued.lock().unwrap() = Some(queued);
+        let stale = writer.ticket(Some("plum"));
+        writer.ticket(Some("noir"));
+        assert_eq!(writer.sync_now(stale, "plum"), None);
+        assert!(untouched.try_recv().is_err());
+        assert!(disk.queued.lock().unwrap().take().is_some());
+
+        let held = disk.exclusive();
+        let (queued, waiting) = std::sync::mpsc::channel();
+        *disk.queued.lock().unwrap() = Some(queued);
+        let ticket = writer.ticket(Some("plum"));
+        let synced = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| writer.sync_now(ticket, "plum"));
+            waiting.recv().unwrap();
+            writer.ticket(Some("noir"));
+            drop(held);
+            worker.join().unwrap()
+        });
+        assert_eq!(synced, None);
+        assert_eq!(*disk.icon.lock().unwrap(), None);
+        assert_eq!(
+            writer.waiting_pick().map(|pick| pick.id),
+            Some("noir".into())
+        );
     }
 
     #[test]
