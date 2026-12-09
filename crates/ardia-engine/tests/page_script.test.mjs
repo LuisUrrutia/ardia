@@ -314,10 +314,14 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   class Document extends Node {
     constructor() {
       super({ nodeType: 9, baseURI: "https://site.example/dir/page" });
-      this.readyState = "complete";
+      this.loadState = "complete";
+      this.writtenScripts = [];
       this.documentElement = new HTMLElement({ localName: "html" });
       this.body = new HTMLElement({ localName: "body" });
       this.head = new HTMLElement({ localName: "head" });
+    }
+    get readyState() {
+      return this.loadState;
     }
     get pointerLockElement() {
       return null;
@@ -326,14 +330,19 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return null;
     }
     open() {
-      this.eraseListeners();
+      this.startParsing();
       return this;
     }
     write() {
-      if (this.readyState !== "loading") this.eraseListeners();
+      if (this.loadState !== "loading") this.startParsing();
+      for (const script of this.writtenScripts) script();
     }
     writeln() {
       this.write();
+    }
+    startParsing() {
+      this.eraseListeners();
+      this.loadState = "loading";
     }
     eraseListeners() {
       listeners.delete(this);
@@ -1689,6 +1698,29 @@ test("a press on the page after document.open() still lets a blocked site's scri
   pressOnPage(env);
   await video.play();
   assert.equal(video.paused, false);
+});
+
+test("a script that a document.write after load inserts can't stop play before a blocked site's autoplay is held", () => {
+  for (const write of ["write", "writeln"]) {
+    const env = blockedSite();
+    env.document.writtenScripts.push(() => vm.runInContext(`addEventListener("play", (e) => e.stopImmediatePropagation(), true)`, env.context));
+    env.document[write]("<video autoplay>");
+    const video = unaskedVideo(env);
+    env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event("play", { target: video }));
+    assert.equal(video.paused, true, write);
+    assert.equal(refusedPlays(env), 1, write);
+  }
+});
+
+test("a document.write while the page is still being parsed leaves the page's listeners alone", () => {
+  const env = blockedSite();
+  env.document.loadState = "loading";
+  let opened = 0;
+  env.document.startParsing = () => {
+    opened += 1;
+  };
+  env.document.write("<p>");
+  assert.equal(opened, 0);
 });
 
 test("a page restored from the cache asks again whether its site blocks autoplay, even after document.open()", () => {
