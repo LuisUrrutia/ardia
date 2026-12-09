@@ -1024,6 +1024,17 @@ test("a playing video with no poster reports no artwork, so the site icon stands
   assert.equal(reports.at(-1).artwork, null);
 });
 
+test("a video poster still stands in as artwork when the page overrides RegExp.prototype.exec", () => {
+  for (const override of REGEXP_EXEC_OVERRIDES) {
+    const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+    vm.runInContext(override, env.context);
+    playingVideo(env, { poster: "/thumbs/clip.jpg" });
+    const reports = nowPlayingReports(env);
+    assert.ok(reports.length > 0, override);
+    assert.equal(reports.at(-1).artwork, "https://site.example/thumbs/clip.jpg", override);
+  }
+});
+
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];
 
 test("a subframe runs none of the top frame's theme, scroll, selection or pinch work", () => {

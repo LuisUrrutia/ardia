@@ -22,7 +22,7 @@ use crate::media::mini_player::{
 use crate::media::session::{MediaAction, Session, format_time, transport_icons};
 use crate::msg::Msg;
 use crate::primitives::a11y::Accessible;
-use crate::primitives::controls::tooltip;
+use crate::primitives::controls::{focus_ring, keyboard_focus, keyboard_only, tooltip};
 use crate::primitives::favicon::render_favicon;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
@@ -739,6 +739,42 @@ fn switch_to(
 
 type Player = (TabId, Arc<Tab>, Session);
 
+#[derive(IntoElement)]
+struct KeyboardSwitch {
+    id: gpui::ElementId,
+    element: gpui::Stateful<gpui::Div>,
+    enabled: bool,
+    corner: f32,
+    ring: Hsla,
+}
+
+impl RenderOnce for KeyboardSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = keyboard_focus(&self.id, self.enabled, window, cx);
+        let ringed = self.enabled && focus.is_focused(window);
+        keyboard_only(self.element, &focus).when(ringed, |this| {
+            this.child(focus_ring(self.ring, self.corner, false))
+        })
+    }
+}
+
+fn keyboard_switch(
+    c: &Chrome,
+    id: gpui::ElementId,
+    element: gpui::Stateful<gpui::Div>,
+    enabled: bool,
+    corner: f32,
+) -> AnyElement {
+    KeyboardSwitch {
+        id,
+        element,
+        enabled,
+        corner,
+        ring: c.p.form_accent,
+    }
+    .into_any_element()
+}
+
 fn chip(
     c: &Chrome,
     key: &str,
@@ -752,8 +788,9 @@ fn chip(
     let group = SharedString::from(format!("{key}:chip-press:{index}"));
     let selector = format!("sidebar-player-chip-{index}");
     let run = switch_to(c, motion_key, profile, tab_id);
-    div()
-        .id(SharedString::from(format!("{key}:chip:{index}")))
+    let id = gpui::ElementId::from(SharedString::from(format!("{key}:chip:{index}")));
+    let element = div()
+        .id(id.clone())
         .debug_selector(move || selector)
         .a11y_button(format!("Switch to {title}"))
         .aria_disabled(!enabled)
@@ -785,8 +822,8 @@ fn chip(
                     cx.stop_propagation();
                     run(window, cx);
                 })
-        })
-        .into_any_element()
+        });
+    keyboard_switch(c, id, element, enabled, CHIP / 2.0)
 }
 
 fn overflow_chip(
@@ -801,8 +838,9 @@ fn overflow_chip(
     let title = session_title(tab, session);
     let group = SharedString::from(format!("{key}:chip-more-press"));
     let run = switch_to(c, motion_key, profile, tab_id);
-    div()
-        .id(SharedString::from(format!("{key}:chip-more")))
+    let id = gpui::ElementId::from(SharedString::from(format!("{key}:chip-more")));
+    let element = div()
+        .id(id.clone())
         .debug_selector(|| "sidebar-player-chip-more".into())
         .a11y_button(format!("{count} more playing, switch to {title}"))
         .aria_disabled(!enabled)
@@ -839,8 +877,8 @@ fn overflow_chip(
                     cx.stop_propagation();
                     run(window, cx);
                 })
-        })
-        .into_any_element()
+        });
+    keyboard_switch(c, id, element, enabled, CHIP / 2.0)
 }
 
 fn state_glyph(c: &Chrome, tab: &Tab, session: &Session) -> AnyElement {
@@ -876,8 +914,9 @@ fn stack_row(
     let group = SharedString::from(format!("{key}:stack-press:{index}"));
     let selector = format!("sidebar-player-stack-{index}");
     let run = switch_to(c, motion_key, profile, tab_id);
-    div()
-        .id(SharedString::from(format!("{key}:stack:{index}")))
+    let id = gpui::ElementId::from(SharedString::from(format!("{key}:stack:{index}")));
+    let element = div()
+        .id(id.clone())
         .debug_selector(move || selector)
         .a11y_button(format!("Switch to {title}"))
         .aria_disabled(!enabled)
@@ -946,8 +985,8 @@ fn stack_row(
                     cx.stop_propagation();
                     run(window, cx);
                 })
-        })
-        .into_any_element()
+        });
+    keyboard_switch(c, id, element, enabled, radius::panel())
 }
 
 #[allow(clippy::too_many_arguments)]

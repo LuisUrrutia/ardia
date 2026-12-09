@@ -328,6 +328,110 @@ fn many_sessions_cap_the_chips_and_the_stack(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::run_freely();
 }
 
+fn press(browser: &Browser, cx: &mut TestAppContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).expect("a key");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+    visual.run_until_parked();
+}
+
+fn tab_to(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> bool {
+    for _ in 0..200 {
+        browser
+            .handle
+            .update(cx, |_, window, cx| window.focus_next(cx))
+            .expect("the window is open");
+        cx.run_until_parked();
+        let (Some(target), Some(ring)) = (
+            browser.bounds(cx, selector),
+            browser.bounds(cx, "focus-ring"),
+        ) else {
+            continue;
+        };
+        if near(points(ring.center().x - target.center().x), 0.0)
+            && near(points(ring.center().y - target.center().y), 0.0)
+            && width(ring) > width(target)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_every_chip_and_stack_row_and_enter_or_space_switches(
+    cx: &mut TestAppContext,
+) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    playing_in_background(cx, &browser, 2, |_| None);
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+
+    let order = primary(&browser);
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-chip-0"),
+        "focus order reaches the chip"
+    );
+    press(&browser, cx, "space");
+    assert_eq!(
+        primary(&browser)[0],
+        order[1],
+        "Space switches to the chip's session"
+    );
+    browser.redraw(cx);
+
+    let order = primary(&browser);
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-chip-0"),
+        "the chip stays reachable after a switch"
+    );
+    press(&browser, cx, "enter");
+    assert_eq!(
+        primary(&browser)[0],
+        order[1],
+        "Enter switches to the chip's session"
+    );
+    browser.redraw(cx);
+
+    playing_in_background(cx, &browser, 3, |_| None);
+    let group = browser.bounds(cx, "sidebar-player-group").expect("group");
+    let expected = Siblings::of(primary(&browser).len() - 1, width(group));
+    assert!(expected.overflow > 0, "five sessions overflow into a count");
+    let order = primary(&browser);
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-chip-more"),
+        "focus order reaches the +N chip"
+    );
+    press(&browser, cx, "enter");
+    assert_eq!(primary(&browser)[0], order[1 + expected.chips]);
+    browser.redraw(cx);
+
+    let card = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, card.center());
+    assert!(browser.bounds(cx, "sidebar-player-chip-more").is_none());
+    let order = primary(&browser);
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-stack-0"),
+        "focus order reaches a stack row on the open card"
+    );
+    press(&browser, cx, "enter");
+    assert_eq!(
+        primary(&browser)[0],
+        order[1],
+        "Enter switches to the row's session"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
 #[gpui::test]
 fn every_session_can_be_reached_from_the_open_card(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::step_by_hand();

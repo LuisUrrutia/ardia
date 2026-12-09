@@ -280,7 +280,7 @@
   const posterOf = (m) => {
     if (!m || m.tagName !== "VIDEO" || typeof m.poster !== "string" || !m.poster) return null;
     const src = absolute(m.poster);
-    return src && src.length <= POSTER_MAX_LENGTH && /^https?:/i.test(src) ? src : null;
+    return src && src.length <= POSTER_MAX_LENGTH && apply(matchesPattern, /^https?:/i, [src]) ? src : null;
   };
   const NOW_PLAYING_DRIFT_S = 1;
   let lastNowPlaying = null;
