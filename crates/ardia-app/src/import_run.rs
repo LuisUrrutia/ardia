@@ -370,6 +370,12 @@ fn read_autofill(
     read.autofill = Some(found);
 }
 
+fn zen_session_failure(dir: &Path, problem: String) -> Option<Result<Vec<ImportedTab>, String>> {
+    let gone = problem == crate::import_readers::zen::NO_SESSION
+        || (dir.is_dir() && crate::import_readers::zen::session_files(dir).is_empty());
+    (!gone).then_some(Err(problem))
+}
+
 fn read_firefox(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
@@ -415,8 +421,8 @@ fn read_firefox(
                 Vec::new()
             }));
         }
-        Some(Err(problem)) if wants(plan, "tabs") && problem != zen::NO_SESSION && !has("tabs") => {
-            read.tabs = Some(Err(problem));
+        Some(Err(problem)) if wants(plan, "tabs") && !has("tabs") => {
+            read.tabs = zen_session_failure(&dir, problem);
         }
         _ if wants(plan, "tabs") => {
             read.tabs = if_present(
@@ -4370,6 +4376,27 @@ mod tests {
         let read = read_chrome(&chrome_plan_for(profiles, &["bookmarks", "history"]));
         assert!(read[0].bookmarks.as_ref().is_some_and(Result::is_ok));
         assert!(read[0].history.as_ref().is_some_and(Result::is_ok));
+    }
+
+    #[test]
+    fn a_zen_session_replaced_mid_read_is_no_session_but_a_corrupt_one_fails() {
+        let profile = tempfile::tempdir().unwrap();
+        let problem = || "zen-sessions.jsonlz4: No such file or directory".to_owned();
+        assert_eq!(zen_session_failure(profile.path(), problem()), None);
+        std::fs::write(profile.path().join("zen-sessions.jsonlz4"), b"corrupt").unwrap();
+        assert_eq!(
+            zen_session_failure(profile.path(), problem()),
+            Some(Err(problem()))
+        );
+        let gone = profile.path().join("gone");
+        assert_eq!(zen_session_failure(&gone, problem()), Some(Err(problem())));
+        assert_eq!(
+            zen_session_failure(
+                profile.path(),
+                crate::import_readers::zen::NO_SESSION.to_owned()
+            ),
+            None
+        );
     }
 
     #[test]
