@@ -783,6 +783,7 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                             window: window.clone(),
                             tab: NewTab {
                                 url: Some(url),
+                                pinned_url: home_url,
                                 profile,
                                 pin,
                                 background: true,
@@ -790,12 +791,6 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                             },
                         })?;
                         if let Some(tab) = tab {
-                            if let Some(home_url) = home_url {
-                                let _ = ctx.env.dispatch(Action::SetPinnedUrl {
-                                    tab: tab.clone(),
-                                    url: Some(home_url),
-                                });
-                            }
                             if entry.get("active").and_then(Value::as_bool) == Some(true) {
                                 active_target = Some(tab.clone());
                             }
@@ -1153,5 +1148,41 @@ mod tests {
                 "{allowed}"
             );
         }
+    }
+
+    #[test]
+    fn new_pinned_tab_preserves_current_url_and_distinct_home_url() {
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::default(),
+            ardia_state::IdGen::with_launch("pin-home"),
+        );
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let tab = store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://mail.example/inbox/42".into()),
+                    pinned_url: Some("https://mail.example/".into()),
+                    pin: Some(TabPin::TILE),
+                    background: true,
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        let info = tab_info(&store.snapshot(), &tab).unwrap();
+        assert_eq!(info.url, "https://mail.example/inbox/42");
+        assert_eq!(info.home_url.as_deref(), Some("https://mail.example/"));
+        assert_eq!(info.pin_kind, Some("tile"));
     }
 }
