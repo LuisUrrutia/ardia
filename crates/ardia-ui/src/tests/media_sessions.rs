@@ -1125,12 +1125,63 @@ fn the_keyboard_reaches_the_volume_slider_which_holds_the_card_open_and_steps_it
         vec![0.55, 0.6, 0.55],
         "the page keeps its last level to come back to"
     );
+    browser.redraw(cx);
     press(&browser, cx, "right");
     assert!(!tab_muted(&browser, &tab), "a step up from muted unmutes");
-    assert_eq!(volumes_sent(&browser, &tab).last(), Some(&0.05));
+    assert_eq!(
+        volumes_sent(&browser, &tab),
+        vec![0.55, 0.6, 0.55],
+        "unmuting by key brings back the level the page kept"
+    );
+    browser.redraw(cx);
+    assert!((filled(&browser, cx) - 0.55).abs() < 0.02);
     press(&browser, cx, "end");
     assert_eq!(volumes_sent(&browser, &tab).last(), Some(&1.0));
     browser.redraw(cx);
     assert!((filled(&browser, cx) - 1.0).abs() < 0.02);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn pressing_the_resting_pill_never_puts_focus_on_the_hidden_volume_slider(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tab = playing_in_background(cx, &browser, 1, |_| None).remove(0);
+    browser
+        .host
+        .set_now_playing(&tab, Some(voiced(0.5)), now_ms());
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("card");
+    let lower_trailing = gpui::point(card.right() - gpui::px(20.0), card.bottom() - gpui::px(8.0));
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(
+        lower_trailing,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        lower_trailing,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_move(
+        gpui::point(gpui::px(700.0), gpui::px(80.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    wait_past_collapse(&browser, cx);
+    assert!(
+        browser.bounds(cx, "focus-ring").is_none(),
+        "a mouse press never focuses the slider"
+    );
+    assert!(
+        near(
+            height(browser.bounds(cx, "sidebar-player").expect("card")),
+            ROW_HEIGHT
+        ),
+        "the card closes once the pointer leaves"
+    );
+    assert!(volumes_sent(&browser, &tab).is_empty());
     crate::sidebar::motion_clock::run_freely();
 }

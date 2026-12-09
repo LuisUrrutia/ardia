@@ -1881,10 +1881,7 @@ mod mac {
                         }));
                     host.set_now_playing(&tab, report, ardia_ui::media::mini_player::now_ms());
                     if muted {
-                        host.dispatch(Action::SetMuted {
-                            tab: tab.clone(),
-                            muted: true,
-                        });
+                        host.dispatch(Action::SetMuted { tab, muted: true });
                     }
                     host.dispatch(Action::ActivateTab { tab: first });
                 });

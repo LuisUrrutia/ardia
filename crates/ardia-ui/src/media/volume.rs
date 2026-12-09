@@ -105,6 +105,20 @@ pub fn set_volume(
     }
 }
 
+fn raises(key: &str) -> bool {
+    matches!(key, "right" | "up" | "pageup")
+}
+
+fn unsilence(host: &Arc<dyn UiHost>, tab: &TabId) {
+    let state = host.store().snapshot();
+    let Some(listed) = state.tab(tab.as_str()) else {
+        return;
+    };
+    for action in ardia_state::mute::set_silenced(&state, listed, false) {
+        host.dispatch(action);
+    }
+}
+
 #[derive(IntoElement)]
 pub struct VolumeSlider {
     pub host: Arc<dyn UiHost>,
@@ -151,6 +165,7 @@ impl RenderOnce for VolumeSlider {
             host: Arc::clone(host),
             tab: self.tab.clone(),
             shown,
+            silenced: self.silenced,
         };
         let increment = keys.clone();
         let decrement = keys.clone();
@@ -296,12 +311,15 @@ impl RenderOnce for VolumeSlider {
             .child(glyph("speaker.fill"))
             .child(track)
             .child(glyph("speaker.wave.3.fill"))
+            .on_hover(move |hovered, window, _| {
+                update(&hover_key, |s| s.hovered = *hovered);
+                window.refresh();
+            })
+            .when(!self.enabled, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            })
             .when(self.enabled, |this| {
                 this.cursor_pointer()
-                    .on_hover(move |hovered, window, _| {
-                        update(&hover_key, |s| s.hovered = *hovered);
-                        window.refresh();
-                    })
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         cx.stop_propagation();
                         window.prevent_default();
@@ -327,10 +345,16 @@ struct KeyHandler {
     host: Arc<dyn UiHost>,
     tab: TabId,
     shown: f64,
+    silenced: bool,
 }
 
 impl KeyHandler {
     fn press(&self, key: &str) -> bool {
+        if self.silenced && raises(key) {
+            unsilence(&self.host, &self.tab);
+            ardia_telemetry::counts::count("sidebar_player_volume_changes");
+            return true;
+        }
         let Some(level) = keyed_volume(self.shown, key) else {
             return false;
         };
