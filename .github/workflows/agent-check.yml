@@ -39,7 +39,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: ${{ inputs.runner == 'ubuntu' && '0' || '1' }}
       AGENT_SHA: ${{ inputs.sha }}
