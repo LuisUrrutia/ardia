@@ -2746,7 +2746,7 @@ impl AppCoordinator {
         true
     }
 
-    pub(crate) fn keep_emptied_shared_folders(&self, action: &Action) {
+    pub(crate) fn keep_emptied_shared_folders(&self, action: &Action) -> bool {
         if !matches!(
             action,
             Action::RemoveFromGroups { .. }
@@ -2755,16 +2755,16 @@ impl AppCoordinator {
         ) || REMOVAL_CONFIRMED.with(std::cell::Cell::get)
             || crate::sync_engine::pin_choices::writing_from_sync()
         {
-            return;
+            return true;
         }
         let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(self) else {
-            return;
+            return true;
         };
         for _ in 0..3 {
             let state = self.store.snapshot();
             let Some(filled) = self.with_emptied_shared_folders_kept(&folders, &state, action)
             else {
-                return;
+                return true;
             };
             if self
                 .store
@@ -2772,9 +2772,11 @@ impl AppCoordinator {
                 .is_ok()
             {
                 ardia_telemetry::counts::count("shared_folders_kept_when_emptied");
-                return;
+                return true;
             }
         }
+        ardia_telemetry::counts::count("shared_folder_drops_refused_while_state_moved");
+        false
     }
 
     fn with_emptied_shared_folders_kept(
