@@ -489,6 +489,56 @@ fn the_peeked_strip_closes_once_the_pointer_leaves_the_menu_bar_reach(cx: &mut T
 }
 
 #[gpui::test]
+fn a_pointer_pushed_to_the_top_of_the_screen_over_a_notch_menu_bar_keeps_the_peeked_strip_open(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    browser.host.set_menu_bar_height(px(37.0));
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-37.0))));
+    exit_through_the_top(&browser, cx);
+    assert!(
+        peek_is(&browser, true, false),
+        "a pointer against the top of the screen is inside a 37 point menu bar, so no close starts"
+    );
+    elapse(cx, crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 5);
+    browser.redraw(cx);
+    assert!(
+        peek_is(&browser, true, false),
+        "the strip stays open while the pointer rests against the top of the screen"
+    );
+    assert!(browser.bounds(cx, "strip-peek").is_some());
+
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-38.0))));
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, true),
+        "a pointer above the whole menu bar is past the reach"
+    );
+}
+
+#[gpui::test]
+fn a_menu_bar_shorter_than_the_reach_does_not_shrink_it(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    browser.host.set_menu_bar_height(px(10.0));
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-20.0))));
+    exit_through_the_top(&browser, cx);
+    assert!(
+        peek_is(&browser, true, false),
+        "the reach never drops below its own height whatever the menu bar height is"
+    );
+}
+
+#[gpui::test]
 fn a_pointer_that_slides_sideways_out_of_the_menu_bar_reach_closes_the_peeked_strip(
     cx: &mut TestAppContext,
 ) {

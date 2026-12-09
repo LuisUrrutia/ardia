@@ -4299,8 +4299,12 @@ pub fn over_peek_edge(x: f32, y: f32, window_width: f32) -> bool {
     (TRAFFIC_LIGHTS_WIDTH..window_width).contains(&x) && (0.0..PEEK_HOVER_HEIGHT).contains(&y)
 }
 
-pub fn above_peek_edge(x: f32, y: f32, window_width: f32) -> bool {
-    (TRAFFIC_LIGHTS_WIDTH..window_width).contains(&x) && (-PEEK_REACH..=0.0).contains(&y)
+pub fn above_peek_edge(x: f32, y: f32, window_width: f32, reach: f32) -> bool {
+    (TRAFFIC_LIGHTS_WIDTH..window_width).contains(&x) && (-reach..=0.0).contains(&y)
+}
+
+fn menu_bar_reach(host: &dyn crate::host::UiHost, window: &gpui::Window) -> f32 {
+    PEEK_REACH.max(crate::scale::points(host.menu_bar_height(window)))
 }
 
 fn over_peek(position: gpui::Point<gpui::Pixels>, window_width: f32) -> bool {
@@ -4309,10 +4313,10 @@ fn over_peek(position: gpui::Point<gpui::Pixels>, window_width: f32) -> bool {
     over_peek_edge(x, y, window_width) || over_peek_panel(x, y, window_width)
 }
 
-fn above_peek(position: gpui::Point<gpui::Pixels>, window_width: f32) -> bool {
+fn above_peek(position: gpui::Point<gpui::Pixels>, window_width: f32, reach: f32) -> bool {
     let x = crate::scale::points(position.x);
     let y = crate::scale::points(position.y);
-    above_peek_edge(x, y, window_width)
+    above_peek_edge(x, y, window_width, reach)
 }
 
 pub fn over_peek_panel(x: f32, y: f32, window_width: f32) -> bool {
@@ -4345,7 +4349,8 @@ fn watch_reach_step(
     }
     let window_width = crate::scale::points(window.viewport_size().width);
     let pointer = host.pointer_in_window(window);
-    let above = !dragging && pointer.is_some_and(|at| above_peek(at, window_width));
+    let reach = menu_bar_reach(host, window);
+    let above = !dragging && pointer.is_some_and(|at| above_peek(at, window_width, reach));
     let on_strip = pointer.is_some_and(|at| over_peek(at, window_width));
     let (changed, closing) = with_known_peek(window_id, |p| {
         let changed = p.pointer_moved(
@@ -4457,9 +4462,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                         if phase == gpui::DispatchPhase::Capture {
                             let dragging = cx.has_active_drag();
                             let pointer = exit_host.pointer_in_window(w);
+                            let reach = menu_bar_reach(exit_host.as_ref(), w);
                             let watched = !dragging && pointer.is_some();
-                            let held =
-                                watched && pointer.is_some_and(|at| above_peek(at, window_width));
+                            let held = watched
+                                && pointer.is_some_and(|at| above_peek(at, window_width, reach));
                             with_peek(&exit_window, |p| {
                                 let now = crate::sidebar::motion_clock::now();
                                 if held {
