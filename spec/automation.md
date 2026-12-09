@@ -78,7 +78,11 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   replaced or in-memory executable, one the user can't read, the app's own install, and a program that runs code it
   is given (a shell, `env`, an interpreter such as `python3`, `node` or `perl`, the dynamic loader `ld-*`, `qemu-*`;
   `control_peer::runs_code_it_is_given`), whose hash says nothing about the script it runs, have no hash and can only
-  be allowed once.
+  be allowed once. What it doesn't stop, beyond what the macOS paragraph below lists: Linux keeps no exec generation
+  for a socket peer (macOS's audit token has one), so a process of the user's that connects and then execs an allowed
+  program, or hands the connected socket to one, is keyed as that program, and one that preloads into or traces an
+  allowed program runs inside it. None of that gets further than writing an entry into `ArdiaControlApprovals.json`,
+  which the user's processes can already do.
 - **Test instances keep the old rule.** A test instance (a build not signed for distribution with a scratch
   `ARDIA_DATA_DIR`, `.agents/guides/architecture.md` › Launch variables) admits every process of the user, as before, so agents'
   and tests' clients keep working against hidden instances. `ARDIA_TEST controlDoorbell` gives one the doorbell to
