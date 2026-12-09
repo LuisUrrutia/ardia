@@ -1663,6 +1663,14 @@
       "created_at": "2026-12-09T01:42:04Z",
       "repoId": 1274703665,
       "pullRequestNo": 7789
+    },
+    {
+      "name": "wataru22",
+      "id": 1244028,
+      "comment_id": 7539955101,
+      "created_at": "2026-12-09T04:06:16Z",
+      "repoId": 1274703665,
+      "pullRequestNo": 7841
     }
   ]
 }
