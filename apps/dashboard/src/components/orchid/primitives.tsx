@@ -185,7 +185,7 @@ export function OrchidSegmentTabs<T extends string>({
             role="tab"
             tabIndex={active ? 0 : -1}
             aria-selected={active}
-            aria-controls={idPrefix ? `${idPrefix}-panel-${item.id}` : undefined}
+            aria-controls={active && idPrefix ? `${idPrefix}-panel-${item.id}` : undefined}
             onClick={() => onChange(item.id)}
             onKeyDown={(e) => onKeyDown(e, idx)}
             className={cn(

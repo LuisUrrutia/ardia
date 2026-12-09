@@ -219,10 +219,12 @@ function normalTwoSidedP(z: number): number {
   return Math.max(0, Math.min(1, 2 * tail));
 }
 
-const logFactCache = [0, 0];
-function logFact(n: number): number {
-  for (let i = logFactCache.length; i <= n; i++) logFactCache[i] = logFactCache[i - 1]! + Math.log(i);
-  return logFactCache[n]!;
+function logChoose(n: number, k: number): number {
+  if (k < 0 || k > n) return Number.NEGATIVE_INFINITY;
+  const m = Math.min(k, n - k);
+  let sum = 0;
+  for (let i = 0; i < m; i++) sum += Math.log((n - i) / (i + 1));
+  return sum;
 }
 
 export function fisherExactTwoSided(a: number, b: number, c: number, d: number): number {
@@ -232,15 +234,16 @@ export function fisherExactTwoSided(a: number, b: number, c: number, d: number):
   const c2 = b + d;
   const n = r1 + r2;
   if (n <= 0 || r1 <= 0 || r2 <= 0 || c1 <= 0 || c2 <= 0) return 1;
-  const logProb = (x: number) =>
-    logFact(r1) + logFact(r2) + logFact(c1) + logFact(c2) - logFact(n) - logFact(x) - logFact(r1 - x) - logFact(c1 - x) - logFact(r2 - c1 + x);
+  const logDen = logChoose(n, c1);
+  const logProb = (x: number) => logChoose(r1, x) + logChoose(r2, c1 - x) - logDen;
   const lo = Math.max(0, c1 - r2);
   const hi = Math.min(r1, c1);
   const obs = logProb(a);
+  const tol = 1e-9;
   let sum = 0;
   for (let x = lo; x <= hi; x++) {
     const lp = logProb(x);
-    if (lp <= obs + 1e-12) sum += Math.exp(lp);
+    if (lp <= obs + tol) sum += Math.exp(lp);
   }
   return Math.max(0, Math.min(1, sum));
 }

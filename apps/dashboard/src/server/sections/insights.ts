@@ -192,7 +192,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     const prev = stableVersions[1];
     if (latest && latest.uncleanRate !== null) {
       const cleanSession = Math.max(0, 1 - latest.uncleanRate);
-      const crashesPer100 = latest.launches > 0 ? (100 * latest.crashes) / latest.launches : 0;
+      const crashesPer100 = latest.totalLaunches > 0 ? (100 * latest.crashes) / latest.totalLaunches : 0;
       const diff = prev?.uncleanRate != null ? (latest.uncleanRate - prev.uncleanRate) * 100 : null;
       const worse = diff !== null && diff >= 1.5;
       insights.push({
@@ -201,7 +201,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
         tone: worse ? "critical" : cleanSession >= 0.99 ? "positive" : "warning",
         headline: worse ? `Unclean exits climbed +${diff.toFixed(1)} pts on ${latest.version}` : `${latest.version} has ${(cleanSession * 100).toFixed(1)}% clean sessions`,
         metric: `${crashesPer100.toFixed(2)} crashes / 100`,
-        detail: `${latest.crashes.toLocaleString("en-US")} native crash reports across ${latest.launches.toLocaleString("en-US")} measured launches (${(latest.uncleanRate * 100).toFixed(1)}% unclean${prev && prev.uncleanRate !== null ? `; prev ${prev.version}: ${(prev.uncleanRate * 100).toFixed(1)}%` : ""}).`,
+        detail: `${latest.crashes.toLocaleString("en-US")} native crash reports across ${latest.totalLaunches.toLocaleString("en-US")} recorded launches (${(latest.uncleanRate * 100).toFixed(1)}% unclean across ${latest.launches.toLocaleString("en-US")} measured exits${prev && prev.uncleanRate !== null ? `; prev ${prev.version}: ${(prev.uncleanRate * 100).toFixed(1)}%` : ""}).`,
         evidence: `${latest.users.toLocaleString("en-US")} opted-in users on ${latest.version}`,
         to: "/health",
       });
@@ -253,7 +253,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
   const prevStable = health?.versions.filter((v) => !v.nightly && /^0\.\d+\.\d+$/.test(v.version) && v.launches >= 30).sort((a, b) => compareVersions(b.version, a.version))[1] ?? null;
   const cleanExitRate = latestStable && latestStable.uncleanRate !== null ? Math.max(0, 1 - latestStable.uncleanRate) : null;
   const prevCleanExitRate = prevStable && prevStable.uncleanRate !== null ? Math.max(0, 1 - prevStable.uncleanRate) : null;
-  const crashesPer100Launches = latestStable && latestStable.launches > 0 ? (100 * latestStable.crashes) / latestStable.launches : null;
+  const crashesPer100Launches = latestStable && latestStable.totalLaunches > 0 ? (100 * latestStable.crashes) / latestStable.totalLaunches : null;
 
   const recent = recentQueryStats();
 

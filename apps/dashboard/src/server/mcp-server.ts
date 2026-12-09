@@ -163,7 +163,7 @@ const MCP_PROMPTS = [
 ] as const;
 
 export async function runSchemaInspection(database?: string, table?: string, signal?: AbortSignal) {
-  const hasDb = typeof database === "string" && database.length > 0;
+  const hasDb = database !== undefined;
   if (hasDb && !/^[a-zA-Z0-9_]{1,64}$/.test(database)) throw new Error("Invalid database name");
   if (table) {
     const safeDb = hasDb ? database : "telemetry";
@@ -205,7 +205,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
     const [summary, keys] = await Promise.all([
       queryWithMeta(
         `SELECT count() AS events, uniq(DistinctId) AS users, min(Timestamp) AS first_seen, max(Timestamp) AS last_seen, groupUniqArray(5)(toString(ServiceName)) AS services
-         FROM telemetry.otel_logs
+         FROM telemetry.otel_logs FINAL
          WHERE Event = '${event}' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE`,
         { signal, source: "mcp", maxResultRows: 10, label: "mcp:events:summary" },
       ),
@@ -215,7 +215,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
            SELECT arrayJoin(mapKeys(LogAttributes)) AS k, LogAttributes[k] AS v
            FROM (
              SELECT LogAttributes
-             FROM telemetry.otel_logs
+             FROM telemetry.otel_logs FINAL
              WHERE Event = '${event}' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE
              LIMIT 200
            )
@@ -240,7 +240,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
   }
   const list = await queryWithMeta(
     `SELECT toString(Event) AS event, count() AS events, uniq(DistinctId) AS users, min(Timestamp) AS first_seen, max(Timestamp) AS last_seen
-     FROM telemetry.otel_logs
+     FROM telemetry.otel_logs FINAL
      WHERE Event != '' AND ServiceName NOT IN ('ardia-selftest', 'netnyahoo-selftest') AND ServiceVersion != '0.0.0-selftest'
        AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE
      GROUP BY Event
@@ -299,7 +299,13 @@ async function callTool(name: string, args: Record<string, unknown>, signal?: Ab
     return out;
   }
   if (name === "clickhouse_schema") {
-    return runSchemaInspection(typeof args.database === "string" ? args.database : undefined, typeof args.table === "string" ? args.table : undefined, signal);
+    if ("database" in args && args.database !== undefined && typeof args.database !== "string") {
+      throw new Error("Invalid database name");
+    }
+    if ("table" in args && args.table !== undefined && typeof args.table !== "string") {
+      throw new Error("Invalid table name");
+    }
+    return runSchemaInspection(args.database as string | undefined, args.table as string | undefined, signal);
   }
   if (name === "clickhouse_events") {
     return runEventsInspection(

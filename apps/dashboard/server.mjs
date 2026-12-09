@@ -47,9 +47,6 @@ serve({
     async (request) => {
       const pathname = decodedPath(request.url);
       if (pathname === null) return new Response("Bad request", { status: 400, headers: SECURITY_HEADERS });
-      if (pathname === "/mcp" && request.method !== "POST") {
-        return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, Allow: "POST", "Cache-Control": "private, no-store" } });
-      }
       if (pathname === "/mcp" || pathname.startsWith("/_serverFn/") || pathname.startsWith("/files/")) return withHeaders(await start.fetch(request));
       if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: SECURITY_HEADERS });
       if (pathname.toLowerCase().includes("_shell.html")) return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });

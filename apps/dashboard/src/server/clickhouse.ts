@@ -78,9 +78,15 @@ let cacheMisses = 0;
 const inFlight = new Map<string, Job>();
 const queue: Job[] = [];
 const recentLog: QueryTelemetryRecord[] = [];
+type AdminLaneContext = {
+  slots: ReturnType<typeof createSlots>;
+  signal: AbortSignal;
+  pending: Set<Promise<unknown>>;
+};
+
 let running = 0;
 const adminSlots = createSlots(MAX_ADMIN_IN_FLIGHT, MAX_ADMIN_QUEUED, "Too many admin queries are waiting on ClickHouse; try again in a moment.");
-const adminLane = new AsyncLocalStorage<{ slots: ReturnType<typeof createSlots> }>();
+const adminLane = new AsyncLocalStorage<AdminLaneContext>();
 
 function safeAdminLabel(sql: string, source: "mcp" | "workbench", explicit?: string): string {
   if (explicit) return explicit;
@@ -197,9 +203,14 @@ async function executeRaw(
 export async function withAdminSlot<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   const release = await adminSlots.acquire(signal);
   const slots = createSlots(1, 64, "Too many nested admin queries are waiting on ClickHouse.");
+  const scoped = new AbortController();
+  const bound = signal ? AbortSignal.any([signal, scoped.signal]) : scoped.signal;
+  const pending = new Set<Promise<unknown>>();
   try {
-    return await adminLane.run({ slots }, run);
+    return await adminLane.run({ slots, signal: bound, pending }, run);
   } finally {
+    scoped.abort();
+    await Promise.allSettled([...pending]);
     release();
   }
 }
@@ -292,34 +303,43 @@ function refreshInBackground(key: string, sql: string, params: QueryParams, poli
   run(key, sql, params, new AbortController().signal, policy).catch(() => undefined);
 }
 
-async function runOnAdminLane(key: string, sql: string, params: QueryParams, signal: AbortSignal | undefined, policy: CachePolicy, slots: ReturnType<typeof createSlots>): Promise<Rows> {
-  const release = await slots.acquire(signal);
-  try {
-    const freshHit = cache.get(key);
-    if (freshHit && Date.now() - freshHit.at < freshHit.policy.freshMs) return freshHit.rows;
-    const result = await executeRaw(sql, params, signal, { source: "mcp", label: "mcp:analysis" });
-    remember(key, result.rows, policy);
-    return result.rows;
-  } finally {
-    release();
-  }
+async function runOnAdminLane(key: string, sql: string, params: QueryParams, signal: AbortSignal | undefined, policy: CachePolicy, lane: AdminLaneContext): Promise<Rows> {
+  const combined = signal ? AbortSignal.any([signal, lane.signal]) : lane.signal;
+  const task = (async () => {
+    const release = await lane.slots.acquire(combined);
+    try {
+      const freshHit = cache.get(key);
+      if (freshHit && Date.now() - freshHit.at < freshHit.policy.freshMs) return freshHit.rows;
+      const result = await executeRaw(sql, params, combined, { source: "mcp", label: "mcp:analysis" });
+      remember(key, result.rows, policy);
+      return result.rows;
+    } finally {
+      release();
+    }
+  })();
+  lane.pending.add(task);
+  task.finally(() => lane.pending.delete(task)).catch(() => undefined);
+  return task;
 }
 
 export function query(sql: string, signal?: AbortSignal, policy: CachePolicy = DEFAULT_POLICY, params: QueryParams = {}): Promise<Rows> {
   const key = Object.keys(params).length ? `${sql}\n${JSON.stringify(params)}` : sql;
   const now = Date.now();
+  const lane = adminLane.getStore();
   const hit = cache.get(key);
   if (hit && now - hit.at < hit.policy.keepMs) {
-    cacheHits++;
-    cache.delete(key);
-    cache.set(key, hit);
-    if (now - hit.at >= hit.policy.freshMs && !adminLane.getStore()) refreshInBackground(key, sql, params, policy);
-    return Promise.resolve(hit.rows);
+    const fresh = now - hit.at < hit.policy.freshMs;
+    if (fresh || !lane) {
+      cacheHits++;
+      cache.delete(key);
+      cache.set(key, hit);
+      if (!fresh) refreshInBackground(key, sql, params, policy);
+      return Promise.resolve(hit.rows);
+    }
   }
   cacheMisses++;
-  if (hit) forget(key);
-  const lane = adminLane.getStore();
-  if (lane && !inFlight.has(key)) return runOnAdminLane(key, sql, params, signal, policy, lane.slots);
+  if (hit && now - hit.at >= hit.policy.keepMs) forget(key);
+  if (lane && !inFlight.has(key)) return runOnAdminLane(key, sql, params, signal, policy, lane);
   return run(key, sql, params, signal, policy);
 }
 

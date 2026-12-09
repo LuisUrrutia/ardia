@@ -56,6 +56,10 @@ test("retention outcomes check calendar day buckets so 7d allows both 2d and 4d 
 
 test("cohort scoring uses Fisher exact for sparse cells, Holm-Bonferroni adjustment, and null lift for empty groups", () => {
   assert.ok(fisherExactTwoSided(1, 14, 0, 15) > 0.4);
+  const pLeft = fisherExactTwoSided(8, 4992, 0, 5000);
+  const pRight = fisherExactTwoSided(0, 5000, 8, 4992);
+  assert.ok(Math.abs(pLeft - pRight) < 1e-12, `expected symmetric Fisher p-values: ${pLeft} vs ${pRight}`);
+  assert.ok(pLeft > 0.007 && pLeft < 0.0085, `expected two-sided p ~ 0.0078, got ${pLeft}`);
   const scored = scoreCohortFactors(
     [
       { key: "empty", label: "Empty", group: "G", withCount: 20, withOutcome: 5, withoutCount: 0, withoutOutcome: 0 },

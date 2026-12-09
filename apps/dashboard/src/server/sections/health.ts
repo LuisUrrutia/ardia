@@ -17,13 +17,13 @@ export async function healthVersions(range: RangeKey, signal?: AbortSignal) {
   const version = `if(AppVersion = '', 'unknown', toString(AppVersion)) AS v`;
   const [usage, crashes] = await Promise.all([
     query(
-      `SELECT v, uniq(DistinctId), countIf(launched), countIf(unclean), uniqIf(DistinctId, unclean)
+      `SELECT v, uniq(DistinctId), countIf(launched), countIf(unclean), uniqIf(DistinctId, unclean), countIf(all_launched)
        FROM (
-         SELECT ${version}, DistinctId, false AS launched, false AS unclean
+         SELECT ${version}, DistinctId, false AS launched, false AS unclean, false AS all_launched
          FROM ${otelLogs(w.start)}
          WHERE Event IN (${APP_EVENTS_SQL}) AND Event != 'app_launched' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(w.start)}
          UNION ALL
-         SELECT ${version}, DistinctId, LogAttributes['previous_session'] IN ('clean', 'unclean') AS launched, LogAttributes['previous_session'] = 'unclean' AS unclean
+         SELECT ${version}, DistinctId, LogAttributes['previous_session'] IN ('clean', 'unclean') AS launched, LogAttributes['previous_session'] = 'unclean' AS unclean, true AS all_launched
          FROM ${otelLogs(w.start)}
          WHERE Event = 'app_launched' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(w.start)}
        )
@@ -114,7 +114,7 @@ export async function healthVersions(range: RangeKey, signal?: AbortSignal) {
   for (const g of groups) if (!g.native) jsByVersion.set(g.version, (jsByVersion.get(g.version) ?? 0) + g.count);
 
   const versions = healthVersionRows(
-    usage.map((r) => ({ version: str(r[0]), users: num(r[1]), launches: num(r[2]), unclean: num(r[3]), uncleanPeople: num(r[4]) })),
+    usage.map((r) => ({ version: str(r[0]), users: num(r[1]), launches: num(r[2]), unclean: num(r[3]), uncleanPeople: num(r[4]), totalLaunches: num(r[5]) })),
     crashesByVersion,
     jsByVersion,
   );

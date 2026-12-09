@@ -66,4 +66,6 @@ test("valid notifications and responses are acknowledged; malformed ones get -32
   assert.equal(classifyMessage({ jsonrpc: "2.0", id: { bad: 1 }, result: {} }).kind, "invalid");
   assert.equal(classifyMessage({ jsonrpc: "2.0", id: 4, result: {}, error: { code: -1, message: "both" } }).kind, "invalid");
   assert.equal(classifyMessage({ jsonrpc: "2.0", id: 4, error: "not-an-object" }).kind, "invalid");
+  assert.equal(classifyMessage({ jsonrpc: "2.0", id: 4, method: "ping", result: {} }).kind, "invalid");
+  assert.equal(classifyMessage({ jsonrpc: "2.0", method: "notifications/initialized", error: { code: -1, message: "bad" } }).kind, "invalid");
 });

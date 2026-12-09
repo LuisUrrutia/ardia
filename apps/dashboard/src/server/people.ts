@@ -107,7 +107,8 @@ const PEOPLE_CORE_COLUMNS = `DistinctId,
   countIf(${FEEDBACK_EVENTS}),
   count(),
   countIf(${OTEL_APP_SOURCE}) > 0,
-  countIf(${CLI_SOURCE}) > 0`;
+  countIf(${CLI_SOURCE}) > 0,
+  maxIf(toUnixTimestamp64Milli(Timestamp), ${OTEL_APP_SOURCE} AND AppVersion != '')`;
 
 const PEOPLE_DETAIL_EVENTS = `Event IN ('app_launched', 'app_updated', 'app_session_ended', '$exception', 'feedback_submitted', 'cli_feedback', 'cli_command', 'watch_started', 'watch_ended')`;
 
@@ -118,7 +119,8 @@ const PEOPLE_DETAIL_COLUMNS = `DistinctId,
   countIf(${CRASH}),
   argMaxIf(LogAttributes['watch_report'], Timestamp, LogAttributes['watch_report'] != ''),
   argMaxIf(LogAttributes['watch_until'], Timestamp, Event = 'feedback_submitted' AND LogAttributes['watch_until'] != ''),
-  argMaxIf(${CHANNEL}, Timestamp, ${OTEL_APP_SOURCE} AND AppVersion != '')`;
+  argMaxIf(${CHANNEL}, Timestamp, ${OTEL_APP_SOURCE} AND AppVersion != ''),
+  maxIf(toUnixTimestamp64Milli(Timestamp), ${OTEL_APP_SOURCE} AND AppVersion != '')`;
 
 export async function allPeople(signal?: AbortSignal): Promise<PersonRow[]> {
   const from = otelLogs(DATA_START_MS);

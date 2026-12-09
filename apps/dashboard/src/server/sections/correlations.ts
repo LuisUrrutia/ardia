@@ -105,7 +105,7 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
          WHERE Event IN (${scannedEvents.map((e) => `'${e}'`).join(", ")})
            AND ${OTEL_APP_SOURCE} AND ${span} AND DistinctId != ''
          GROUP BY DistinctId
-         HAVING ${bothCount ? "launched > 0" : `(${xSql.agg === "count" ? "1" : "nx > 0"}) AND (${ySql.agg === "count" ? "1" : "ny > 0"}) AND (nx > 0 OR ny > 0)`}
+         HAVING ${bothCount ? "(launched > 0 OR nx > 0 OR ny > 0)" : `(${xSql.agg === "count" ? "1" : "nx > 0"}) AND (${ySql.agg === "count" ? "1" : "ny > 0"}) AND (nx > 0 OR ny > 0)`}
        )
        WHERE isFinite(x) AND isFinite(y)`;
 

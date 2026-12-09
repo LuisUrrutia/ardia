@@ -119,6 +119,9 @@ export function classifyMessage(raw: unknown): ClassifiedMessage {
     }
     return { kind: "invalid", id, message: "Invalid Request: method must be a string" };
   }
+  if ("result" in message || "error" in message) {
+    return { kind: "invalid", id: hasId ? id : null, message: "Invalid Request: message cannot combine method with result or error" };
+  }
   const params = message.params;
   if (params !== undefined && (typeof params !== "object" || params === null)) {
     return { kind: "invalid", id: hasId ? id : null, message: "Invalid Request: params must be an object or array" };
