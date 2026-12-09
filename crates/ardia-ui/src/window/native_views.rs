@@ -369,10 +369,11 @@ impl NativeViews {
         gone
     }
 
-    pub fn retain_blurring_released(
+    pub fn retain_handing_focus_to(
         &mut self,
         owner: WindowId,
         keep: impl Fn(&TabId) -> bool,
+        fallback: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -382,7 +383,7 @@ impl NativeViews {
             .filter(|((tab, _), _)| !keep(tab))
             .any(|(_, &pointer)| view_holds_focus(pointer, window, cx));
         if released_held_focus {
-            window.blur(cx);
+            window.focus(fallback, cx);
         }
         self.retain(owner, keep, cx);
         released_held_focus

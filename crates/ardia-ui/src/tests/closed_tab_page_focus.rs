@@ -152,10 +152,10 @@ fn closing_a_tab_behind_an_open_command_bar_keeps_the_bar_focused(cx: &mut TestA
     );
 }
 
-#[gpui::test]
-fn a_closed_page_that_held_focus_without_becoming_active_returns_focus_to_the_active_page(
+fn split_with_focus_on_the_inactive_pane(
     cx: &mut TestAppContext,
-) {
+    before_focus: impl FnOnce(&Browser, &mut TestAppContext),
+) -> (Browser, TabId, TabId) {
     let (browser, tabs) = pages_with_views(cx, 3);
     focused_on(&browser, cx, &tabs[1]);
     browser.act(
@@ -172,6 +172,7 @@ fn a_closed_page_that_held_focus_without_becoming_active_returns_focus_to_the_ac
     } else {
         tabs[0].clone()
     };
+    before_focus(&browser, cx);
     browser
         .handle
         .update(cx, |view, window, cx| {
@@ -195,9 +196,48 @@ fn a_closed_page_that_held_focus_without_becoming_active_returns_focus_to_the_ac
         active,
         "the active tab stays the same while the focused page closes"
     );
+    (browser, active, other)
+}
+
+#[gpui::test]
+fn a_closed_page_that_held_focus_without_becoming_active_returns_focus_to_the_active_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, active, _) = split_with_focus_on_the_inactive_pane(cx, |_, _| {});
     frames(&browser, cx, retry_frames());
     assert!(
         page_holds_focus(&browser, cx, &active),
         "focus released with the closed page returns to the active page even though the active tab did not change"
+    );
+}
+
+#[gpui::test]
+fn a_closed_page_that_held_focus_under_a_peek_leaves_the_keyboard_on_the_browser_window(
+    cx: &mut TestAppContext,
+) {
+    let (browser, _, _) = split_with_focus_on_the_inactive_pane(cx, |browser, cx| {
+        browser.act(
+            cx,
+            Action::OpenPeek {
+                window: browser.window.clone(),
+                url: "https://peek.test/page".into(),
+                source: None,
+            },
+        );
+    });
+    assert!(
+        browser
+            .state()
+            .shown_peek(browser.window.as_str())
+            .is_some(),
+        "the peek stays open, so no page takes focus back"
+    );
+    let window_holds_focus = browser
+        .handle
+        .update(cx, |view, window, _| view.focus.is_focused(window))
+        .expect("the window is open");
+    assert!(
+        window_holds_focus,
+        "the browser window keeps keyboard focus so its shortcuts still reach it after the focused page closed"
     );
 }

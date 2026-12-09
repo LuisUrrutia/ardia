@@ -1138,7 +1138,7 @@ impl BrowserWindowView {
         self.sync_split_empty(window, cx);
         let state = Arc::clone(&self.state);
         let own = self.window_id.clone();
-        let closed_page_held_focus = self.natives.retain_blurring_released(
+        let closed_page_held_focus = self.natives.retain_handing_focus_to(
             self.gpui_window,
             |tab| {
                 let tab = tab.as_str();
@@ -1146,10 +1146,12 @@ impl BrowserWindowView {
                     .tab(tab.strip_suffix(RETIRING_SUFFIX).unwrap_or(tab))
                     .is_some_and(|t| t.window_id == own)
             },
+            &self.focus,
             window,
             cx,
         );
         if closed_page_held_focus {
+            ardia_telemetry::counts::count("page_focus_released_by_closed_page");
             self.focus_tab = None;
         }
         self.drop_switch_hold_without_outgoing(cx);
