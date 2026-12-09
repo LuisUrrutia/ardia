@@ -240,4 +240,12 @@ fn a_closed_page_that_held_focus_under_a_peek_leaves_the_keyboard_on_the_browser
         window_holds_focus,
         "the browser window keeps keyboard focus so its shortcuts still reach it after the focused page closed"
     );
+    browser.keys(cx, "escape");
+    assert!(
+        browser
+            .state()
+            .shown_peek(browser.window.as_str())
+            .is_none(),
+        "escape still reaches the browser window and dismisses the peek"
+    );
 }
