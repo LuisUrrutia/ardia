@@ -5,8 +5,11 @@ mod imp {
     use std::io::{Error, ErrorKind, Result};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
 
     pub const STOP_IS_GRACEFUL: bool = true;
+    const HARD_STOP_PASSES: usize = if cfg!(target_os = "macos") { 1000 } else { 1 };
+    const HARD_STOP_BUDGET: Duration = Duration::from_millis(500);
 
     pub fn prepare(command: &mut Command) {
         command.process_group(0);
@@ -37,10 +40,28 @@ mod imp {
         }
 
         pub fn stop(&self, hard: bool) {
-            let signal = if hard { libc::SIGKILL } else { libc::SIGTERM };
-            unsafe {
-                libc::kill(-self.leader, signal);
+            if !hard {
+                self.signal(libc::SIGTERM);
+                return;
             }
+            let end = Instant::now() + HARD_STOP_BUDGET;
+            for _ in 0..HARD_STOP_PASSES {
+                if !self.signal(libc::SIGKILL) || Instant::now() >= end {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+        }
+
+        fn signal(&self, signal: libc::c_int) -> bool {
+            retry_interrupted(|| {
+                if unsafe { libc::kill(-self.leader, signal) } == 0 {
+                    Ok(())
+                } else {
+                    Err(Error::last_os_error())
+                }
+            })
+            .is_ok()
         }
 
         pub fn leader_exited(&self) -> bool {

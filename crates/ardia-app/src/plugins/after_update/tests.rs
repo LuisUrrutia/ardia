@@ -412,6 +412,47 @@ fn a_group_whose_leader_exited_is_seen_as_exited_and_empty() {
     child.wait().unwrap();
 }
 
+#[cfg(unix)]
+struct GroupReaper(i32);
+
+#[cfg(unix)]
+impl Drop for GroupReaper {
+    fn drop(&mut self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::killpg(self.0, libc::SIGKILL) } == 0 && Instant::now() < end {
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_stop_leaves_nothing_a_group_forked_while_it_was_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        let ready = dir.path().join(format!("ready-{round}"));
+        let chains = format!(
+            "for chain in 1 2 3 4; do /usr/bin/perl -e 'for my $n (1..400) {{ my $p = fork; exit 0 if $p; open my $f, \">\", $ARGV[0] if $n == 20 }} sleep 30' {} & done; wait",
+            ready.display()
+        );
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &chains]);
+        os::prepare(&mut command);
+        let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+        let _reaper = GroupReaper(group.id() as i32);
+        group.start().unwrap();
+        assert!(until(Duration::from_secs(5), || ready.exists()));
+        group.stop(true);
+        child.wait().unwrap();
+        assert!(
+            until(Duration::from_secs(2), || unsafe {
+                libc::killpg(group.id() as i32, 0)
+            } != 0),
+            "round {round}: a process forked while the group was stopped outlived it"
+        );
+    }
+}
+
 #[cfg(windows)]
 fn ping(runs: &Runs, seconds: u32) -> Child {
     runs.spawn(
