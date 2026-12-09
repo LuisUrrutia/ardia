@@ -118,6 +118,8 @@ pub struct Manager {
     intact_cache: Mutex<BTreeMap<String, IntactCacheEntry>>,
     #[cfg(test)]
     tree_hashes_before: AtomicUsize,
+    #[cfg(test)]
+    hashes_during_discovery: AtomicUsize,
 }
 
 struct WorkGuard(Arc<Manager>);
@@ -191,6 +193,8 @@ impl Manager {
             intact_cache: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             tree_hashes_before: AtomicUsize::new(tree_hashes_before),
+            #[cfg(test)]
+            hashes_during_discovery: AtomicUsize::new(0),
         });
         manager.start_journal_watch();
         manager
@@ -205,6 +209,11 @@ impl Manager {
     pub fn intact_hash_passes(&self) -> usize {
         crate::plugins::official::tree_hashes_beneath(&self.official_root())
             - self.tree_hashes_before.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub fn intact_hash_passes_during_discovery(&self) -> usize {
+        self.hashes_during_discovery.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -244,6 +253,9 @@ impl Manager {
         self.discover();
         self.recover_parked();
         telemetry::took(Timing::Discovery, started.elapsed());
+        #[cfg(test)]
+        self.hashes_during_discovery
+            .store(self.intact_hash_passes(), Ordering::Release);
         let keep: BTreeSet<String> = self
             .ids()
             .into_iter()

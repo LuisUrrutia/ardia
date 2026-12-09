@@ -344,6 +344,11 @@ fn start_hashes_an_enabled_official_plugin_once_and_serves_the_ui_from_that_veri
     bench.manager.start();
     assert!(bench.manager.is_running("cli"));
     assert_eq!(
+        bench.manager.intact_hash_passes_during_discovery(),
+        0,
+        "the Discovery timing never pays for a package hash"
+    );
+    assert_eq!(
         bench.manager.intact_hash_passes(),
         1,
         "launching, linking programs and warming the cache share one hash of the package"
@@ -387,6 +392,7 @@ fn start_verifies_an_installed_official_plugin_that_will_not_launch_before_the_u
     fresh.set_official_catalog(catalog);
     fresh.start();
     assert!(!fresh.is_running("cli"));
+    assert_eq!(fresh.intact_hash_passes_during_discovery(), 0);
     assert_eq!(fresh.intact_hash_passes(), 1);
 
     assert_eq!(
@@ -428,6 +434,7 @@ fn safe_mode_start_still_verifies_an_enabled_official_plugin_it_will_not_launch(
 
     bench.manager.start();
     assert!(!bench.manager.is_running("cli"));
+    assert_eq!(bench.manager.intact_hash_passes_during_discovery(), 0);
     assert_eq!(bench.manager.intact_hash_passes(), 1);
 
     assert_eq!(
