@@ -690,6 +690,7 @@ mod mac {
         });
         key(&mut shot, "cmd-l");
         key(&mut shot, "cmd-c");
+        key(&mut shot, "escape");
         for _ in 0..10 {
             shot.cx.advance_clock(std::time::Duration::from_millis(100));
             shot.settle();
