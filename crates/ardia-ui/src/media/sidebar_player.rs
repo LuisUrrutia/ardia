@@ -908,8 +908,10 @@ fn chip(
                 .flex()
                 .items_center()
                 .justify_center()
-                .group_active(group, |s| {
-                    s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                .when(!crate::sidebar::motion_clock::still(), |this| {
+                    this.cursor_pointer().group_active(group, |s| {
+                        s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                    })
                 })
                 .child(art_tile(c, tab, session, ART, ART / 2.0)),
         )
@@ -958,8 +960,10 @@ fn overflow_chip(
                 .flex()
                 .items_center()
                 .justify_center()
-                .group_active(group, |s| {
-                    s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                .when(!crate::sidebar::motion_clock::still(), |this| {
+                    this.cursor_pointer().group_active(group, |s| {
+                        s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                    })
                 })
                 .child(tabular_label(
                     format!("+{count}"),
@@ -1037,8 +1041,10 @@ fn stack_row(
                     div()
                         .id("stack-art")
                         .flex_none()
-                        .group_active(group, |s| {
-                            s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                        .when(!crate::sidebar::motion_clock::still(), |this| {
+                            this.cursor_pointer().group_active(group, |s| {
+                                s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                            })
                         })
                         .child(art_tile(c, tab, session, STACK_ART, radius::control())),
                 )

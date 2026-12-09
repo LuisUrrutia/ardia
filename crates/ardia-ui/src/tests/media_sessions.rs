@@ -677,6 +677,95 @@ fn closing_the_other_tab_takes_its_chip_away(cx: &mut TestAppContext) {
     assert!(browser.bounds(cx, "sidebar-player-group").is_none());
 }
 
+const STACK_ART_TILE: f32 = 22.0;
+
+fn art_side_in(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    area: Bounds<Pixels>,
+    side: f32,
+) -> Option<f32> {
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let area = area.scale(scale);
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| area.contains(&quad.bounds.center()))
+            .map(|quad| quad.bounds.size.width.0 / scale)
+            .find(|width| (width - side).abs() < 2.0)
+    })
+    .expect("open")
+}
+
+fn held_art_side(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    target: &'static str,
+    side: f32,
+) -> (f32, f32) {
+    let area = browser.bounds(cx, target).expect(target);
+    let rest = art_side_in(browser, cx, area, side).expect("the artwork paints");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(area.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_down(
+        area.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let held = art_side_in(browser, cx, area, side).expect("the held artwork paints");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(
+        area.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    browser.redraw(cx);
+    (rest, held)
+}
+
+#[gpui::test]
+fn under_reduce_motion_a_pressed_chip_or_stack_row_keeps_its_size(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    playing_in_background(cx, &browser, 2, |_| None);
+    let away = |card: Bounds<Pixels>| gpui::point(card.right() + gpui::px(400.0), card.top());
+
+    let (rest, held) = held_art_side(&browser, cx, "sidebar-player-chip-0", ART_TILE);
+    assert!(
+        held < rest - 0.2,
+        "with motion on, a held chip shrinks: {rest} -> {held}"
+    );
+    let card = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, card.center());
+    let (rest, held) = held_art_side(&browser, cx, "sidebar-player-stack-0", STACK_ART_TILE);
+    assert!(
+        held < rest - 0.2,
+        "with motion on, a held stack row shrinks: {rest} -> {held}"
+    );
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    browser.redraw(cx);
+    let (rest, held) = held_art_side(&browser, cx, "sidebar-player-stack-0", STACK_ART_TILE);
+    assert!(
+        (held - rest).abs() < 0.05,
+        "under Reduce Motion a held stack row keeps its size: {rest} -> {held}"
+    );
+    hover(&browser, cx, away(card));
+    let (rest, held) = held_art_side(&browser, cx, "sidebar-player-chip-0", ART_TILE);
+    assert!(
+        (held - rest).abs() < 0.05,
+        "under Reduce Motion a held chip keeps its size: {rest} -> {held}"
+    );
+    cx.update(|cx| cx.set_reduce_motion(false));
+    crate::sidebar::motion_clock::run_freely();
+}
+
 #[gpui::test]
 fn the_pill_and_chip_show_media_artwork_and_fall_back_to_the_site_icon_without_it(
     cx: &mut TestAppContext,

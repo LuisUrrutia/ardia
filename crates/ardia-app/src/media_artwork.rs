@@ -23,7 +23,7 @@ pub struct ArtworkCache {
     ready: HashMap<ArtworkKey, Arc<Image>>,
     order: VecDeque<ArtworkKey>,
     loading: HashSet<ArtworkKey>,
-    failed: HashMap<ArtworkKey, Instant>,
+    resting: HashMap<ArtworkKey, Instant>,
 }
 
 impl ArtworkCache {
@@ -43,7 +43,7 @@ impl ArtworkCache {
             return false;
         }
         if self
-            .failed
+            .resting
             .get(key)
             .is_some_and(|at| now.saturating_duration_since(*at) < RETRY_ARTWORK_AFTER)
         {
@@ -52,7 +52,7 @@ impl ArtworkCache {
         if self.loading.len() >= MAX_ARTWORK_FETCHES {
             return false;
         }
-        self.failed.remove(key);
+        self.resting.remove(key);
         self.loading.insert(key.clone())
     }
 
@@ -70,26 +70,29 @@ impl ArtworkCache {
                 while self.order.len() > MAX_CACHED_ARTWORK {
                     if let Some(oldest) = self.order.pop_front() {
                         self.ready.remove(&oldest);
+                        self.rest(oldest, now);
                     }
                 }
             }
-            None => {
-                if self.failed.len() >= MAX_FAILED_ARTWORK {
-                    self.failed
-                        .retain(|_, at| now.saturating_duration_since(*at) < RETRY_ARTWORK_AFTER);
-                }
-                if self.failed.len() >= MAX_FAILED_ARTWORK
-                    && let Some(oldest) = self
-                        .failed
-                        .iter()
-                        .min_by_key(|(_, at)| **at)
-                        .map(|(key, _)| key.clone())
-                {
-                    self.failed.remove(&oldest);
-                }
-                self.failed.insert(key, now);
-            }
+            None => self.rest(key, now),
         }
+    }
+
+    fn rest(&mut self, key: ArtworkKey, now: Instant) {
+        if self.resting.len() >= MAX_FAILED_ARTWORK {
+            self.resting
+                .retain(|_, at| now.saturating_duration_since(*at) < RETRY_ARTWORK_AFTER);
+        }
+        if self.resting.len() >= MAX_FAILED_ARTWORK
+            && let Some(oldest) = self
+                .resting
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone())
+        {
+            self.resting.remove(&oldest);
+        }
+        self.resting.insert(key, now);
     }
 
     pub fn len(&self) -> usize {
@@ -300,12 +303,44 @@ mod tests {
         let key = (profile, url.to_owned());
         let mut bridge = app.bridge.lock();
         assert!(
-            bridge.artwork.failed.is_empty(),
+            bridge.artwork.resting.is_empty(),
             "no engine yet is not a failed artwork"
         );
         assert!(
             bridge.artwork.begin(&key, Instant::now()),
             "the next frame asks again"
+        );
+    }
+
+    #[test]
+    fn more_artwork_on_screen_than_the_cache_holds_is_not_fetched_every_repaint() {
+        let mut cache = ArtworkCache::default();
+        let t0 = Instant::now();
+        let image = decode_artwork(&encoded(4, 4, image::ImageFormat::Png)).expect("art");
+        let shown: Vec<ArtworkKey> = (0..=MAX_CACHED_ARTWORK)
+            .map(|n| key(&format!("https://e/{n}")))
+            .collect();
+        let mut repaint = |now: Instant| {
+            let mut fetches = 0;
+            for art in &shown {
+                if cache.get(art).is_none() && cache.begin(art, now) {
+                    fetches += 1;
+                    cache.settle(art.clone(), Some(Arc::clone(&image)), now);
+                }
+            }
+            fetches
+        };
+        assert_eq!(repaint(t0), shown.len(), "each artwork loads once");
+        for frame in 1..10 {
+            assert_eq!(
+                repaint(t0 + Duration::from_millis(16 * frame)),
+                0,
+                "an artwork pushed out of the cache waits before it is fetched again"
+            );
+        }
+        assert!(
+            repaint(t0 + RETRY_ARTWORK_AFTER) > 0,
+            "it is fetched again once the wait is over"
         );
     }
 
@@ -335,7 +370,7 @@ mod tests {
         for n in 0..MAX_FAILED_ARTWORK * 3 {
             cache.settle(key(&format!("https://c/{n}")), None, t0);
         }
-        assert!(cache.failed.len() <= MAX_FAILED_ARTWORK);
+        assert!(cache.resting.len() <= MAX_FAILED_ARTWORK);
         let recent = key(&format!("https://c/{}", MAX_FAILED_ARTWORK * 3 - 1));
         assert!(
             !cache.begin(&recent, t0),
