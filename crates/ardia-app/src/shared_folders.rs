@@ -2752,6 +2752,18 @@ impl AppCoordinator {
             Action::RemoveFromGroups { .. }
                 | Action::MoveGroup { .. }
                 | Action::DropIntoSplit { .. }
+                | Action::PinTabs { .. }
+                | Action::SetPin { .. }
+                | Action::DropPinnedRows { .. }
+                | Action::AddToTileFolder { .. }
+                | Action::AddToGroup { .. }
+                | Action::DropIntoGroup { .. }
+                | Action::CreateGroup { .. }
+                | Action::GroupTabs { .. }
+                | Action::MoveTab { .. }
+                | Action::MoveTabs { .. }
+                | Action::MoveTabsToProfile { .. }
+                | Action::DropTabsInProfile { .. }
         ) || REMOVAL_CONFIRMED.with(std::cell::Cell::get)
             || crate::sync_engine::pin_choices::writing_from_sync()
         {
@@ -3467,13 +3479,28 @@ mod guard_tests {
 
     #[test]
     fn dragging_every_link_out_of_a_shared_folder_keeps_it_shared_and_empty() {
+        let drops: [(&str, fn(Vec<ardia_state::TabId>) -> Action); 3] = [
+            ("guard-emptied", |tabs| Action::RemoveFromGroups { tabs }),
+            ("guard-favorites", |tabs| Action::PinTabs {
+                tabs,
+                pin: Some(ardia_state::model::TabPin::TILE),
+            }),
+            ("guard-pinned-rows", |tabs| Action::PinTabs {
+                tabs,
+                pin: Some(ardia_state::model::TabPin::Row),
+            }),
+        ];
+        for (launch, drop) in drops {
+            empties_and_stays_shared(launch, drop);
+        }
+    }
+
+    fn empties_and_stays_shared(launch: &str, drop: fn(Vec<ardia_state::TabId>) -> Action) {
         script(false);
-        let (mac, _) = mac("guard-emptied", false);
+        let (mac, _) = mac(launch, false);
         mac.pump_until(|mac| mac.bound());
         let tabs = mac.app.store.snapshot().groups[&mac.group].tab_ids.clone();
-        let _ = mac
-            .app
-            .dispatch_action(Action::RemoveFromGroups { tabs: tabs.clone() });
+        let _ = mac.app.dispatch_action(drop(tabs.clone()));
         mac.pump();
         assert_eq!(asked(), 0, "emptying a shared folder doesn't ask");
         let s = mac.app.store.snapshot();
