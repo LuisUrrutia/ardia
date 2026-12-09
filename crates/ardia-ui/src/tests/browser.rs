@@ -25,7 +25,9 @@ use crate::host_data::HostTopics;
 use crate::mock::HostCall;
 use crate::msg::{MenuTarget, Msg, RenameTarget};
 use crate::omnibox::PanelMsg;
-use crate::popovers::toast::{COPIED_ICON, HoldBy, TOAST_MS, new_tab_toast, opened_tab};
+use crate::popovers::toast::{
+    COPIED_ICON, COPY_URL_HINT, HoldBy, TOAST_MS, hinted_keys, new_tab_toast, opened_tab,
+};
 use crate::popovers::toast_motion::LEAVE_MS;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
@@ -456,6 +458,74 @@ fn command_bar_opens_preselected_replaces_and_honours_target_tab(cx: &mut TestAp
     assert!(b.panel_open(cx));
     b.submit(cx, "into.example");
     assert!(b.tab_count() == count && b.tab(&blank).url.contains("into.example"));
+}
+
+fn shortcut_hints(b: &H) -> Vec<(String, String)> {
+    b.toasts()
+        .iter()
+        .filter_map(|t| hinted_keys(t).map(|keys| (t.message.clone(), keys.to_owned())))
+        .collect()
+}
+
+fn copied_text(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    assert_eq!(copied_text(cx).as_deref(), Some(START_URL));
+    let keys = crate::keybindings::hint(&b.state(), "copyUrl").expect("Copy URL has a shortcut");
+    if Platform::current().is_mac() {
+        assert_eq!(keys, "⇧⌘C");
+    }
+    assert_eq!(shortcut_hints(&b), vec![(COPY_URL_HINT.to_owned(), keys)]);
+    assert!(b.panel_open(cx), "copying leaves the bar open");
+    b.redraw(cx);
+    assert!(
+        b.shown(cx, "toast-keys"),
+        "the hint draws the shortcut as a keycap"
+    );
+    assert!(!b.shown(cx, "toast-action"), "the keycap is not a button");
+
+    b.rebind(cx, "copyUrl", "⌥⌘U");
+    b.keys(cx, "cmd-c");
+    let rebound = crate::keybindings::hint(&b.state(), "copyUrl").expect("rebound");
+    assert!(
+        shortcut_hints(&b).iter().any(|(_, keys)| *keys == rebound),
+        "the hint names the user's own binding: {:?}",
+        shortcut_hints(&b)
+    );
+}
+
+#[gpui::test]
+fn copying_part_of_the_address_or_typed_text_shows_no_shortcut_hint(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "right");
+    b.keys(cx, "shift-left");
+    b.keys(cx, "cmd-c");
+    assert_eq!(copied_text(cx).as_deref(), Some("t"));
+    assert!(shortcut_hints(&b).is_empty());
+
+    b.keys(cx, "cmd-a");
+    b.typed(cx, "rust ownership");
+    b.keys(cx, "cmd-a");
+    b.keys(cx, "cmd-c");
+    assert_eq!(copied_text(cx).as_deref(), Some("rust ownership"));
+    assert!(shortcut_hints(&b).is_empty());
+
+    b.keys(cx, "escape");
+    b.keys(cx, "cmd-t");
+    b.typed(cx, "example.com");
+    b.keys(cx, "cmd-a");
+    b.keys(cx, "cmd-c");
+    assert!(
+        shortcut_hints(&b).is_empty(),
+        "a new tab's bar holds no page address"
+    );
 }
 
 #[gpui::test]
