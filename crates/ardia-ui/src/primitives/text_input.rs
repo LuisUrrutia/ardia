@@ -2622,7 +2622,10 @@ impl TextInput {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.dragging = false;
+        if std::mem::take(&mut self.dragging) && !self.reveal_caret {
+            self.reveal_caret = true;
+            cx.notify();
+        }
         let Some(drag) = self.text_drag.take() else {
             return;
         };
@@ -4833,18 +4836,17 @@ mod tests {
         let bottom = input.read_with(cx, |i, _| i.scroll_y);
         assert!(bottom > early);
 
-        cx.simulate_mouse_move(
-            point(bounds.left() + px(1.), bounds.top() - px(200.)),
-            MouseButton::Left,
-            none,
-        );
-        hold_for_ticks(cx, 60);
-        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+        let above = point(bounds.left() + px(1.), bounds.top() - px(200.));
+        cx.simulate_mouse_move(above, MouseButton::Left, none);
+        hold_for_ticks(cx, 1);
+        let held = input.read_with(cx, |i, _| i.scroll_y);
+        assert!(held > px(0.) && held < bottom, "{held:?}");
         assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..0);
 
-        cx.simulate_mouse_up(bounds.origin, MouseButton::Left, none);
+        cx.simulate_mouse_up(above, MouseButton::Left, none);
         hold_for_ticks(cx, 3);
         assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..0);
     }
 
     #[test]
