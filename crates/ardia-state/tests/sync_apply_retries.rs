@@ -1,9 +1,11 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use ardia_state::sync_engine::apply_batches::{
-    ApplyBatch, Launch, batches_from_rest, compact_earlier_applying, failed_targets, finish_batch,
-    is_apply_batch, rest_with_applying, start_applying, valid_batches,
+    ApplyBatch, Launch, Overrides, batches_from_rest, compact_earlier_applying, failed_targets,
+    finish_batch, is_apply_batch, recover_batches, rest_with_applying, start_applying,
+    valid_batches,
 };
 use ardia_state::sync_engine::scope::{
     Adapter, ApplyRecords, CycleResult, ExtractContext, Extraction, Listing, ScopeOptions,
@@ -870,14 +872,174 @@ fn earlier_launch_per_key_compaction_keeps_changed_steps_and_flags_apart() {
 fn a_repeated_unrecovered_key_outlives_its_first_batch_after_recovery() {
     let t = 200 * H;
     let b = |id, at, ks: &[usize]| batch(id, "kv:", "earlier", at, ks, "new", "f");
-    let mut state = state_with(vec![b(1, t - 23 * H, &[0, 1]), b(2, t - H, &[0, 2])]);
+    let mut state = state_with(vec![b(1, t - 23 * H, &[0]), b(2, t - H, &[0, 2])]);
     run_start(&mut state, t, later());
+    assert_eq!(
+        batch_summary(&state),
+        vec![(1, vec![key(0)], t - H), (2, vec![key(2)], t - H)]
+    );
     for batch in state.applying.iter_mut().flatten() {
         batch.r = Some(1);
     }
     run_start(&mut state, t + 2 * H, later());
     assert_eq!(
         map_batches(&state, |b| (b.id, b.k.keys().cloned().collect::<Vec<_>>())),
-        vec![(2, vec![key(0), key(2)])]
+        vec![(1, vec![key(0)]), (2, vec![key(2)])]
+    );
+    run_start(&mut state, t + 23 * H, later());
+    assert_eq!(state.applying, None);
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+const STEPS: [(&str, &str); 3] = [("old", "new"), ("new", "old"), ("old", "mid")];
+const HELD: [&str; 3] = ["old", "new", "mid"];
+
+fn random_pile(rng: &mut Lcg, t: i64) -> Vec<Value> {
+    let mut last_step: std::collections::HashMap<usize, usize> = Default::default();
+    (1..=2 + rng.below(9) as i64)
+        .map(|id| {
+            let mut k = serde_json::Map::new();
+            for i in 0..6 {
+                if rng.below(3) == 0 {
+                    continue;
+                }
+                let step = match last_step.get(&i) {
+                    Some(&s) if rng.below(4) != 0 => s,
+                    _ => rng.below(STEPS.len() as u64) as usize,
+                };
+                last_step.insert(i, step);
+                let (from, to) = STEPS[step];
+                k.insert(
+                    key(i),
+                    json!([canonical(&val(i, from)), canonical(&val(i, to))]),
+                );
+            }
+            let mut obj = json!({
+                "id": id, "p": "kv:", "l": "earlier", "at": t - rng.below(23 * 60) as i64 * M,
+                "k": k, "f": 1, "done": 1.0,
+            });
+            if rng.below(3) == 0 {
+                obj["ok"] = json!(1);
+            }
+            if rng.below(5) == 0 {
+                obj["r"] = json!(1);
+            }
+            obj
+        })
+        .filter(|b| !b["k"].as_object().unwrap().is_empty())
+        .collect()
+}
+
+fn deadlines(state: &ScopeState) -> std::collections::BTreeMap<String, i64> {
+    let mut out = std::collections::BTreeMap::new();
+    for b in state.applying.iter().flatten() {
+        for k in b.k.keys() {
+            let at = out.entry(k.clone()).or_insert(b.at);
+            *at = (*at).max(b.at);
+        }
+    }
+    out
+}
+
+fn held_extraction(values: IndexMap<String, Value>, ignored: &HashSet<String>) -> Extraction {
+    let ignored = ignored.clone();
+    Extraction {
+        ignore: Some(Box::new(move |k: &str| ignored.contains(k))),
+        ..Extraction::of(values)
+    }
+}
+
+fn recovered(
+    mut state: ScopeState,
+    held: &IndexMap<String, Value>,
+    ignored: &HashSet<String>,
+    uses_base: bool,
+) -> ScopeState {
+    state.unapplied.clear();
+    let mut extract_with = |_: &ScopeState, overrides: &Overrides| {
+        let mut values = held.clone();
+        for (k, json) in overrides {
+            if !values.contains_key(k)
+                && let Some(json) = json
+            {
+                values.insert(k.clone(), serde_json::from_str(json).unwrap());
+            }
+        }
+        Some(held_extraction(values, ignored))
+    };
+    recover_batches(
+        &mut state,
+        "kv:",
+        held_extraction(held.clone(), ignored),
+        &mut extract_with,
+        uses_base,
+        uses_base,
+        LAUNCH,
+    )
+    .unwrap();
+    state
+}
+
+#[test]
+fn per_key_compaction_keeps_every_key_deadline_and_the_recovery_verdict() {
+    let t = 200 * H;
+    let mut rng = Lcg(7369);
+    let mut dropped = 0;
+    let mut held_unresolved = 0;
+    for round in 0..600 {
+        let pile = random_pile(&mut rng, t);
+        let held: IndexMap<String, Value> = (0..6)
+            .filter_map(|i| {
+                let pick = rng.below(HELD.len() as u64 + 1) as usize;
+                HELD.get(pick).map(|v| (key(i), val(i, v)))
+            })
+            .collect();
+        let ignored: HashSet<String> = (0..6).filter(|_| rng.below(3) == 0).map(key).collect();
+        let uses_base = rng.below(2) == 0;
+        let whole = state_with(pile.clone());
+        let mut compacted = state_with(pile);
+        dropped += compact_earlier_applying(&mut compacted, t);
+        assert_eq!(
+            deadlines(&compacted),
+            deadlines(&whole),
+            "round {round} deadlines"
+        );
+        let once = compacted.applying.clone();
+        compact_earlier_applying(&mut compacted, t);
+        assert_eq!(compacted.applying, once, "round {round} idempotent");
+
+        let judged = recovered(whole, &held, &ignored, uses_base);
+        let judged_compacted = recovered(compacted, &held, &ignored, uses_base);
+        assert_eq!(judged_compacted.base, judged.base, "round {round} base");
+        assert_eq!(
+            judged_compacted.unapplied, judged.unapplied,
+            "round {round} queued"
+        );
+        let unresolved = deadlines(&judged);
+        held_unresolved += usize::from(!unresolved.is_empty());
+        assert_eq!(
+            deadlines(&judged_compacted),
+            unresolved,
+            "round {round} unresolved deadlines"
+        );
+    }
+    assert!(
+        held_unresolved > 200,
+        "only {held_unresolved} rounds kept unresolved keys"
+    );
+    assert!(
+        dropped > 600,
+        "only {dropped} repeated steps were compacted"
     );
 }
