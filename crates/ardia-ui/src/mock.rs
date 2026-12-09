@@ -364,6 +364,7 @@ struct Recorded {
         crate::host::PinnedBackdrop,
     )>,
     readers: HashMap<TabId, ReaderStatus>,
+    installed_apps: HashMap<TabId, String>,
     confirm_answer: bool,
     sync_actions: Vec<crate::sync_api::SyncAction>,
     sync_answers: std::collections::VecDeque<crate::sync_api::SyncAnswer>,
@@ -371,6 +372,7 @@ struct Recorded {
     settings_revisions: HashMap<crate::settings::data::SettingsQuery, u64>,
     settings_revision: u64,
     settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
+    profile_flags: HashMap<ProfileId, crate::host::ProfileFlags>,
     menu_pick: Option<Option<String>>,
     held_menus: Option<Vec<futures::channel::oneshot::Sender<Option<String>>>>,
     native_menu_open: bool,
@@ -570,6 +572,10 @@ impl MockUiHost {
         let revision = recorded.settings_revision;
         recorded.settings_revisions.insert(query.clone(), revision);
         recorded.settings_values.insert(query, value);
+    }
+
+    pub fn set_profile_flags(&self, profile: ProfileId, flags: crate::host::ProfileFlags) {
+        self.recorded.lock().profile_flags.insert(profile, flags);
     }
 
     pub fn reply_to_settings(&self, variant: &str, value: serde_json::Value) {
@@ -1123,6 +1129,14 @@ impl MockUiHost {
 
     pub fn set_reader(&self, tab: TabId, reader: ReaderStatus) {
         self.recorded.lock().readers.insert(tab, reader);
+    }
+
+    pub fn set_installed_app(&self, tab: TabId, name: Option<String>) {
+        let mut recorded = self.recorded.lock();
+        match name {
+            Some(name) => recorded.installed_apps.insert(tab, name),
+            None => recorded.installed_apps.remove(&tab),
+        };
     }
 
     fn record(&self, call: HostCall) {
@@ -2334,6 +2348,10 @@ impl UiHost for MockUiHost {
         self.recorded.lock().settings_values.get(query).cloned()
     }
 
+    fn profile_flags(&self, profile: &ProfileId) -> Option<crate::host::ProfileFlags> {
+        self.recorded.lock().profile_flags.get(profile).copied()
+    }
+
     fn settings_revision(&self, query: &crate::settings::data::SettingsQuery) -> Option<u64> {
         self.recorded.lock().settings_revisions.get(query).copied()
     }
@@ -2540,6 +2558,10 @@ impl UiHost for MockUiHost {
             .get(tab_id)
             .copied()
             .unwrap_or_default()
+    }
+
+    fn installed_app(&self, tab_id: &TabId) -> Option<String> {
+        self.recorded.lock().installed_apps.get(tab_id).cloned()
     }
 
     fn toggle_reader(&self, tab_id: TabId) {
