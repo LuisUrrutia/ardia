@@ -1,9 +1,10 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId};
@@ -15,9 +16,59 @@ pub const JOURNAL_FILE: &str = "event-journal.jsonl";
 pub const MAX_JOURNAL_EVENTS: usize = 10_000;
 pub const MAX_JOURNAL_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_JOURNAL_LINE_BYTES: usize = 256 * 1024;
+const MAX_NAV_TITLE_BYTES: usize = 4 * 1024;
+const MAX_NAV_URL_BYTES: usize = 32 * 1024;
+const PURGE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_SINCE_LIMIT: usize = 500;
 pub const MAX_SINCE_LIMIT: usize = 2_000;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn clip_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn read_bounded_line<R: std::io::BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    out.clear();
+    let mut oversized = false;
+    let mut saw_any = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(saw_any.then_some(oversized));
+        }
+        saw_any = true;
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !oversized && out.len().saturating_add(take) <= max_bytes {
+                out.extend_from_slice(&chunk[..take]);
+            } else {
+                oversized = true;
+                out.clear();
+            }
+            reader.consume(take);
+            return Ok(Some(oversized));
+        }
+        let len = chunk.len();
+        if !oversized && out.len().saturating_add(len) <= max_bytes {
+            out.extend_from_slice(chunk);
+        } else {
+            oversized = true;
+            out.clear();
+        }
+        reader.consume(len);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,15 +161,10 @@ impl EventJournal {
             disk_bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
             let mut reader = BufReader::new(file);
             let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                let Ok(read) = reader.read_until(b'\n', &mut buf) else {
-                    break;
-                };
-                if read == 0 {
-                    break;
-                }
-                if buf.len() > MAX_JOURNAL_LINE_BYTES {
+            while let Ok(Some(oversized)) =
+                read_bounded_line(&mut reader, &mut buf, MAX_JOURNAL_LINE_BYTES)
+            {
+                if oversized {
                     continue;
                 }
                 if let Ok(line) = std::str::from_utf8(&buf)
@@ -190,14 +236,21 @@ impl EventJournal {
 
     pub fn enqueue_wipe_profile(&self, data_dir: PathBuf, profile: String) {
         self.send_disk(DiskOp::WipeProfile { data_dir, profile });
+        self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
     }
 
+    #[cfg(test)]
     pub fn flush(&self) {
+        self.flush_until(Instant::now() + Duration::from_secs(30));
+    }
+
+    pub fn flush_until(&self, deadline: Instant) {
         let tx = self.disk_tx.lock().clone();
         if let Some(tx) = tx {
             let (done_tx, done_rx) = mpsc::channel();
             if tx.send(DiskOp::Flush(done_tx)).is_ok() {
-                let _ = done_rx.recv();
+                let wait = deadline.saturating_duration_since(Instant::now());
+                let _ = done_rx.recv_timeout(wait);
             }
         }
     }
@@ -235,7 +288,7 @@ impl EventJournal {
         history_deleted_profiles: &[ProfileId],
     ) -> Vec<String> {
         let dirty = self.rewrite_dirty.load(Ordering::Acquire);
-        let (deleted_profiles, disk_op) = {
+        let (deleted_profiles, disk_op, flush_purge) = {
             let mut inner = self.inner.lock();
             let Some(previous) = inner.diff.last.replace(Arc::clone(state)) else {
                 prime_diff(&mut inner.diff, state);
@@ -271,8 +324,11 @@ impl EventJournal {
                                     "windowId": tab.window_id.to_string(),
                                     "profileId": tab.profile_id.to_string(),
                                     "engineProfile": state.engine_profile(&tab.profile_id),
-                                    "url": tab.url,
-                                    "title": tab.custom_title.as_deref().unwrap_or(tab.title.as_str()),
+                                    "url": clip_utf8(&tab.url, MAX_NAV_URL_BYTES),
+                                    "title": clip_utf8(
+                                        tab.custom_title.as_deref().unwrap_or(tab.title.as_str()),
+                                        MAX_NAV_TITLE_BYTES,
+                                    ),
                                 }),
                             ));
                         }
@@ -504,10 +560,13 @@ impl EventJournal {
             } else {
                 None
             };
-            (deleted_profiles, disk_op)
+            (deleted_profiles, disk_op, purge_requested)
         };
         if let Some(op) = disk_op {
             self.send_disk(op);
+            if flush_purge {
+                self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
+            }
         }
         deleted_profiles
     }
@@ -571,12 +630,15 @@ fn prime_diff(diff: &mut DiffState, state: &Arc<BrowserState>) {
 fn push_event(inner: &mut Inner, kind: &str, payload: Value) -> JournalEvent {
     let seq = inner.next_seq;
     inner.next_seq = inner.next_seq.saturating_add(1);
-    let entry = JournalEvent {
+    let mut entry = JournalEvent {
         seq,
         at_ms: ardia_shell::diagnostics::now_ms(),
         kind: kind.to_owned(),
         payload,
     };
+    if serde_json::to_string(&entry).is_ok_and(|line| line.len() + 1 > MAX_JOURNAL_LINE_BYTES) {
+        entry.payload = json!({ "truncated": true });
+    }
     if inner.events.len() >= MAX_JOURNAL_EVENTS {
         inner.events.pop_front();
     }
@@ -1225,5 +1287,111 @@ mod tests {
             cursor_before,
             "incognito-only focus switches must not emit durable windows events"
         );
+    }
+
+    #[test]
+    fn huge_tab_title_is_bounded_and_survives_journal_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path(), true);
+        let store = ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("journal-huge-title"),
+        );
+        let profile = ProfileId::default_profile();
+        store
+            .dispatch(ardia_state::Action::CreateProfileAs {
+                id: profile.clone(),
+                name: "Default".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+        let window = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(profile),
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let tab = store
+            .dispatch(ardia_state::Action::NewTab {
+                window,
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://start.example".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        journal.prime(&store.snapshot());
+        let huge_title = "é".repeat(200_000);
+        store
+            .dispatch(ardia_state::Action::UpdatePage {
+                tab,
+                update: ardia_state::actions::PageUpdate {
+                    url: Some("https://big-title.example".into()),
+                    title: Some(huge_title),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        journal.observe(&store.snapshot());
+        journal.flush();
+
+        let reopened = EventJournal::open(dir.path(), true);
+        let events = reopened.since(0, 50, None)["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let nav = events
+            .iter()
+            .find(|e| e["type"] == json!("navigation"))
+            .expect("navigation with oversized title must survive reopen");
+        assert_eq!(nav["payload"]["url"], json!("https://big-title.example"));
+        assert!(nav["payload"]["title"].as_str().unwrap().len() <= MAX_NAV_TITLE_BYTES);
+    }
+
+    #[test]
+    fn bounded_line_reader_skips_oversized_corrupt_line_and_keeps_valid_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(super::super::grants::GRANTS_FOLDER)
+            .join(JOURNAL_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let valid_before = serde_json::to_string(&JournalEvent {
+            seq: 1,
+            at_ms: 1,
+            kind: "changed".into(),
+            payload: json!({ "ok": 1 }),
+        })
+        .unwrap();
+        let huge_corrupt = "x".repeat(MAX_JOURNAL_LINE_BYTES + 4096);
+        let valid_after = serde_json::to_string(&JournalEvent {
+            seq: 2,
+            at_ms: 2,
+            kind: "changed".into(),
+            payload: json!({ "ok": 2 }),
+        })
+        .unwrap();
+        std::fs::write(
+            &path,
+            format!("{valid_before}\n{huge_corrupt}\n{valid_after}\n"),
+        )
+        .unwrap();
+
+        let reopened = EventJournal::open(dir.path(), true);
+        assert_eq!(reopened.latest_cursor(), 2);
+        let events = reopened.since(0, 10, None)["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["seq"], json!(1));
+        assert_eq!(events[1]["seq"], json!(2));
     }
 }

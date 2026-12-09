@@ -131,6 +131,18 @@ fn self_module(ctx: &Arc<PluginCtx>, id: u64) -> HostModule {
 
 fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> {
     let worker_ctx = ctx.for_worker();
+    {
+        let weak_worker = Arc::downgrade(&worker_ctx);
+        ctx.teardown.on_close(Box::new(move || {
+            if let Some(worker) = weak_worker.upgrade() {
+                worker.teardown.close();
+            }
+        }));
+    }
+    if !ctx.alive() {
+        worker_ctx.teardown.close();
+        return Err(STOPPED.into());
+    }
     let modules = worker_modules(&worker_ctx);
     let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(ctx.dir.clone())))
         .limits(EngineLimits {

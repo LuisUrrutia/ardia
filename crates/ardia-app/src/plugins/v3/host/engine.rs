@@ -41,7 +41,10 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     Ok(_) => return responder.reject("service must be an engine service name"),
                     Err(problem) => return responder.reject(problem),
                 };
-                let payload = args.get(1).cloned().unwrap_or_else(|| json!({}));
+                let payload = match args.get(1) {
+                    Some(Value::Null) | None => json!({}),
+                    Some(value) => value.clone(),
+                };
                 let options = options_arg(&args, 2);
                 let profile = match options.get("profile").and_then(Value::as_str) {
                     Some(profile) if !profile.is_empty() => profile.to_owned(),

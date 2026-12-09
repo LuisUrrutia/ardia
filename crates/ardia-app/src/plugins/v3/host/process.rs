@@ -230,11 +230,18 @@ impl Proc {
 
 #[derive(Default)]
 pub struct Table {
-    next: AtomicU64,
+    next: Arc<AtomicU64>,
     live: Mutex<HashMap<u64, Arc<Proc>>>,
 }
 
 impl Table {
+    fn new(next: Arc<AtomicU64>) -> Self {
+        Self {
+            next,
+            live: Mutex::new(HashMap::new()),
+        }
+    }
+
     fn len(&self) -> usize {
         self.live.lock().len()
     }
@@ -497,7 +504,7 @@ fn find(table: &Table, args: &[Value]) -> Result<Arc<Proc>, String> {
 }
 
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
-    let table = Arc::new(Table::default());
+    let table = Arc::new(Table::new(Arc::clone(&ctx.next_process_id)));
     {
         let table = Arc::clone(&table);
         ctx.teardown.on_close(Box::new(move || {

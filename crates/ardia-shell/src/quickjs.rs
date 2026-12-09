@@ -439,7 +439,7 @@ impl QuickJsEngine {
                         return;
                     };
                     let delay = if delay_ms.is_finite() && delay_ms >= 0.0 {
-                        (delay_ms.min(86_400_000.0)) as u64
+                        (delay_ms.min(f64::from(i32::MAX))) as u64
                     } else {
                         0
                     };

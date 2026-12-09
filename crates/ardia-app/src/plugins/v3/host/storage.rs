@@ -240,6 +240,7 @@ impl KvStore {
 pub struct ScopedStores {
     base: PathBuf,
     stores: Mutex<HashMap<Option<String>, Arc<KvStore>>>,
+    revoked_profiles: Mutex<std::collections::HashSet<String>>,
 }
 
 impl ScopedStores {
@@ -247,20 +248,37 @@ impl ScopedStores {
         Self {
             base,
             stores: Mutex::new(HashMap::new()),
+            revoked_profiles: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
     pub fn drop_profile(&self, profile: &str) {
+        self.revoked_profiles.lock().insert(profile.to_owned());
         let removed = self.stores.lock().remove(&Some(profile.to_owned()));
         if let Some(store) = removed {
             store.invalidate();
         }
     }
 
+    fn ensure_active(&self, profile: Option<&str>) -> Result<(), String> {
+        if let Some(profile) = profile
+            && self.revoked_profiles.lock().contains(profile)
+        {
+            return Err("that profile was deleted".into());
+        }
+        Ok(())
+    }
+
     fn store(&self, profile: Option<&str>) -> Result<Arc<KvStore>, String> {
+        self.ensure_active(profile)?;
         let dir = scope_dir(&self.base, profile)?;
         let key = profile.map(str::to_owned);
         let mut stores = self.stores.lock();
+        if let Some(profile) = profile
+            && self.revoked_profiles.lock().contains(profile)
+        {
+            return Err("that profile was deleted".into());
+        }
         Ok(Arc::clone(
             stores
                 .entry(key)
@@ -385,6 +403,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 read_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let profile = profile_option(&args, 1);
+                    ctx.stores.ensure_active(profile.as_deref())?;
                     let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
                     match crate::plugins::folders::read_regular_capped(&path, MAX_FILE_READ_BYTES) {
                         Ok(text) => Ok(Value::String(text)),
@@ -411,6 +430,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
                     let profile = profile_option(&args, 2);
+                    ctx.stores.ensure_active(profile.as_deref())?;
                     let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
                     ensure_private_parent(&path)?;
                     let staged = unique_temp_path(&path);
@@ -438,6 +458,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
                     let profile = profile_option(&args, 2);
+                    ctx.stores.ensure_active(profile.as_deref())?;
                     let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
                     ensure_private_parent(&path)?;
                     let mut file = std::fs::OpenOptions::new()
@@ -460,6 +481,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 list_files_ctx.io(responder, move |ctx| {
                     let profile = profile_option(&args, 0);
+                    ctx.stores.ensure_active(profile.as_deref())?;
                     let dir = scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
                     if !dir.is_dir() {
                         return Ok(Value::Array(Vec::new()));
@@ -489,6 +511,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 remove_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let profile = profile_option(&args, 1);
+                    ctx.stores.ensure_active(profile.as_deref())?;
                     let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
                     match std::fs::remove_file(&path) {
                         Ok(()) => Ok(Value::Bool(true)),
@@ -507,6 +530,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("string"),
             move |args| {
                 let profile = profile_option(&args, 0);
+                path_ctx.stores.ensure_active(profile.as_deref())?;
                 let dir = scope_dir(&path_ctx.storage_dir, profile.as_deref())?;
                 Ok(json!(dir.to_string_lossy()))
             },

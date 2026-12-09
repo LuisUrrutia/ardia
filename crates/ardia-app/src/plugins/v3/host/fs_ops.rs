@@ -461,6 +461,7 @@ mod tests {
             plugin_dir: &plugin,
             config_dir: &config,
             allow_ardia_data: false,
+            allow_arbitrary_fs: true,
         };
         let handle = open_watch(&watched, &roots).unwrap();
         let s1 = snapshot_handle(&handle);

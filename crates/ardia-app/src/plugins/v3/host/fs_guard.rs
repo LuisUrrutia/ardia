@@ -7,6 +7,7 @@ pub struct ProtectedRoots<'a> {
     pub plugin_dir: &'a Path,
     pub config_dir: &'a Path,
     pub allow_ardia_data: bool,
+    pub allow_arbitrary_fs: bool,
 }
 
 #[cfg(windows)]
@@ -172,7 +173,22 @@ pub(super) fn check_resolved(
                 );
             }
         }
+        if !roots.allow_arbitrary_fs {
+            let mut allowed = vec![storage_real, storage_entry];
+            push_protected_variants(&mut allowed, roots.config_dir)?;
+            if let Some(data_dir) = data_dir {
+                push_protected_variants(&mut allowed, data_dir)?;
+            }
+            if !allowed.iter().any(|root| path_starts_with(real, root)) {
+                return Err(
+                    "this plugin only has access to Ardia's data and config folders".into(),
+                );
+            }
+        }
         return Ok(());
+    }
+    if !roots.allow_arbitrary_fs && !in_own_storage {
+        return Err("this plugin doesn't have general filesystem access".into());
     }
     let mut plugin_roots = Vec::new();
     push_protected_variants(&mut plugin_roots, roots.plugin_dir)?;
@@ -736,6 +752,7 @@ mod tests {
             plugin_dir: &own_plugin,
             config_dir: &config_dir,
             allow_ardia_data: false,
+            allow_arbitrary_fs: true,
         };
         let grants_file = grants_dir.join("grants.json");
         std::fs::write(&grants_file, "{}").unwrap();
@@ -806,7 +823,21 @@ mod tests {
             plugin_dir: &own_plugin,
             config_dir: &config_dir,
             allow_ardia_data: true,
+            allow_arbitrary_fs: true,
         };
+        let ardia_data_only_roots = ProtectedRoots {
+            storage_dir: &own_storage,
+            plugin_dir: &own_plugin,
+            config_dir: &config_dir,
+            allow_ardia_data: true,
+            allow_arbitrary_fs: false,
+        };
+        assert!(path_refusal(&data_dir.join("History"), &ardia_data_only_roots).is_ok());
+        assert!(path_refusal(&config_dir.join("settings.json"), &ardia_data_only_roots).is_ok());
+        assert!(
+            path_refusal(&outside.join("readme.md"), &ardia_data_only_roots).is_err(),
+            "ardiaData-only plugins without fs capability must not read arbitrary paths outside data/config"
+        );
         assert!(path_refusal(&data_dir.join("History"), &open_roots).is_ok());
         assert!(path_refusal(&config_dir.join("settings.json"), &open_roots).is_ok());
         assert!(path_refusal(&own_storage.join("notes.txt"), &open_roots).is_ok());
@@ -859,6 +890,7 @@ mod tests {
                 plugin_dir: &own_plugin,
                 config_dir: &linked_config,
                 allow_ardia_data: true,
+                allow_arbitrary_fs: true,
             };
             assert!(
                 entry_refusal(&config_plugins_link, &linked_roots, true).is_err(),

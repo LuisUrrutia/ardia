@@ -694,7 +694,8 @@ fn net_host_matches(host: &str, declared: &str) -> bool {
 
 pub(super) fn image_policy(ctx: &PluginCtx) -> ardia_shell::ImagePolicy {
     let net_hosts = ctx.manifest.capabilities.net.clone();
-    let allow_fs = ctx.manifest.capabilities.fs.is_some() || ctx.effective.ardia_data;
+    let allow_arbitrary_fs = ctx.manifest.capabilities.fs.is_some();
+    let allow_fs = allow_arbitrary_fs || ctx.effective.ardia_data;
     let allow_ardia_data = ctx.effective.ardia_data;
     let storage_dir = ctx.storage_dir.clone();
     let plugin_dir = ctx.dir.clone();
@@ -727,6 +728,7 @@ pub(super) fn image_policy(ctx: &PluginCtx) -> ardia_shell::ImagePolicy {
                 plugin_dir: &plugin_dir,
                 config_dir: &config_dir,
                 allow_ardia_data,
+                allow_arbitrary_fs,
             };
             host::fs_guard::path_refusal(path, &roots).is_ok()
         }

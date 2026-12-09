@@ -667,6 +667,10 @@ const host = Object.freeze({
   fireTimer(id, nowMs) {
     const entry = timers.get(id);
     if (!entry) return "[]";
+    if (entry.owner && !views.has(entry.owner.id)) {
+      cancelTimer(id);
+      return "[]";
+    }
     if (!entry.repeat) {
       timers.delete(id);
       if (entry.owner && entry.off) entry.owner.subs.delete(entry.off);
@@ -681,6 +685,12 @@ const host = Object.freeze({
         entry.callback(...entry.args);
       }
     } catch (error) {
+      if (entry.repeat) cancelTimer(id);
+      if (entry.owner) {
+        for (const [tid, other] of [...timers.entries()]) {
+          if (other.owner === entry.owner) cancelTimer(tid);
+        }
+      }
       let message = "timer callback threw";
       let stack = null;
       try {

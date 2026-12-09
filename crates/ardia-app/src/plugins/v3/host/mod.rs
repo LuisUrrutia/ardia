@@ -114,6 +114,7 @@ pub struct PluginCtx {
     pub cdp: cdp::Sessions,
     pub cdp_routes: Arc<cdp::Routes>,
     pub processes: Arc<super::inspector::ProcessLedger>,
+    pub next_process_id: Arc<AtomicU64>,
     pub audit: Arc<super::inspector::AccessAudit>,
     pub journal: Arc<super::event_journal::EventJournal>,
     pub stores: Arc<storage::ScopedStores>,
@@ -156,6 +157,7 @@ impl PluginCtx {
             cdp: cdp::Sessions::default(),
             cdp_routes: parts.cdp_routes,
             processes: Arc::default(),
+            next_process_id: Arc::new(AtomicU64::new(0)),
             audit: Arc::default(),
             journal: parts.journal,
             stores,
@@ -182,6 +184,7 @@ impl PluginCtx {
             cdp: cdp::Sessions::default(),
             cdp_routes: Arc::clone(&self.cdp_routes),
             processes: Arc::clone(&self.processes),
+            next_process_id: Arc::clone(&self.next_process_id),
             audit: Arc::clone(&self.audit),
             journal: Arc::clone(&self.journal),
             stores: Arc::clone(&self.stores),
@@ -365,7 +368,7 @@ pub fn modules(
     if caps.process.is_some() {
         out.push(process::module(ctx));
     }
-    if caps.fs.is_some() || caps.ardia_data {
+    if caps.fs.is_some() || ctx.effective.ardia_data {
         out.push(fs::module(ctx));
     }
     if caps.net.is_some() {
@@ -410,7 +413,7 @@ pub fn worker_modules(ctx: &Arc<PluginCtx>) -> Vec<HostModule> {
     if caps.process.is_some() {
         out.push(process::module(ctx));
     }
-    if caps.fs.is_some() || caps.ardia_data {
+    if caps.fs.is_some() || ctx.effective.ardia_data {
         out.push(fs::module(ctx));
     }
     if caps.net.is_some() {

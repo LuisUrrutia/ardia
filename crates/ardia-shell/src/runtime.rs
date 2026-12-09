@@ -1006,36 +1006,37 @@ impl Worker {
     }
 
     fn fire_due_timers(&mut self) {
+        const MAX_TIMERS_PER_TICK: usize = 16;
+        const MAX_TIMER_BATCH_TIME: Duration = Duration::from_millis(50);
+
         let now = Instant::now();
-        let due: Vec<u64> = self
+        let mut due: Vec<(Instant, u64)> = self
             .timers
             .iter()
-            .filter_map(|(&id, entry)| (entry.deadline <= now).then_some(id))
+            .filter_map(|(&id, entry)| (entry.deadline <= now).then_some((entry.deadline, id)))
             .collect();
         if due.is_empty() {
             return;
         }
-        for id in due {
+        due.sort_by_key(|&(deadline, id)| (deadline, id));
+        let batch_started = Instant::now();
+        for (_, id) in due.into_iter().take(MAX_TIMERS_PER_TICK) {
+            if batch_started.elapsed() >= MAX_TIMER_BATCH_TIME {
+                break;
+            }
             let Some(entry) = self.timers.remove(&id) else {
                 continue;
             };
-            if let Some(interval) = entry.interval {
-                self.timers.insert(
-                    id,
-                    TimerEntry {
-                        deadline: Instant::now() + interval,
-                        interval: Some(interval),
-                    },
-                );
-            }
             let now_ms = self.timer_origin.elapsed().as_secs_f64() * 1000.0;
             let outcome = self
                 .engine
                 .as_mut()
                 .map(|engine| engine.fire_timer(id, now_ms));
+            let mut failed = false;
             if let Some(outcome) = outcome {
                 match outcome {
                     Ok(failures) => {
+                        failed = !failures.is_empty();
                         for (owner, error) in failures {
                             match owner {
                                 Some(view) => self.fail_view(view, error),
@@ -1043,8 +1044,20 @@ impl Worker {
                             }
                         }
                     }
-                    Err(error) => self.fail_all(error),
+                    Err(error) => {
+                        failed = true;
+                        self.fail_all(error);
+                    }
                 }
+            }
+            if !failed && let Some(interval) = entry.interval {
+                self.timers.insert(
+                    id,
+                    TimerEntry {
+                        deadline: Instant::now() + interval,
+                        interval: Some(interval),
+                    },
+                );
             }
         }
         self.after_turn(&None);

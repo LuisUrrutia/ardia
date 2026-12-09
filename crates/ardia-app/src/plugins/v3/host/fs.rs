@@ -26,6 +26,7 @@ fn roots(ctx: &PluginCtx) -> fs_guard::ProtectedRoots<'_> {
         plugin_dir: &ctx.dir,
         config_dir: &ctx.config_dir,
         allow_ardia_data: ctx.effective.ardia_data,
+        allow_arbitrary_fs: ctx.manifest.capabilities.fs.is_some(),
     }
 }
 
@@ -506,6 +507,7 @@ mod tests {
             plugin_dir: &plugin,
             config_dir: &config,
             allow_ardia_data: false,
+            allow_arbitrary_fs: true,
         };
         let guarded_bin = storage.join("guarded.bin");
         write_guarded(&guarded_bin, "AAEC", "base64", false, &guard_roots).unwrap();
