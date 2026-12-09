@@ -463,10 +463,9 @@ a Windows build needs.
 | `chromium-agent-tab-interceptors.patch` | applies | OS-neutral | Shared; hooks `BrowserWebContentsDelegate` and `WebContentsImpl::RunFileChooser` for `ac_cli_tab_interceptors.cc`, which Windows builds and registers in `ardia/win/main.cc` |
 | `chromium-lean-mode-loader-hook.patch` | applies | OS-neutral | Shared; hooks `ChromeContentBrowserClient::WillCreateURLLoaderFactory` for `kDocumentSubResource` so `ardia/win/main.cc` installs `ardia::MaybeProxyLeanURLLoaderFactory` for `Ardia.setLeanMode` |
 | `chromium-page-window-drag-listeners.patch` | left out (`mac`) | OS-neutral | The macOS GPUI shell uses this Blink listener check to classify blank page-header presses |
-| `chromium-pip-close-hidden-window.patch` | applies | OS-neutral | Shared `content/` controller code (`VideoPictureInPictureWindowControllerImpl::Close`, `OnServiceDeleted`); nothing Windows builds differently |
 
-The plan (`series_win.py`) is the 114 shared lines above marked "applies", in the series' order, then the 20
-Windows-only patches (`series-win`, [below](#windows-only-patches)): 134 in all. `test_patch_docs.py` fails when a
+The plan (`series_win.py`) is the 113 shared lines above marked "applies", in the series' order, then the 20
+Windows-only patches (`series-win`, [below](#windows-only-patches)): 133 in all. `test_patch_docs.py` fails when a
 shared line has no row here or its row says otherwise than its platforms. The file classes come from paths, so a shared
 file can still call into code Windows doesn't build: `chromium-pip-overlay-window.patch` keeps Chrome's own window
 behind `#if BUILDFLAG(IS_WIN)`, and `chromium-extension-management-policy-hook.patch`'s call links against the Windows
