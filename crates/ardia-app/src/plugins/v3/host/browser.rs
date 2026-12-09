@@ -62,18 +62,14 @@ fn is_page_method(method: &str) -> bool {
 }
 
 pub fn call_refusal(method: &str, cdp: bool) -> Option<String> {
-    let caps = crate::plugins::v3::capabilities::Capabilities {
-        cdp,
-        extensions: true,
-        process: Some(Vec::new()),
-        ..Default::default()
-    };
-    call_refusal_for(method, &caps)
+    call_refusal_for(method, cdp, true, true)
 }
 
 pub fn call_refusal_for(
     method: &str,
-    caps: &crate::plugins::v3::capabilities::Capabilities,
+    cdp: bool,
+    extensions: bool,
+    subprocesses: bool,
 ) -> Option<String> {
     if is_disallowed_method(method) {
         return Some(format!("plugins can't call {method}"));
@@ -81,19 +77,19 @@ pub fn call_refusal_for(
     if !CONTROL_METHODS.contains(&method) && crate::control_ops::table::find(method).is_none() {
         return Some(format!("{method} isn't a known control method"));
     }
-    if is_page_method(method) && !caps.cdp {
+    if is_page_method(method) && !cdp {
         return Some(format!(
             "{method} reads or drives page contents, so the plugin must ask for cdp"
         ));
     }
-    if method.starts_with("extensions.") && !caps.extensions {
+    if method.starts_with("extensions.") && !extensions {
         return Some(format!(
-            "{method} manages browser extensions, so the plugin must ask for extensions"
+            "{method} manages browser extensions, so Chrome Extensions must be granted"
         ));
     }
-    if matches!(method, "downloads.open" | "downloads.reveal") && caps.process.is_none() {
+    if matches!(method, "downloads.open" | "downloads.reveal") && !subprocesses {
         return Some(format!(
-            "{method} opens local files, so the plugin must ask for process"
+            "{method} opens local files, so Subprocesses must be granted"
         ));
     }
     None
@@ -801,23 +797,27 @@ pub(crate) fn prepare_browser_call(
     cdp: bool,
     private_windows: bool,
 ) -> Result<Value, String> {
-    let caps = crate::plugins::v3::capabilities::Capabilities {
-        cdp,
+    let effective = super::super::grants::Effective {
+        enabled: true,
+        subprocesses: true,
         extensions: true,
-        process: Some(Vec::new()),
+        private_windows,
         ..Default::default()
     };
-    prepare_browser_call_for(method, params, state, &caps, private_windows)
+    prepare_browser_call_for(method, params, state, cdp, &effective)
 }
 
 pub(crate) fn prepare_browser_call_for(
     method: &str,
     mut params: Value,
     state: Option<&BrowserState>,
-    caps: &crate::plugins::v3::capabilities::Capabilities,
-    private_windows: bool,
+    cdp: bool,
+    effective: &super::super::grants::Effective,
 ) -> Result<Value, String> {
-    if let Some(refusal) = call_refusal_for(method, caps) {
+    let private_windows = effective.private_windows;
+    if let Some(refusal) =
+        call_refusal_for(method, cdp, effective.extensions, effective.subprocesses)
+    {
         return Err(refusal);
     }
     if matches!(method, "windows.get" | "windows.focus") {
@@ -910,8 +910,8 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     &method,
                     args.get(1).cloned().unwrap_or(json!({})),
                     state.as_deref(),
-                    &call_ctx.manifest.capabilities,
-                    call_ctx.effective.private_windows,
+                    call_ctx.manifest.capabilities.cdp,
+                    &call_ctx.effective,
                 ) {
                     Ok(params) => params,
                     Err(problem) => return responder.reject(problem),
@@ -1011,18 +1011,19 @@ mod tests {
                 "{blocked} must be refused for plugins"
             );
         }
-        let browser_only = crate::plugins::v3::capabilities::Capabilities {
-            browser: true,
-            ..Default::default()
-        };
         assert!(
-            call_refusal_for("extensions.install", &browser_only)
-                .is_some_and(|why| why.contains("extensions"))
+            call_refusal_for("extensions.install", false, false, false)
+                .is_some_and(|why| why.contains("Chrome Extensions"))
+        );
+        assert_eq!(
+            call_refusal_for("extensions.install", false, true, false),
+            None
         );
         assert!(
-            call_refusal_for("downloads.open", &browser_only)
-                .is_some_and(|why| why.contains("process"))
+            call_refusal_for("downloads.open", false, false, false)
+                .is_some_and(|why| why.contains("Subprocesses"))
         );
+        assert_eq!(call_refusal_for("downloads.open", false, false, true), None);
         let incog = ProfileId::incognito(&WindowId::new("w1"), &ProfileId::default_profile());
         assert!(checked_profile(Some(incog.as_str()), false).is_err());
         assert!(checked_profile(Some(incog.as_str()), true).is_ok());
@@ -1031,8 +1032,8 @@ mod tests {
                 "history.search",
                 json!({ "profile": incog.as_str() }),
                 None,
-                &browser_only,
                 false,
+                &crate::plugins::v3::grants::Effective::default(),
             )
             .is_err()
         );
