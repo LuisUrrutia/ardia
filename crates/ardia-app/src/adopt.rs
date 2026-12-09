@@ -33,7 +33,8 @@ pub const INCOMPLETE_READS: &str = "gpui_adoption_incomplete_reads";
 pub const SKIPPED_BACKUPS: &str = "gpui_adoption_skipped";
 pub const TEST_REFUSAL_ANSWER_ENV: &str = "ARDIA_TEST_REFUSAL_ANSWER";
 pub const PENDING_VERSION: u64 = 1;
-pub const HAND_OFF_COUNTS_FILE: &str = "launch-hand-off-counts.json";
+pub const HAND_OFF_COUNTS_DIR: &str = "launch-hand-off-counts";
+pub const MAX_HAND_OFF_RECORDS: usize = 256;
 pub const PENDING_FIELDS: &[&str] = &[
     ADOPTIONS,
     REUSES,
@@ -235,6 +236,7 @@ impl std::fmt::Display for Refusal {
 
 static STARTUP_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static DELIVERING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+static HAND_OFF_RECORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct Charged<'a, R> {
     inner: R,
@@ -1706,15 +1708,22 @@ pub fn pending_path(cache_root: &Path, data_dir: &Path) -> PathBuf {
     cache_root.join(format!("startup-failures-{}.json", data_dir_key(data_dir)))
 }
 
-pub fn hand_off_counts_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(HAND_OFF_COUNTS_FILE)
+pub fn hand_off_counts_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(HAND_OFF_COUNTS_DIR)
 }
 
-fn count_files(data_dir: &Path) -> Vec<PathBuf> {
-    startup_failures_path(data_dir)
-        .into_iter()
-        .chain([hand_off_counts_path(data_dir)])
-        .collect()
+fn new_hand_off_record(data_dir: &Path) -> PathBuf {
+    hand_off_counts_dir(data_dir).join(format!(
+        "{:020}-{}-{}.json",
+        now_ms(),
+        std::process::id(),
+        HAND_OFF_RECORDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
+}
+
+fn is_hand_off_record(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.ends_with(".json") && !name.starts_with('.'))
 }
 
 fn startup_failures_path(data_dir: &Path) -> Option<PathBuf> {
@@ -1773,7 +1782,7 @@ impl PendingCounts {
 
     pub fn beside_running_app(data_dir: &Path) -> Option<PendingCounts> {
         Some(PendingCounts {
-            path: hand_off_counts_path(data_dir),
+            path: new_hand_off_record(data_dir),
             data_dir: data_dir.to_path_buf(),
             epoch: sharing_epoch(data_dir)?,
         })
@@ -1925,17 +1934,54 @@ pub fn take_pending(
     }
 }
 
+pub fn take_hand_off_counts(
+    folder: &Path,
+    sharing_epoch: Option<&str>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut total = serde_json::Map::new();
+    if sharing_epoch.is_none() {
+        return total;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return total;
+    };
+    let records = entries
+        .flatten()
+        .filter(|entry| is_hand_off_record(&entry.file_name()))
+        .take(MAX_HAND_OFF_RECORDS);
+    for record in records {
+        for (field, count) in take_pending(&record.path(), sharing_epoch) {
+            let sum = total
+                .get(&field)
+                .and_then(|sum| sum.as_u64())
+                .unwrap_or(0)
+                .saturating_add(count.as_u64().unwrap_or(0))
+                .min(MAX_PENDING);
+            total.insert(field, serde_json::json!(sum));
+        }
+    }
+    total
+}
+
 pub fn deliver_startup_counts(data_dir: &Path) {
     if DELIVERING.set(()).is_err() {
         return;
     }
-    for pending in count_files(data_dir) {
+    if let Some(pending) = startup_failures_path(data_dir) {
         ardia_telemetry::counts::register_source(move |consent| {
-            let sharing =
-                consent.filter(|consent| ardia_telemetry::consent::still_valid(Some(consent)));
-            take_pending(&pending, sharing.map(|consent| consent.epoch()))
+            take_pending(&pending, current_sharing_epoch(consent).as_deref())
         });
     }
+    let hand_offs = hand_off_counts_dir(data_dir);
+    ardia_telemetry::counts::register_source(move |consent| {
+        take_hand_off_counts(&hand_offs, current_sharing_epoch(consent).as_deref())
+    });
+}
+
+fn current_sharing_epoch(consent: Option<&ardia_telemetry::consent::Consent>) -> Option<String> {
+    consent
+        .filter(|consent| ardia_telemetry::consent::still_valid(Some(consent)))
+        .map(|consent| consent.epoch().to_owned())
 }
 
 struct SystemHost;
@@ -3319,17 +3365,70 @@ mod tests {
         let d = react_native_folder();
         assert!(PendingCounts::beside_running_app(&d).is_none());
         write_telemetry(&d, "e1", true, None);
-        let pending = PendingCounts::beside_running_app(&d).unwrap();
-        assert_eq!(pending.path, d.join(HAND_OFF_COUNTS_FILE));
-        assert_eq!(pending.path, hand_off_counts_path(&d));
-        assert!(
-            pending
-                .record_each(&[(crate::instance::HAND_OFF_OTHER_QUEUE, 1)])
-                .unwrap()
+        let folder = hand_off_counts_dir(&d);
+        let other_queue = crate::instance::HAND_OFF_OTHER_QUEUE;
+        let links = crate::instance::HAND_OFF_LINKS_ASKED;
+        let first = PendingCounts::beside_running_app(&d).unwrap();
+        let second = PendingCounts::beside_running_app(&d).unwrap();
+        assert_ne!(first.path, second.path);
+        assert!(first.path.starts_with(&folder) && second.path.starts_with(&folder));
+        assert!(first.record_each(&[(other_queue, 1), (links, 2)]).unwrap());
+        assert!(second.record_each(&[(other_queue, 1), (links, 3)]).unwrap());
+        put(folder.join(".launch.tmp"), "{}");
+        put(folder.join("notes.txt"), "not a record");
+        assert!(take_hand_off_counts(&folder, None).is_empty());
+        assert!(first.path.exists() && second.path.exists());
+        let counts = take_hand_off_counts(&folder, Some("e1"));
+        assert_eq!(
+            (counts[other_queue].as_u64(), counts[links].as_u64()),
+            (Some(2), Some(5))
         );
-        assert!(count_files(&d).contains(&pending.path));
-        let counts = take_pending(&pending.path, Some("e1"));
-        assert_eq!(counts[crate::instance::HAND_OFF_OTHER_QUEUE], 1);
-        assert!(!pending.path.exists());
+        assert!(!first.path.exists() && !second.path.exists());
+        assert!(folder.join(".launch.tmp").exists() && folder.join("notes.txt").exists());
+        assert!(take_hand_off_counts(&folder, Some("e1")).is_empty());
+
+        let late = PendingCounts::beside_running_app(&d).unwrap();
+        assert!(late.record_each(&[(other_queue, 1)]).unwrap());
+        assert!(take_hand_off_counts(&folder, Some("e2")).is_empty() && !late.path.exists());
+    }
+
+    #[test]
+    fn launches_recording_while_the_running_app_takes_lose_no_count() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const LAUNCHES: usize = 24;
+        const PER_LAUNCH: u64 = 5;
+        let d = react_native_folder();
+        write_telemetry(&d, "e1", true, None);
+        let folder = hand_off_counts_dir(&d);
+        let other_queue = crate::instance::HAND_OFF_OTHER_QUEUE;
+        struct Finished<'a>(&'a AtomicUsize);
+        impl Drop for Finished<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let finished = AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(LAUNCHES);
+        let launches: Vec<_> = (0..LAUNCHES)
+            .map(|_| PendingCounts::beside_running_app(&d).unwrap())
+            .collect();
+        let mut taken = 0;
+        std::thread::scope(|scope| {
+            for launch in &launches {
+                scope.spawn(|| {
+                    let _finished = Finished(&finished);
+                    start.wait();
+                    assert!(launch.record_each(&[(other_queue, PER_LAUNCH)]).unwrap());
+                });
+            }
+            while finished.load(Ordering::SeqCst) < LAUNCHES {
+                let counts = take_hand_off_counts(&folder, Some("e1"));
+                taken += counts.get(other_queue).and_then(Value::as_u64).unwrap_or(0);
+            }
+        });
+        let counts = take_hand_off_counts(&folder, Some("e1"));
+        taken += counts.get(other_queue).and_then(Value::as_u64).unwrap_or(0);
+        assert_eq!(taken, LAUNCHES as u64 * PER_LAUNCH);
     }
 }

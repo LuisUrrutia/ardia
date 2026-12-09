@@ -1651,7 +1651,8 @@ mod tests {
         let sharing = |on: bool| write_sharing(data.path(), on, "e1");
         sharing(true);
         let queue = queue_in(cache.path(), data.path());
-        let pending = crate::adopt::hand_off_counts_path(data.path());
+        let pending = crate::adopt::hand_off_counts_dir(data.path());
+        let left = || std::fs::read_dir(&pending).map_or(0, |records| records.count());
         let parsed = crate::cli::parse(
             [
                 "ardia".into(),
@@ -1701,7 +1702,7 @@ mod tests {
         };
         let run =
             |reply: Option<Value>, removes_record: bool| run_while(reply, removes_record, None);
-        let kept = || crate::adopt::take_pending(&pending, Some("e1"));
+        let kept = || crate::adopt::take_hand_off_counts(&pending, Some("e1"));
         let counted = |outcome: &str, times: u64| {
             let mut fields = serde_json::Map::new();
             fields.insert(outcome.to_owned(), json!(times));
@@ -1728,7 +1729,7 @@ mod tests {
             counted(HAND_OFF_LATER, 2),
             "counts add up until the running Ardia takes them"
         );
-        assert!(kept().is_empty() && !pending.exists());
+        assert!(kept().is_empty() && left() == 0);
         assert_eq!(
             std::fs::read_dir(cache.path())
                 .unwrap()
@@ -1764,7 +1765,7 @@ mod tests {
 
         assert_eq!(run_while(None, false, Some((true, "e2"))), None);
         assert!(
-            kept().is_empty() && !pending.exists(),
+            kept().is_empty() && left() == 0,
             "a hand-off that began in one sharing period isn't counted in the next"
         );
         sharing(true);
@@ -1772,7 +1773,7 @@ mod tests {
         sharing(false);
         assert_eq!(run_while(None, false, Some((true, "e1"))), None);
         assert!(
-            kept().is_empty() && !pending.exists(),
+            kept().is_empty() && left() == 0,
             "a hand-off that began with sharing off isn't counted once it's on"
         );
         sharing(true);
@@ -1780,7 +1781,7 @@ mod tests {
         sharing(false);
         assert_eq!(run(None, false), None);
         assert!(
-            kept().is_empty() && !pending.exists(),
+            kept().is_empty() && left() == 0,
             "nothing is kept while sharing is off"
         );
     }
