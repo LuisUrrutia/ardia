@@ -523,7 +523,9 @@ A release without `--phased` goes to everyone at once, as before.
 https://github.com/ardia-browser/homebrew-tap holds `Casks/ardia.rb` (stable) and `Casks/ardia@nightly.rb`, so
 `brew install ardia-browser/tap/ardia` installs the latest DMG. `update-tap.sh <version>` clones the tap into a temp dir,
 sets the matching cask's `version` and `sha256` (GitHub's digest of the published DMG, checked against
-`dist/<version>/`), and pushes; `--dry-run` prints the diff instead. It refuses a version older than the cask's and
+`dist/<version>/`), and pushes. When the release also has `Ardia-<version>-x86_64.dmg` it writes
+`arch arm: "", intel: "-x86_64"` with an `arm:`/`intel:` `sha256` and drops `depends_on arch: :arm64`, so Intel Macs
+install it too; without the Intel DMG the cask stays Apple Silicon only. Both the Apple Silicon and the Intel publish run it; `--dry-run` prints the diff instead. It refuses a version older than the cask's and
 does nothing when the cask is already there. `publish.sh` runs it for both channels (in CI only with the
 `HOMEBREW_TAP_TOKEN` secret; otherwise run it yourself after the workflow). The casks have `auto_updates true`: Sparkle updates installed copies and `brew upgrade`
 skips them, so a late tap push only delays new installs. Lint after a cask edit by hand (never `brew install` it: that

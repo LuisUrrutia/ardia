@@ -286,7 +286,9 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
    by `scripts/publish-engine.sh` (`engine-<tree:12>`), never packed by release.sh. Last,
    `update-tap.sh <version>` points the Homebrew tap's `ardia` or `ardia@nightly` cask
    (https://github.com/ardia-browser/homebrew-tap) at the new DMG: it sets `version` and `sha256` from GitHub's
-   digest of the published DMG and pushes the tap (`PUBLISH_TAP=0` skips it).
+   digest of the published DMG and pushes the tap (`PUBLISH_TAP=0` skips it). Once the release also has
+   `Ardia-<version>-x86_64.dmg` (the Intel publish runs it again), the cask gets an `arch` stanza with both digests
+   and loses `depends_on arch: :arm64`; without it the cask stays Apple Silicon only.
 5. Deploy the site so `/release-notes` shows the new version (for a nightly too: the updated app opens its entry on its first launch):
    `pnpm -C apps/site run deploy` builds `apps/site` with `SITE_URL=https://ardia.dev` and ships it
    (`infra/site/hexclave.deploy.ts`). For a stable, run `.claude/skills/release/scripts/site-version.mjs <version>`

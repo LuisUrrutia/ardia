@@ -83,7 +83,7 @@ Not WebKit. Not Electron. Every window is Chrome’s own, so sites, extensions a
 | Translate | On your Mac. Nothing leaves it. | ✓ macOS 26 |
 | Passkeys | Touch ID and iCloud Keychain. | ~ Partly |
 | Netflix and DRM | Streaming sites open in WebKit, where they play. Widevine in Chromium waits on Google. | ~ Partly |
-| Intel Macs | Apple Silicon only. | ✗ No |
+| Intel Macs | Nightlies ship an Intel build. Stable releases are Apple Silicon only for now. | ~ Partly |
 
 <h3 align="center">
   <a href="https://github.com/ardia-browser/ardia/releases/download/v0.2.50/Ardia-0.2.50.dmg">Download Ardia 0.2.50</a>
