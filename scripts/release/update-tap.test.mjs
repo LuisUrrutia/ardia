@@ -112,7 +112,7 @@ const hermeticGit = (work) => ({
 });
 
 function git(cwd, ...args) {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...gitIdentity, GIT_CONFIG_NOSYSTEM: "1" } });
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...gitIdentity, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -135,7 +135,7 @@ function tapWith(t, files) {
   return work;
 }
 
-function run(work, version, { assets = [], args = [], dist = {} } = {}) {
+function run(work, version, { assets = [], args = [], dist = {}, arch = "arm64" } = {}) {
   for (const [name, bytes] of Object.entries(dist)) writeFileSync(join(work, "dist", name), bytes);
   const result = spawnSync(updateTap, [version, ...args], {
     encoding: "utf8",
@@ -144,6 +144,7 @@ function run(work, version, { assets = [], args = [], dist = {} } = {}) {
       ...hermeticGit(work),
       PATH: `${join(work, "bin")}:${process.env.PATH}`,
       RELEASE_DIST: join(work, "dist"),
+      ARDIA_ARCH: arch,
       STUB_RELEASE: assets.length ? JSON.stringify({ assets: assets.map(([name, digest]) => ({ name, digest })) }) : "",
       STUB_GH_LOG: join(work, "gh.log"),
     },
@@ -294,4 +295,28 @@ test("a version older than the cask's, or a cask laid out some other way, stops 
   assert.notEqual(fallback.status, 0, fallback.output);
   assert.match(fallback.stderr, /error: \S+ Casks\/ardia@nightly\.rb isn't laid out as expected: depends_on arch lines \(got 0, expected 1\)/);
   assert.equal(commitsOf(odd), 1);
+});
+
+test("an Intel publish of a version older than the cask's leaves the tap alone instead of failing", (t) => {
+  const newer = dualCask("nightly", nextNightly, newArmSum, newIntelSum);
+  const work = tapWith(t, { [casks.nightly.path]: newer });
+  const result = run(work, nightly, { assets: assetsFor(nightly, armSum, intelSum), arch: "x86_64" });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.stdout, /note: \S+ Casks\/ardia@nightly\.rb is at 0\.2\.51-nightly\.5, newer than 0\.2\.51-nightly\.4, so the 0\.2\.51-nightly\.4 Intel publish leaves it alone/);
+  assert.equal(caskOf(work, casks.nightly.path), newer);
+  assert.equal(commitsOf(work), 1);
+});
+
+test("with RELEASE_DIST set, leftover DMGs in the checkout's dist/ are never compared", (t) => {
+  const version = `0.0.${process.pid}-nightly.2`;
+  const leftovers = [join(root, "dist", version), join(root, "dist", `${version}-x86_64`)];
+  t.after(() => leftovers.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  mkdirSync(leftovers[0], { recursive: true });
+  mkdirSync(leftovers[1], { recursive: true });
+  writeFileSync(join(leftovers[0], `Ardia-${version}.dmg`), "stale arm");
+  writeFileSync(join(leftovers[1], `Ardia-${version}-x86_64.dmg`), "stale intel");
+  const work = tapWith(t, { [casks.nightly.path]: armCask("nightly", `0.0.${process.pid}-nightly.1`, armSum) });
+  const result = run(work, version, { assets: assetsFor(version, newArmSum, newIntelSum) });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(caskOf(work, casks.nightly.path), dualCask("nightly", version, newArmSum, newIntelSum));
 });

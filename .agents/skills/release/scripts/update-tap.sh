@@ -8,7 +8,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
 . "$root/scripts/lib/releases.sh"
 tap="ardia-browser/homebrew-tap"
-dist="${RELEASE_DIST:-$root/dist/$version}"
 die() { echo "error: $*" >&2; exit 1; }
 
 case "$(channel_of "$version")" in
@@ -32,17 +31,10 @@ published_sum() {
   digest="$(awk -v name="$1" '$1 == name { print $2; exit }' <<<"$assets")"
   printf '%s' "${digest#sha256:}"
 }
-local_dmg() {
-  local dir
-  for dir in "$dist" "$root/dist/$version" "$root/dist/$version-x86_64"; do
-    [ -f "$dir/$1" ] && { printf '%s' "$dir/$1"; return 0; }
-  done
-}
 checked_sum() {
-  local name="$1" published file local_sum="" sum
+  local name="$1" file="${RELEASE_DIST:-$2}/$1" published local_sum="" sum
   published="$(published_sum "$name")"
-  file="$(local_dmg "$name")"
-  [ -z "$file" ] || local_sum="$(sha256_file "$file")"
+  [ ! -f "$file" ] || local_sum="$(sha256_file "$file")"
   [ -z "$published" ] || [ -z "$local_sum" ] || [ "$published" = "$local_sum" ] \
     || die "the published $name ($published) isn't $file ($local_sum)"
   sum="${published:-$local_sum}"
@@ -51,9 +43,9 @@ checked_sum() {
 }
 
 [ -n "$(published_sum "$arm_dmg")" ] || [ "$dry" = 1 ] || die "v$version's release has no $arm_dmg yet: publish it first"
-arm_sum="$(checked_sum "$arm_dmg")"
-[ -n "$arm_sum" ] || die "no $arm_dmg on v$version's release or in $dist"
-intel_sum="$(checked_sum "$intel_dmg")"
+arm_sum="$(checked_sum "$arm_dmg" "$root/dist/$version")"
+[ -n "$arm_sum" ] || die "no $arm_dmg on v$version's release or in ${RELEASE_DIST:-$root/dist/$version}"
+intel_sum="$(checked_sum "$intel_dmg" "$root/dist/$version-x86_64")"
 if [ -n "$intel_sum" ] && [ -z "$(published_sum "$intel_dmg")" ] && [ "$dry" = 0 ]; then
   echo "note: $intel_dmg isn't on v$version's release yet, so $cask stays Apple Silicon only until the Intel publish runs this again"
   intel_sum=""
@@ -112,8 +104,13 @@ if cmp -s "$file" "$work/cask.rb"; then
   echo "PASS  $tap's $cask is already $version ($summary)"
   exit 0
 fi
-[ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" = "$version" ] \
-  || die "$tap's $cask is at $current, newer than $version"
+if [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]; then
+  if [ "$(mac_arch)" = x86_64 ]; then
+    echo "note: $tap's $cask is at $current, newer than $version, so the $version Intel publish leaves it alone"
+    exit 0
+  fi
+  die "$tap's $cask is at $current, newer than $version"
+fi
 
 mv "$work/cask.rb" "$file"
 git -C "$work/tap" --no-pager diff -- "$cask"

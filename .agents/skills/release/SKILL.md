@@ -524,10 +524,11 @@ https://github.com/ardia-browser/homebrew-tap holds `Casks/ardia.rb` (stable) an
 `brew install ardia-browser/tap/ardia` installs the latest DMG. `update-tap.sh <version>` clones the tap into a temp dir,
 sets the matching cask's `version` and `sha256` (GitHub's digest of the published DMG, checked against
 `dist/<version>/`), and pushes; `--dry-run` prints the diff instead. When `v<version>` also has
-`Ardia-<version>-x86_64.dmg` (checked against `dist/<version>-x86_64/`), the cask becomes the two-architecture form
+`Ardia-<version>-x86_64.dmg` (checked against `dist/<version>-x86_64/`; with `RELEASE_DIST` set, both DMGs are looked
+for only there), the cask becomes the two-architecture form
 (`arch intel: "-x86_64"`, `sha256 arm:` and `intel:`, `Ardia-#{version}#{arch}.dmg`, no `depends_on arch:`);
 without it, the Apple Silicon form with `depends_on arch: :arm64`, so a nightly that skips Intel never points Intel
-Macs at a missing DMG. It refuses a version older than the cask's, a digest that isn't 64 hex digits, and a cask laid
+Macs at a missing DMG. It refuses a version older than the cask's (an Intel publish, `ARDIA_ARCH=x86_64`, leaves the tap alone then), a digest that isn't 64 hex digits, and a cask laid
 out some other way, and does nothing when the cask is already there. `publish.sh` runs it for both channels and
 both architectures, so `intel-publish` adds the Intel DMG after `publish` wrote the Apple Silicon one (in CI only with
 the `HOMEBREW_TAP_TOKEN` secret; otherwise run it yourself after the workflow). `node --test
