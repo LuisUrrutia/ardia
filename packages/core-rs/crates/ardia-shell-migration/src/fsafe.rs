@@ -1108,6 +1108,21 @@ impl Dir {
     }
 }
 
+pub(crate) struct Lock(File);
+
+impl Lock {
+    pub(crate) fn try_lock(file: File) -> Result<Lock, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Lock(file))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Root {
     dir: Dir,
     pub path: PathBuf,

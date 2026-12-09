@@ -555,6 +555,53 @@ fn a_second_run_waits_for_the_lock() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn the_lock_frees_up_while_a_child_forked_mid_run_still_holds_its_fd() {
+    struct ForkingSealer {
+        inner: FakeDpapi,
+        child: std::cell::Cell<Option<libc::pid_t>>,
+    }
+    impl ardia_shell_migration::Sealer for ForkingSealer {
+        fn seal(&self, plain: &[u8], purpose: &str) -> std::io::Result<Vec<u8>> {
+            if self.child.get().is_none() {
+                let pid = unsafe { libc::fork() };
+                if pid == 0 {
+                    unsafe {
+                        libc::sleep(60);
+                        libc::_exit(0);
+                    }
+                }
+                assert!(pid > 0, "fork failed");
+                self.child.set(Some(pid));
+            }
+            self.inner.seal(plain, purpose)
+        }
+        fn open(&self, sealed: &[u8], purpose: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+            self.inner.open(sealed, purpose)
+        }
+    }
+
+    let scratch = Scratch::new("lock-fork");
+    let sealer = ForkingSealer {
+        inner: FakeDpapi::new(),
+        child: std::cell::Cell::new(None),
+    };
+    let populated = populate(&scratch.0, &sealer.inner);
+    let first = migrate(&populated.layout, &sealer, &populated.vault, &Faults::default());
+    let again = migrate(&populated.layout, &sealer, &populated.vault, &Faults::default());
+    let child = sealer.child.get();
+    if let Some(pid) = child {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+    }
+    assert!(child.is_some(), "the run sealed something");
+    assert_eq!(first.outcome, Outcome::MigratedWithSkips, "{}", first.to_json());
+    assert_eq!(again.outcome, Outcome::AlreadyMigrated, "{}", again.to_json());
+}
+
 #[test]
 fn oversized_documents_are_skipped_not_truncated() {
     let scratch = Scratch::new("large");

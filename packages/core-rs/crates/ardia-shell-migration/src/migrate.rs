@@ -777,8 +777,8 @@ pub fn migrate(layout: &Layout, sealer: &dyn Sealer, vault: &dyn Vault, faults: 
             return finish(report);
         }
     };
-    match lock.try_lock() {
-        Ok(()) => {}
+    let lock = match fsafe::Lock::try_lock(lock) {
+        Ok(held) => held,
         Err(fs::TryLockError::WouldBlock) => {
             report.outcome = Outcome::Busy;
             report.failed_stage = Some(Stage::Lock);
@@ -788,7 +788,7 @@ pub fn migrate(layout: &Layout, sealer: &dyn Sealer, vault: &dyn Vault, faults: 
             report.failed_stage = Some(Stage::Lock);
             return finish(report);
         }
-    }
+    };
 
     if !matches!(webui.dir().entry(names::MARKER_NAME), Ok(Entry::Missing | Entry::File)) {
         return refuse(report, Stage::Marker);

@@ -1367,8 +1367,8 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
             return finish(report);
         }
     };
-    match lock.try_lock() {
-        Ok(()) => {}
+    let lock = match fsafe::Lock::try_lock(lock) {
+        Ok(held) => held,
         Err(std::fs::TryLockError::WouldBlock) => {
             report.outcome = Outcome::Busy;
             report.failed_stage = Some(ChromiumStage::Lock);
@@ -1378,7 +1378,7 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
             report.failed_stage = Some(ChromiumStage::Lock);
             return finish(report);
         }
-    }
+    };
 
     if !matches!(
         webui.dir().entry(names::CHROMIUM_MARKER_NAME),
