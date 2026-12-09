@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Check, Copy, Download, Play } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -102,8 +102,10 @@ function ExplorerPage() {
     enabled: Boolean(selectedEvent),
   });
 
+  const queryClient = useQueryClient();
   const runMutation = useMutation({
     mutationFn: (querySql: string) => runWorkbenchQuery({ data: { sql: querySql, maxRows: 500 } }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["explorer-schema"] }),
   });
 
   const explainMutation = useMutation({
@@ -119,6 +121,12 @@ function ExplorerPage() {
     if (runMutation.isPending || !sql.trim()) return;
     runMutation.mutate(sql);
   };
+
+  const submitExplain = () => {
+    if (explainMutation.isPending || !sql.trim()) return;
+    explainMutation.mutate(sql);
+  };
+  const explainIsCurrent = explainMutation.variables === sql;
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://dash.ardia.dev";
   const mcpUrl = `${origin}/mcp`;
@@ -317,7 +325,7 @@ function ExplorerPage() {
                     ))}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <OrchidButton tone="ghost" size="sm" disabled={explainMutation.isPending} onClick={() => explainMutation.mutate(sql)}>
+                    <OrchidButton tone="ghost" size="sm" disabled={explainMutation.isPending || !sql.trim()} onClick={submitExplain}>
                       EXPLAIN
                     </OrchidButton>
                     <OrchidButton tone="solid" size="sm" disabled={runMutation.isPending} onClick={submitQuery}>
@@ -352,13 +360,13 @@ function ExplorerPage() {
               </p>
             ) : null}
 
-            {explainMutation.isError ? (
+            {explainMutation.isError && explainIsCurrent ? (
               <p role="alert" className="rounded-xl border border-[var(--orchid-danger-border)] bg-[var(--orchid-danger-subtle)] px-4 py-3 text-xs text-[var(--orchid-danger)]">
                 EXPLAIN failed: {explainMutation.error instanceof Error ? explainMutation.error.message : String(explainMutation.error)}
               </p>
             ) : null}
 
-            {explainMutation.data ? (
+            {explainMutation.data && explainIsCurrent ? (
               <Panel
                 title="EXPLAIN indexes = 1"
                 description={`Completed in ${explainMutation.data.serverMs} ms.`}

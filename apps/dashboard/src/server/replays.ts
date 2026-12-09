@@ -4,7 +4,7 @@ import { num, query, str } from "./clickhouse";
 import { serverEnv } from "./env";
 import type { ReplayCondition, ReplayMatch, ReplaySort } from "../lib/replay-query";
 import { buildReplayList, buildReplayOptions, CUSTOMIZE_EVENT, DOWNLOAD_EVENT, REPLAY_PAGE_SIZE } from "./replay-sql";
-import { otelDateSpan, otelLogs } from "./sql";
+import { OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
 
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEPT_DAYS = 30;
@@ -214,7 +214,7 @@ export async function getReplay(sessionId: string, signal?: AbortSignal) {
     const [meta] = await query(
       `SELECT groupUniqArray(toString(toDate(Timestamp))), min(toInt64OrZero(LogAttributes['first_timestamp'])), max(toInt64OrZero(LogAttributes['last_timestamp'])), count(),
          sum(toUInt32OrZero(LogAttributes['clicks'])), sum(toUInt64OrZero(LogAttributes['bytes']))
-       FROM ${otelLogs(keptFrom)} WHERE Event = '$replay_chunk' AND ${otelDateSpan(keptFrom)} AND SessionId = '${sessionId}'`,
+       FROM ${otelLogs(keptFrom)} WHERE Event = '$replay_chunk' AND ${otelDateSpan(keptFrom)} AND ${OTEL_VALID} AND SessionId = '${sessionId}'`,
       bounded,
       SESSION_CACHE,
     );
@@ -231,7 +231,7 @@ export async function getReplay(sessionId: string, signal?: AbortSignal) {
            LogAttributes['$exception_values'], LogAttributes['location'], toString(DeviceType), toString(Os), toString(Browser), toString(Country),
            toString(ReferringDomain), LogAttributes['$screen_width'], LogAttributes['$screen_height']
          FROM ${otelLogs(firstDay - DAY)}
-         WHERE Event IN (${TIMELINE_EVENTS.map((e) => `'${e}'`).join(", ")}) AND ${otelDateSpan(firstDay - DAY)} AND SessionId = '${sessionId}'
+         WHERE Event IN (${TIMELINE_EVENTS.map((e) => `'${e}'`).join(", ")}) AND ${otelDateSpan(firstDay - DAY)} AND ${OTEL_VALID} AND SessionId = '${sessionId}'
          ORDER BY Timestamp LIMIT 2000`,
         bounded,
         SESSION_CACHE,

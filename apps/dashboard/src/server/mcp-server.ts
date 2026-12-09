@@ -201,7 +201,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
   const safeDays = Math.max(1, Math.min(90, Math.floor(days || 7)));
   const safeLimit = Math.max(1, Math.min(100, Math.floor(limit || 40)));
   if (event) {
-    if (!/^[a-zA-Z0-9_$.-]{1,80}$/.test(event)) throw new Error("Invalid event name");
+    if (event.length > 200 || /['\\\u0000-\u001f]/.test(event)) throw new Error("Invalid event name");
     const [summary, keys] = await Promise.all([
       queryWithMeta(
         `SELECT count() AS events, uniq(DistinctId) AS users, min(Timestamp) AS first_seen, max(Timestamp) AS last_seen, groupUniqArray(5)(toString(ServiceName)) AS services

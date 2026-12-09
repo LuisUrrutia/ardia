@@ -100,10 +100,11 @@ const OTEL_LOG_COLUMNS =
 
 const POSTHOG_AS_OTEL_LOGS = `CAST(timestamp, 'DateTime64(9)') AS Timestamp, event AS Event, uuid AS Uuid, distinct_id AS DistinctId, session_id AS SessionId, CAST('${HISTORY_SOURCE}', 'LowCardinality(String)') AS ServiceName, CAST('', 'LowCardinality(String)') AS ServiceVersion, CAST(properties, 'Map(LowCardinality(String), String)') AS LogAttributes, lib AS Lib, host AS Host, os AS Os, device_type AS DeviceType, browser AS Browser, app_version AS AppVersion, version AS Version, pathname AS Pathname, referring_domain AS ReferringDomain, country AS Country`;
 
-export const otelLogs = (startMs: number, options: { final?: boolean } = {}) => {
-  const table = options.final === false ? "telemetry.otel_logs" : "telemetry.otel_logs FINAL";
-  if (startMs >= POSTHOG_CUTOFF_MS) return table;
-  return `(SELECT ${OTEL_LOG_COLUMNS} FROM ${table} UNION ALL SELECT ${POSTHOG_AS_OTEL_LOGS} FROM telemetry.posthog_events)`;
+export const otelLogs = (startMs: number, options: { final?: boolean; alias?: string } = {}) => {
+  const final = options.final === false ? "" : " FINAL";
+  const aliased = options.alias ? ` AS ${options.alias}` : "";
+  if (startMs >= POSTHOG_CUTOFF_MS) return `telemetry.otel_logs${aliased}${final}`;
+  return `(SELECT ${OTEL_LOG_COLUMNS} FROM telemetry.otel_logs${final} UNION ALL SELECT ${POSTHOG_AS_OTEL_LOGS} FROM telemetry.posthog_events)${aliased}`;
 };
 
 export const otelDateSpan = (startMs: number) => {

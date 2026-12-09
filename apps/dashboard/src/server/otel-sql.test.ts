@@ -31,3 +31,10 @@ test("app and site filters accept the PostHog history source like the old events
 test("day buckets are pinned to UTC regardless of the server timezone", () => {
   assert.equal(otelDayBucket, "toUnixTimestamp(toStartOfDay(Timestamp, 'UTC')) * 1000");
 });
+
+test("an alias sits before FINAL on the bare table and after the parenthesised history union", () => {
+  assert.equal(otelLogs(Date.UTC(2026, 11, 1), { alias: "f" }), "telemetry.otel_logs AS f FINAL");
+  assert.equal(otelLogs(Date.UTC(2026, 11, 1), { alias: "f", final: false }), "telemetry.otel_logs AS f");
+  assert.match(otelLogs(0, { alias: "f" }), /^\(SELECT .* FROM telemetry\.otel_logs FINAL UNION ALL SELECT .* FROM telemetry\.posthog_events\) AS f$/);
+  assert.doesNotMatch(otelLogs(Date.UTC(2026, 11, 1), { alias: "f" }), /FINAL AS/);
+});

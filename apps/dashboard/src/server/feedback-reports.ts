@@ -132,7 +132,7 @@ async function loadReports(where: string, params: QueryParams, full: boolean, si
     `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), toString(Event), DistinctId, ${RID},
        ${full ? "CAST(LogAttributes, 'Map(String, String)')" : `mapApply((k, v) -> (k, if(k IN ('description', 'text'), substring(v, 1, 600), v)), mapFilter((k, v) -> k NOT IN ('diagnostics', '$exception_list'), CAST(LogAttributes, 'Map(String, String)')))`}
      FROM ${otelLogs(0, { final: true })}
-     WHERE ${FEEDBACK} AND ${where} AND toDate(Timestamp) <= today()
+     WHERE ${FEEDBACK} AND ${where}
      ORDER BY Timestamp DESC
      LIMIT ${LIST_LIMIT}`,
     signal,

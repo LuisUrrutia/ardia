@@ -313,7 +313,7 @@ function ScatterLab({
         </label>
         <div className="ml-auto">
           <OrchidSegmentTabs
-            idPrefix="scatter-view"
+            idPrefix={data && !q.isError ? "scatter-view" : undefined}
             ariaLabel="Chart mode"
             value={chartView}
             onChange={setChartView}

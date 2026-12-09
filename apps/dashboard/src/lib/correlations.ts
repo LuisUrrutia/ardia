@@ -109,7 +109,7 @@ export const TIMESERIES_METRICS: readonly { id: TimeSeriesMetricId; label: strin
   { id: "new_installs", label: "New installs", unit: "count", group: "Growth" },
   { id: "site_visitors", label: "Site visitors", unit: "count", group: "Site" },
   { id: "site_mac_visitors", label: "Mac site visitors", unit: "count", group: "Site" },
-  { id: "downloads", label: "Download clicks", unit: "count", group: "Site" },
+  { id: "downloads", label: "Download clickers", unit: "count", group: "Site" },
   { id: "crashes", label: "Native crashes", unit: "count", group: "Reliability" },
   { id: "freezes", label: "App freezes", unit: "count", group: "Reliability" },
   { id: "unclean_exits", label: "Unclean exits", unit: "count", group: "Reliability" },

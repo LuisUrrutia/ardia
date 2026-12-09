@@ -208,7 +208,7 @@ export async function siteFriction(range: RangeKey, signal?: AbortSignal, zone =
          countIf(${explained} AND ${cur}),
          countIf(${real} AND ${prev}), uniqIf(DistinctId, ${real} AND ${prev}),
          max(${ms}), argMaxIf(f.SessionId, Timestamp, ${real} AND f.SessionId != '')
-       FROM ${otelLogs(compareStart(w))} AS f
+       FROM ${otelLogs(compareStart(w), { alias: "f" })}
        LEFT JOIN tracked AS t ON t.session_id = f.SessionId
        WHERE Event IN ('$rageclick', '$dead_click', '$dead_swipe') AND ${from} AND ${OTEL_SITE}
        GROUP BY GROUPING SETS ((kind, text, path), (b), ())`,
