@@ -76,9 +76,14 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   path still names that same file afterwards and the process is still the one that connected. So a file changed or
   swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A deleted,
   replaced or in-memory executable, one the user can't read, the app's own install, and a program that runs code it
-  is given (a shell, `env`, an interpreter such as `python3`, `node` or `perl`, the dynamic loader `ld-*`, `qemu-*`;
-  `control_peer::runs_code_it_is_given`), whose hash says nothing about the script it runs, have no hash and can only
-  be allowed once. What it doesn't stop, beyond what the macOS paragraph below lists: Linux keeps no exec generation
+  is given (a shell, `env`, an interpreter such as `python3`, `python3.13t`, `node` or `perl` whatever its version or
+  ABI suffix, the dynamic loader `ld-*`, `qemu-*`; `control_peer::runs_code_it_is_given`), whose hash says nothing
+  about the script it runs, have no hash and can only be allowed once. A renamed copy or hard link of such a program
+  counts too when the same file is installed under a runner's name on `PATH` or in `/usr/local/bin`, `/usr/bin`,
+  `/bin` or their `sbin` folders (`copies_a_runner`: a file of the same size that is the same inode or has the same
+  SHA-256), so `cp /usr/bin/python3 ~/bin/agent` can't turn one Always Allow into every script. A runner Ardia can't
+  find there (copied from somewhere else, or built under another name) is keyed like any program, and allowing it
+  allows what it is given: the name and path in the doorbell are all Ardia can show for it. What it doesn't stop, beyond what the macOS paragraph below lists: Linux keeps no exec generation
   for a socket peer (macOS's audit token has one), so a process of the user's that connects and then execs an allowed
   program, or hands the connected socket to one, is keyed as that program, and one that preloads into or traces an
   allowed program runs inside it. None of that gets further than writing an entry into `ArdiaControlApprovals.json`,

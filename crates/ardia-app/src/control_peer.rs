@@ -355,11 +355,32 @@ const EXECUTABLE_HASH_LIMIT: u64 = 512 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
 const CODE_RUNNERS: &[&str] = &[
-    "sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "busybox", "env", "python",
-    "pypy", "node", "nodejs", "bun", "deno", "perl", "ruby", "php", "lua", "luajit", "tclsh",
-    "wish", "java", "pwsh", "rscript", "julia", "qjs", "gjs", "guile", "racket", "escript", "erl",
-    "elixir", "valgrind",
+    "sh", "ash", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "busybox", "env",
+    "python", "pypy", "node", "nodejs", "bun", "deno", "perl", "ruby", "jruby", "php", "php-cgi",
+    "php-fpm", "lua", "luajit", "tclsh", "wish", "java", "pwsh", "rscript", "julia", "qjs", "gjs",
+    "guile", "racket", "escript", "erl", "elixir", "valgrind",
 ];
+
+#[cfg(target_os = "linux")]
+const ABI_LETTERS: &[char] = &['t', 'd', 'm', 'u'];
+
+#[cfg(target_os = "linux")]
+fn runner_family(name: &str) -> &str {
+    let stem = name.split('.').next().unwrap_or(name);
+    let mut family = stem.strip_suffix("-dbg").unwrap_or(stem);
+    loop {
+        let trimmed =
+            family.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '-' | '_'));
+        let unsuffixed = trimmed.trim_end_matches(ABI_LETTERS);
+        if unsuffixed.len() == trimmed.len()
+            || trimmed.len() - unsuffixed.len() > 2
+            || !unsuffixed.ends_with(|c: char| c.is_ascii_digit())
+        {
+            return trimmed;
+        }
+        family = unsuffixed;
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub fn runs_code_it_is_given(path: &str) -> bool {
@@ -367,9 +388,7 @@ pub fn runs_code_it_is_given(path: &str) -> bool {
     if name.starts_with("ld-") || name.starts_with("ld.so") || name.starts_with("qemu-") {
         return true;
     }
-    let family =
-        name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
-    CODE_RUNNERS.contains(&family)
+    CODE_RUNNERS.contains(&runner_family(&name))
 }
 
 #[cfg(target_os = "linux")]
@@ -490,24 +509,106 @@ mod linux {
                 .is_some_and(|own| super::launched_from_own_install(&own, path))
     }
 
-    fn fingerprint(link: &str, path: &str) -> Option<String> {
-        let mut running = std::fs::File::open(link).ok()?;
-        let digest = executable_digest(&mut running, EXECUTABLE_HASH_LIMIT)?;
-        (named_path(link).as_deref() == Some(path) && same_file(&running, path)).then_some(digest)
+    const RUNNER_FOLDERS: &[&str] = &[
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ];
+
+    fn runner_folders() -> Vec<std::path::PathBuf> {
+        let searched = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut folders: Vec<std::path::PathBuf> = Vec::new();
+        for folder in RUNNER_FOLDERS
+            .iter()
+            .map(std::path::PathBuf::from)
+            .chain(searched)
+            .filter(|folder| folder.is_absolute())
+            .filter_map(|folder| std::fs::canonicalize(folder).ok())
+        {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
+    }
+
+    pub(super) fn copies_a_runner(running: &std::fs::Metadata, digest: &str) -> bool {
+        runner_folders().iter().any(|folder| {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                return false;
+            };
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                let Some(candidate) = path
+                    .to_str()
+                    .filter(|candidate| super::runs_code_it_is_given(candidate))
+                else {
+                    return false;
+                };
+                let Ok(runner) = std::fs::metadata(candidate) else {
+                    return false;
+                };
+                if !runner.is_file() || runner.len() != running.len() {
+                    return false;
+                }
+                (runner.dev(), runner.ino()) == (running.dev(), running.ino())
+                    || std::fs::File::open(candidate)
+                        .ok()
+                        .and_then(|mut file| executable_digest(&mut file, EXECUTABLE_HASH_LIMIT))
+                        .is_some_and(|runner| runner == digest)
+            })
+        })
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Identity {
+        Hashed(String),
+        NeverRemembered,
+        Unreadable,
+    }
+
+    fn fingerprint(link: &str, path: &str) -> Identity {
+        let Ok(mut running) = std::fs::File::open(link) else {
+            return Identity::Unreadable;
+        };
+        let Some(digest) = executable_digest(&mut running, EXECUTABLE_HASH_LIMIT) else {
+            return Identity::Unreadable;
+        };
+        if named_path(link).as_deref() != Some(path) || !same_file(&running, path) {
+            return Identity::Unreadable;
+        }
+        match running.metadata() {
+            Ok(meta) if copies_a_runner(&meta, &digest) => Identity::NeverRemembered,
+            Ok(_) => Identity::Hashed(digest),
+            Err(_) => Identity::Unreadable,
+        }
     }
 
     pub fn resolve(token: &PeerToken) -> ControlPeer {
         let pid = token.pid();
         let link = format!("/proc/{pid}/exe");
         let path = named_path(&link);
-        let hashed = path.as_deref().filter(|path| keyed_by_its_file(path));
-        let cdhash = hashed.and_then(|path| fingerprint(&link, path));
+        let identity = match path.as_deref() {
+            None => Identity::Unreadable,
+            Some(path) if !keyed_by_its_file(path) => Identity::NeverRemembered,
+            Some(path) => fingerprint(&link, path),
+        };
         if !alive(token) {
             return ControlPeer::unknown(pid);
         }
-        if hashed.is_some() && cdhash.is_none() {
-            ardia_telemetry::counts::count(UNHASHED_PEERS);
-        }
+        let cdhash = match identity {
+            Identity::Hashed(digest) => Some(digest),
+            Identity::NeverRemembered => None,
+            Identity::Unreadable => {
+                ardia_telemetry::counts::count(UNHASHED_PEERS);
+                None
+            }
+        };
         ControlPeer {
             path,
             cdhash,
@@ -958,12 +1059,12 @@ pub(crate) mod tests {
                 .expect("a sleep binary")
         }
 
-        fn shell(script: &str, path: &Path) {
+        fn shell(script: &str, source: &str, path: &Path) {
             let status = Command::new("sh")
                 .arg("-c")
                 .arg(script)
                 .arg("sh")
-                .arg(system_sleep())
+                .arg(source)
                 .arg(path)
                 .status()
                 .expect("sh");
@@ -975,27 +1076,34 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn install_as(folder: &Path, name: &str) -> PathBuf {
+            copy_as(system_sleep(), folder, name)
+        }
+
+        pub(crate) fn copy_as(source: &str, folder: &Path, name: &str) -> PathBuf {
             std::fs::create_dir_all(folder).expect("folder");
             let path = folder.join(name);
-            shell(r#"cp "$1" "$2" && chmod 755 "$2""#, &path);
+            shell(r#"cp "$1" "$2" && chmod 755 "$2""#, source, &path);
             std::fs::canonicalize(path).expect("canonical")
         }
 
         pub(crate) fn change(path: &Path) {
-            shell(r#"printf '\n' >> "$2""#, path);
+            shell(r#"printf '\n' >> "$2""#, system_sleep(), path);
         }
 
         pub(crate) fn hash_of(path: &Path) -> String {
             format!("{:x}", Sha256::digest(std::fs::read(path).expect("read")))
         }
 
-        pub(crate) fn run(path: &Path) -> Program {
-            use std::os::unix::process::CommandExt;
-            let child = Command::new(path)
-                .arg0("sleep")
-                .arg("60")
+        pub(crate) fn run_script(interpreter: &Path, script: &Path) -> Program {
+            let child = Command::new(interpreter)
+                .arg(script)
+                .stdin(std::process::Stdio::piped())
                 .spawn()
                 .expect("spawn");
+            program(child)
+        }
+
+        fn program(child: Child) -> Program {
             let pid = child.id() as i32;
             let started = linux::start_time(pid).expect("start time");
             let token = token_for(
@@ -1006,6 +1114,16 @@ pub(crate) mod tests {
             )
             .expect("token");
             Program { child, token }
+        }
+
+        pub(crate) fn run(path: &Path) -> Program {
+            use std::os::unix::process::CommandExt;
+            let child = Command::new(path)
+                .arg0("sleep")
+                .arg("60")
+                .spawn()
+                .expect("spawn");
+            program(child)
         }
     }
 
@@ -1087,6 +1205,18 @@ pub(crate) mod tests {
             "/lib64/ld-linux-x86-64.so.2",
             "/lib/ld-musl-x86_64.so.1",
             "/usr/bin/qemu-aarch64",
+            "/usr/bin/python3.13t",
+            "/usr/bin/python3t",
+            "/usr/bin/python3.13td",
+            "/usr/bin/python3.12m",
+            "/usr/bin/python3.12-dbg",
+            "/usr/bin/pypy3.10",
+            "/bin/ash",
+            "/usr/bin/ruby3.3",
+            "/usr/bin/php-cgi8.3",
+            "/usr/bin/zsh-5.9",
+            "/usr/bin/lua5.4",
+            "/usr/bin/node20",
         ] {
             assert!(runs_code_it_is_given(path), "{path}");
         }
@@ -1097,6 +1227,10 @@ pub(crate) mod tests {
             "/usr/bin/ldconfig",
             "/usr/bin/shellcheck",
             "/opt/nodetool",
+            "/usr/bin/mutt",
+            "/usr/bin/umount",
+            "/usr/bin/x264",
+            "/usr/bin/bashd",
         ] {
             assert!(!runs_code_it_is_given(path), "{path}");
         }
@@ -1107,6 +1241,47 @@ pub(crate) mod tests {
         assert_eq!(peer.path.as_deref(), path.to_str());
         assert_eq!(peer.cdhash, None);
         assert_eq!(peer.approval_key(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scripts_run_by_a_renamed_copy_of_an_installed_shell_never_share_an_approval() {
+        let dir = tempfile::tempdir().expect("dir");
+        let agent = programs::copy_as("/bin/sh", dir.path(), "agent");
+        let shown = agent.to_str().expect("utf-8").to_owned();
+        assert!(!runs_code_it_is_given(&shown));
+        for name in ["a.sh", "b.sh"] {
+            let script = dir.path().join(name);
+            std::fs::write(&script, "read line\n").expect("script");
+            let running = programs::run_script(&agent, &script);
+            let peer = resolve(&running.token);
+            assert_eq!(peer.path.as_deref(), Some(shown.as_str()), "{name}");
+            assert_eq!(peer.cdhash, None, "{name}");
+            assert_eq!(peer.approval_key(), None, "{name}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_live_peer_whose_file_is_gone_is_counted_but_a_runner_left_unkeyed_on_purpose_is_not() {
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let unhashed = || {
+            ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+                .get("control_linux_peer_unhashed")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let _ = unhashed();
+        let dir = tempfile::tempdir().expect("dir");
+        let deleted = programs::install(&dir.path().join("deleted"));
+        let running = programs::run(&deleted);
+        std::fs::remove_file(&deleted).expect("remove");
+        assert_eq!(resolve(&running.token).cdhash, None);
+        assert_eq!(unhashed(), 1, "a deleted executable is counted");
+        let python = programs::install_as(&dir.path().join("python"), "python3");
+        let running = programs::run(&python);
+        assert_eq!(resolve(&running.token).cdhash, None);
+        assert_eq!(unhashed(), 0, "an interpreter is left unkeyed on purpose");
     }
 
     #[cfg(target_os = "linux")]
