@@ -164,8 +164,6 @@ impl RenderOnce for VolumeSlider {
         let keys = KeyHandler {
             host: Arc::clone(host),
             tab: self.tab.clone(),
-            shown,
-            silenced: self.silenced,
         };
         let increment = keys.clone();
         let decrement = keys.clone();
@@ -204,6 +202,10 @@ impl RenderOnce for VolumeSlider {
                             }
                             if !event.dragging() {
                                 end_drag(&move_key);
+                                if let Some(level) = state.drag.filter(|level| *level <= 0.0) {
+                                    set_volume(&move_host, &move_tab, level, true, state.restore);
+                                }
+                                ardia_telemetry::counts::count("sidebar_player_volume_changes");
                                 window.refresh();
                                 return;
                             }
@@ -344,18 +346,26 @@ impl RenderOnce for VolumeSlider {
 struct KeyHandler {
     host: Arc<dyn UiHost>,
     tab: TabId,
-    shown: f64,
-    silenced: bool,
 }
 
 impl KeyHandler {
     fn press(&self, key: &str) -> bool {
-        if self.silenced && raises(key) {
+        let silenced = {
+            let state = self.host.store().snapshot();
+            state
+                .tab(self.tab.as_str())
+                .is_some_and(|t| ardia_state::mute::silenced(&state, t))
+        };
+        if silenced && raises(key) {
             unsilence(&self.host, &self.tab);
             ardia_telemetry::counts::count("sidebar_player_volume_changes");
             return true;
         }
-        let Some(level) = keyed_volume(self.shown, key) else {
+        let page_volume = self
+            .host
+            .media_session(&self.tab)
+            .and_then(|session| session.now.volume);
+        let Some(level) = keyed_volume(shown_volume(page_volume, silenced), key) else {
             return false;
         };
         set_volume(&self.host, &self.tab, level, true, None);

@@ -1185,3 +1185,49 @@ fn pressing_the_resting_pill_never_puts_focus_on_the_hidden_volume_slider(cx: &m
     assert!(volumes_sent(&browser, &tab).is_empty());
     crate::sidebar::motion_clock::run_freely();
 }
+
+#[gpui::test]
+fn a_drag_to_zero_let_go_outside_the_window_still_keeps_the_level_to_come_back_to(
+    cx: &mut TestAppContext,
+) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tab = playing_in_background(cx, &browser, 1, |_| None).remove(0);
+    browser
+        .host
+        .set_now_playing(&tab, Some(voiced(0.7)), now_ms());
+    let rest = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, rest.center());
+    let track = browser
+        .bounds(cx, "sidebar-player-volume-track")
+        .expect("track");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(
+        at_level(track, 0.5),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let past_left = gpui::point(track.left() - gpui::px(4.0), track.center().y);
+    visual.simulate_mouse_move(past_left, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(tab_muted(&browser, &tab));
+    visual.simulate_mouse_move(past_left, None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        volumes_sent(&browser, &tab),
+        vec![0.5, 0.7],
+        "a release the window never saw still puts back the drag-start level"
+    );
+    assert!(tab_muted(&browser, &tab));
+    browser.redraw(cx);
+    assert!(
+        !crate::media::volume::volume_dragging(&format!(
+            "sidebar-player:{}:{}",
+            browser.window.as_str(),
+            profile(&browser)
+        )),
+        "the drag is over"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
