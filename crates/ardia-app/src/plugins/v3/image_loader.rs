@@ -260,7 +260,7 @@ struct CachedEntry {
 
 enum RecordOutcome {
     Accepted(Vec<PluginImageSource>),
-    Full,
+    Full { retry_after: Option<Duration> },
 }
 
 #[derive(Default)]
@@ -268,6 +268,7 @@ struct OwnerImageCache {
     next_seq: u64,
     order: BTreeMap<u64, PluginImageKey>,
     entries: HashMap<PluginImageKey, CachedEntry>,
+    retry_scheduled: bool,
 }
 
 impl OwnerImageCache {
@@ -290,13 +291,17 @@ impl OwnerImageCache {
         }
         let mut evicted = Vec::new();
         while self.entries.len() >= cap {
-            let oldest_stale = self
+            let oldest_age = self
                 .order
                 .first_key_value()
                 .and_then(|(_, oldest_key)| self.entries.get(oldest_key))
-                .is_some_and(|entry| now.saturating_duration_since(entry.last_used) >= min_age);
-            if !oldest_stale {
-                return RecordOutcome::Full;
+                .map_or(Duration::ZERO, |entry| {
+                    now.saturating_duration_since(entry.last_used)
+                });
+            if oldest_age < min_age {
+                let retry_after = (!std::mem::replace(&mut self.retry_scheduled, true))
+                    .then(|| min_age - oldest_age);
+                return RecordOutcome::Full { retry_after };
             }
             let Some((_, oldest_key)) = self.order.pop_first() else {
                 break;
@@ -341,6 +346,23 @@ impl CachedPluginImages {
             MIN_IMAGE_EVICT_AGE,
         )
     }
+}
+
+fn schedule_full_cache_retry(owner: String, retry_after: Duration, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(retry_after).await;
+        cx.update(|cx| {
+            if let Some(cache) = cx
+                .default_global::<CachedPluginImages>()
+                .by_owner
+                .get_mut(&owner)
+            {
+                cache.retry_scheduled = false;
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 pub(super) fn release_owner_assets(owner: &str, cx: &mut App) {
@@ -556,9 +578,14 @@ fn custom_source(owner: String, source: PluginImageSource) -> ImageSource {
             }
             window.use_asset::<PluginImageAsset>(&source, cx)
         }
-        RecordOutcome::Full => Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
-            "plugin image cache limit reached"
-        ))))),
+        RecordOutcome::Full { retry_after } => {
+            if let Some(retry_after) = retry_after {
+                schedule_full_cache_retry(owner.clone(), retry_after, cx);
+            }
+            Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
+                "plugin image cache limit reached"
+            )))))
+        }
     }))
 }
 
@@ -770,7 +797,11 @@ mod tests {
         ));
         assert!(matches!(
             cache.record(&src3, 2, t0 + Duration::from_millis(500), min_age),
-            RecordOutcome::Full
+            RecordOutcome::Full { retry_after: Some(wait) } if wait == Duration::from_millis(1500)
+        ));
+        assert!(matches!(
+            cache.record(&src3, 2, t0 + Duration::from_millis(600), min_age),
+            RecordOutcome::Full { retry_after: None }
         ));
 
         let t_later = t0 + Duration::from_secs(3);
@@ -783,7 +814,7 @@ mod tests {
                 assert_eq!(evicted.len(), 1);
                 assert!(evicted[0] == handle1);
             }
-            RecordOutcome::Full => panic!("expected stale image eviction"),
+            RecordOutcome::Full { .. } => panic!("expected stale image eviction"),
         }
     }
 }
