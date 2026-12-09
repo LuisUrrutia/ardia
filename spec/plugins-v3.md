@@ -88,11 +88,11 @@ Styles.
 | `ardia/storage` | Per-profile or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. Local-only and excluded from Ardia Sync by default. |
 | `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3.<id>`, a name no manifest 2 plugin can take; in memory for hidden and scratch instances. |
 | `ardia/clipboard` | `readText`, `writeText`; a private clipboard for hidden and scratch instances. |
-| `ardia/worker` | `start(module)`, `post`, `terminate`; event `message`. Workers run with a 512 MB heap, 10 s turn budget, 16 MB messages, and full access to the plugin's non-UI host modules alongside `ardia/worker/self`. |
+| `ardia/worker` | `start(module)`, `post`, `terminate`; event `message`. Workers run with a 512 MB heap, 10 s turn budget, and 16 MB messages, and can import `ardia/worker/self`, `ardia/storage`, `ardia/process`, `ardia/fs`, `ardia/net`, `ardia/secrets`, `ardia/clipboard`, `ardia/tabs`, `ardia/browser`, `ardia/state`, and `ardia/engine` (each gated by the plugin's declared capabilities; `ardia/cdp`, `ardia/theme`, `ardia/shortcuts`, and `ardia/chrome` run on the main plugin VM). |
 | `ardia/state` | `snapshot({ include })`, `windowLayout(windowId?)`, `eventsSince(cursor?, { limit, types })`, `latestCursor()`, `apiVersion()`; events `changed`, `historyDeleted`, `profileDeleted`. Exposes full browser state (windows, tabs, groups, folders, splits, profiles, settings, bookmarks, history, downloads, closed tabs) filtered by the Private Windows grant, plus a durable host-maintained event journal (`<data>/PluginsV3/event-journal.jsonl`, non-private windows only) for catch-up across plugin restarts, crashes, hot reloads, and Safe Mode. Clearing a profile's history or deleting a profile purges prior `navigation` entries for that profile from the journal. |
 | `ardia/engine` | `call(service, args, { profile })`, `profiles()`. Calls Ardia's Chromium and WebKit engine services directly when the Engine Services grant is on. |
 | `ardia/tabs` | `active`, `list`, `open`, `activate`, `close`, `navigate`, `restoreLayout`; events `activeChanged`, `opened`, `updated`, `closed`, with full tab metadata (pin kind, home URL, group, split, order, favicon, audio, mute, discard, back/forward, unread count). |
-| `ardia/browser` | `call(method, params)` across Ardia's full control catalog, `methods()`, `windows()`. Page-reading methods (`tabs.snapshot`, `tabs.waitSettled`, `devtools.*`) require `cdp`. |
+| `ardia/browser` | `call(method, params)` across Ardia's control catalog, `methods()`, `windows()`. Page-reading/driving methods (`tabs.snapshot`, `tabs.pageDelta`, `tabs.networkDelta`, `tabs.act`, `tabs.waitSettled`, `tabs.hitTest`, `tabs.click`, `tabs.screenshot`, `tabs.diagnostics`, `tabs.input`, `tabs.setInterceptors`, `tabs.getInterceptors`, `tabs.answerDialog`, `offscreen`, `devtools.*`) require `cdp`, `extensions.*` requires `extensions`, `downloads.open`/`downloads.reveal` require `process`, and `files.*`, `passwords.*`, `autofill.*`, `permissions.*`, and `test.*` are excluded. |
 | `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. |
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
 | `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
@@ -104,8 +104,11 @@ Styles.
 - `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `requestAnimationFrame`,
   `cancelAnimationFrame`, and `performance.now()` are built into the JS runtime and wake the worker
   thread cleanly without polling when idle.
-- `<img src="..." />` accepts bundled relative paths, `http(s)://` URLs, `file://` / local paths,
-  and `data:image/*;base64,...` inline images.
+- `<img src="..." />` accepts bundled relative paths, `data:<mime>;base64,...` inline images up to
+  16 MiB (`image/png`, `image/jpeg`, `image/jpg`, `image/webp`, `image/gif`, `image/svg+xml`,
+  `image/bmp`, `image/x-icon`, `image/vnd.microsoft.icon`, `image/ico`), `http(s)://` URLs (gated
+  by `capabilities.net` and any declared host allow-list), and `file://` / local paths (gated by
+  `capabilities.fs` or `ardiaData` and the protected-path guard).
 - Standard native widgets in `ardia/widgets`: `TextInput`, `LiquidGlass`, `VirtualList`, `Markdown`,
   `TabViewport`, `NativeSlot`, `DockArea`, `WebView`, `Canvas`, `Favicon`, `Modal`, and `Animated`.
 - `<Animated>` interpolates `x`, `y`, `width`, `height`, `opacity`, and `radius` (`linear`,

@@ -32,15 +32,84 @@ pub const CONTROL_METHODS: &[&str] = &[
     "bookmarks.tree",
     "history.search",
 ];
-pub const PAGE_METHODS: &[&str] = &["tabs.snapshot", "tabs.waitSettled"];
+pub const PAGE_METHODS: &[&str] = &[
+    "tabs.snapshot",
+    "tabs.pageDelta",
+    "tabs.networkDelta",
+    "tabs.act",
+    "tabs.waitSettled",
+    "tabs.hitTest",
+    "tabs.click",
+    "tabs.screenshot",
+    "tabs.diagnostics",
+    "tabs.input",
+    "tabs.setInterceptors",
+    "tabs.getInterceptors",
+    "tabs.answerDialog",
+    "offscreen",
+];
+
+fn is_disallowed_method(method: &str) -> bool {
+    method.starts_with("files.")
+        || method.starts_with("passwords.")
+        || method.starts_with("autofill.")
+        || method.starts_with("permissions.")
+        || method.starts_with("test.")
+}
+
+fn is_page_method(method: &str) -> bool {
+    PAGE_METHODS.contains(&method) || method.starts_with("devtools.")
+}
 
 pub fn call_refusal(method: &str, cdp: bool) -> Option<String> {
+    let caps = crate::plugins::v3::capabilities::Capabilities {
+        cdp,
+        extensions: true,
+        process: Some(Vec::new()),
+        ..Default::default()
+    };
+    call_refusal_for(method, &caps)
+}
+
+pub fn call_refusal_for(
+    method: &str,
+    caps: &crate::plugins::v3::capabilities::Capabilities,
+) -> Option<String> {
+    if is_disallowed_method(method) {
+        return Some(format!("plugins can't call {method}"));
+    }
     if !CONTROL_METHODS.contains(&method) && crate::control_ops::table::find(method).is_none() {
         return Some(format!("{method} isn't a known control method"));
     }
-    let needs_cdp = PAGE_METHODS.contains(&method) || method.starts_with("devtools.");
-    (needs_cdp && !cdp)
-        .then(|| format!("{method} reads page contents, so the plugin must ask for cdp"))
+    if is_page_method(method) && !caps.cdp {
+        return Some(format!(
+            "{method} reads or drives page contents, so the plugin must ask for cdp"
+        ));
+    }
+    if method.starts_with("extensions.") && !caps.extensions {
+        return Some(format!(
+            "{method} manages browser extensions, so the plugin must ask for extensions"
+        ));
+    }
+    if matches!(method, "downloads.open" | "downloads.reveal") && caps.process.is_none() {
+        return Some(format!(
+            "{method} opens local files, so the plugin must ask for process"
+        ));
+    }
+    None
+}
+
+fn checked_profile(raw: Option<&str>, private_windows: bool) -> Result<Option<ProfileId>, String> {
+    let Some(raw) = raw.filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let profile = ProfileId::new(raw);
+    if !private_windows && profile.is_incognito() {
+        return Err(
+            "plugins can't target a private profile without the privateWindows grant".into(),
+        );
+    }
+    Ok(Some(profile))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -542,11 +611,10 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                         None => focused_window(&state, ctx.effective.private_windows)
                             .ok_or("there's no browser window open")?,
                     };
-                    let profile = options
-                        .get("profile")
-                        .and_then(Value::as_str)
-                        .filter(|p| !p.is_empty())
-                        .map(ProfileId::new);
+                    let profile = checked_profile(
+                        options.get("profile").and_then(Value::as_str),
+                        ctx.effective.private_windows,
+                    )?;
                     let index = options
                         .get("index")
                         .and_then(Value::as_u64)
@@ -648,11 +716,10 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                         None => focused_window(&state, ctx.effective.private_windows)
                             .ok_or("there's no browser window open")?,
                     };
-                    let default_profile = options
-                        .get("profile")
-                        .and_then(Value::as_str)
-                        .filter(|p| !p.is_empty())
-                        .map(ProfileId::new);
+                    let default_profile = checked_profile(
+                        options.get("profile").and_then(Value::as_str),
+                        ctx.effective.private_windows,
+                    )?;
                     let close_others = options
                         .get("closeOthers")
                         .and_then(Value::as_bool)
@@ -683,12 +750,11 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                             plugin_openable_url(raw_url)?
                         };
                         let pin = parse_pin(entry.get("pin"));
-                        let profile = entry
-                            .get("profile")
-                            .and_then(Value::as_str)
-                            .filter(|p| !p.is_empty())
-                            .map(ProfileId::new)
-                            .or_else(|| default_profile.clone());
+                        let profile = checked_profile(
+                            entry.get("profile").and_then(Value::as_str),
+                            ctx.effective.private_windows,
+                        )?
+                        .or_else(|| default_profile.clone());
                         let tab = ctx.env.dispatch(Action::NewTab {
                             window: window.clone(),
                             tab: NewTab {
@@ -727,14 +793,31 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
         .event("closed", "{ id: string }")
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_browser_call(
     method: &str,
-    mut params: Value,
+    params: Value,
     state: Option<&BrowserState>,
     cdp: bool,
     private_windows: bool,
 ) -> Result<Value, String> {
-    if let Some(refusal) = call_refusal(method, cdp) {
+    let caps = crate::plugins::v3::capabilities::Capabilities {
+        cdp,
+        extensions: true,
+        process: Some(Vec::new()),
+        ..Default::default()
+    };
+    prepare_browser_call_for(method, params, state, &caps, private_windows)
+}
+
+pub(crate) fn prepare_browser_call_for(
+    method: &str,
+    mut params: Value,
+    state: Option<&BrowserState>,
+    caps: &crate::plugins::v3::capabilities::Capabilities,
+    private_windows: bool,
+) -> Result<Value, String> {
+    if let Some(refusal) = call_refusal_for(method, caps) {
         return Err(refusal);
     }
     if matches!(method, "windows.get" | "windows.focus") {
@@ -757,27 +840,33 @@ pub(crate) fn prepare_browser_call(
             }
         }
     }
-    if !private_windows
-        && method.starts_with("tabs.")
-        && let Some(state) = state
-    {
+    if !private_windows {
         if let Some(raw) = params
-            .get("window")
-            .or_else(|| params.get("windowId"))
+            .get("profile")
+            .or_else(|| params.get("profileId"))
             .and_then(Value::as_str)
-            && !window_visible(state, &WindowId::new(raw), false)
         {
-            return Err(format!("there's no window {raw}"));
+            checked_profile(Some(raw), false)?;
         }
-        if let Some(raw) = params
-            .get("tab")
-            .or_else(|| params.get("tabId"))
-            .and_then(Value::as_str)
-            && state
-                .tab(raw)
-                .is_some_and(|tab| !window_visible(state, &tab.window_id, false))
-        {
-            return Err(format!("there's no tab {raw}"));
+        if let Some(state) = state {
+            if let Some(raw) = params
+                .get("window")
+                .or_else(|| params.get("windowId"))
+                .and_then(Value::as_str)
+                && !window_visible(state, &WindowId::new(raw), false)
+            {
+                return Err(format!("there's no window {raw}"));
+            }
+            if let Some(raw) = params
+                .get("tab")
+                .or_else(|| params.get("tabId"))
+                .and_then(Value::as_str)
+                && state
+                    .tab(raw)
+                    .is_some_and(|tab| !window_visible(state, &tab.window_id, false))
+            {
+                return Err(format!("there's no tab {raw}"));
+            }
         }
     }
     if method == "tabs.navigate"
@@ -788,7 +877,7 @@ pub(crate) fn prepare_browser_call(
             map.insert("url".into(), Value::String(resolved));
         }
     }
-    if PAGE_METHODS.contains(&method)
+    if is_page_method(method)
         && state.is_some_and(|state| target_tab_is_local_file(state, &params, private_windows))
     {
         return Err("plugins can't read local or privileged tabs".into());
@@ -817,11 +906,11 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     Err(problem) => return responder.reject(problem),
                 };
                 let state = call_ctx.env.state();
-                let params = match prepare_browser_call(
+                let params = match prepare_browser_call_for(
                     &method,
                     args.get(1).cloned().unwrap_or(json!({})),
                     state.as_deref(),
-                    call_ctx.manifest.capabilities.cdp,
+                    &call_ctx.manifest.capabilities,
                     call_ctx.effective.private_windows,
                 ) {
                     Ok(params) => params,
@@ -847,6 +936,7 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                 methods_ctx.audit.record("browser", "methods");
                 Ok(Value::Array(
                     crate::control_ops::table::listed()
+                        .filter(|method| !is_disallowed_method(method.name))
                         .map(|method| {
                             json!({
                                 "name": method.name,
@@ -900,10 +990,52 @@ mod tests {
         assert_eq!(call_refusal("splits.list", false), None);
         assert_eq!(call_refusal("settings.get", false), None);
         for method in PAGE_METHODS {
-            assert!(CONTROL_METHODS.contains(method));
-            assert!(call_refusal(method, false).is_some_and(|why| why.contains("cdp")));
-            assert_eq!(call_refusal(method, true), None);
+            assert!(
+                call_refusal(method, false).is_some_and(|why| why.contains("cdp")),
+                "{method} must require cdp"
+            );
+            assert_eq!(call_refusal(method, true), None, "{method}");
         }
+        for blocked in [
+            "files.armUpload",
+            "files.armDownload",
+            "files.arms",
+            "files.disarm",
+            "passwords.list",
+            "autofill.list",
+            "permissions.respond",
+            "test.pageWindowDrag",
+        ] {
+            assert!(
+                call_refusal(blocked, true).is_some(),
+                "{blocked} must be refused for plugins"
+            );
+        }
+        let browser_only = crate::plugins::v3::capabilities::Capabilities {
+            browser: true,
+            ..Default::default()
+        };
+        assert!(
+            call_refusal_for("extensions.install", &browser_only)
+                .is_some_and(|why| why.contains("extensions"))
+        );
+        assert!(
+            call_refusal_for("downloads.open", &browser_only)
+                .is_some_and(|why| why.contains("process"))
+        );
+        let incog = ProfileId::incognito(&WindowId::new("w1"), &ProfileId::default_profile());
+        assert!(checked_profile(Some(incog.as_str()), false).is_err());
+        assert!(checked_profile(Some(incog.as_str()), true).is_ok());
+        assert!(
+            prepare_browser_call_for(
+                "history.search",
+                json!({ "profile": incog.as_str() }),
+                None,
+                &browser_only,
+                false,
+            )
+            .is_err()
+        );
         assert!(
             call_refusal("eval_command", true)
                 .is_some_and(|why| why.contains("known control method"))

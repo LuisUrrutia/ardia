@@ -288,8 +288,9 @@ impl Manager {
         let journal = Arc::clone(&self.journal);
         let data_dir = self.config.data_dir.clone();
         let weak = Arc::downgrade(self);
-        let guard = self.env.watch(Box::new(move |state| {
-            let deleted_profiles = journal.observe(&state);
+        let guard = self.env.watch_updates(Box::new(move |update| {
+            let deleted_profiles =
+                journal.observe_update(&update.state, &update.history_deleted_profiles);
             for profile in deleted_profiles {
                 if let Some(manager) = weak.upgrade() {
                     manager.drop_profile_stores(&profile);
@@ -522,6 +523,7 @@ impl Manager {
         });
         let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(dir.clone())))
             .widgets(Arc::new(widgets))
+            .image_policy(image_policy(&ctx))
             .carry(crate::counted::stamp, crate::counted::deliver_stamped);
         config.thread_name = format!("ardia-plugin-{id}");
         let started_palette = self.palette.read().clone();
@@ -654,6 +656,83 @@ impl Manager {
     }
 }
 
+fn net_host_matches(host: &str, declared: &str) -> bool {
+    let trimmed = declared.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let pattern = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = pattern.split('/').next().unwrap_or("");
+    let host_part = if authority.starts_with('[') {
+        authority
+            .split_once(']')
+            .map_or(authority, |(bracketed, _)| {
+                bracketed.trim_start_matches('[')
+            })
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host_part.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = host_part.strip_prefix("*.") {
+        let lower_host = host.to_ascii_lowercase();
+        let lower_suffix = suffix.to_ascii_lowercase();
+        lower_host == lower_suffix
+            || (lower_host.ends_with(&lower_suffix)
+                && lower_host
+                    .as_bytes()
+                    .get(lower_host.len().saturating_sub(lower_suffix.len() + 1))
+                    == Some(&b'.'))
+    } else {
+        host.eq_ignore_ascii_case(host_part)
+    }
+}
+
+pub(super) fn image_policy(ctx: &PluginCtx) -> ardia_shell::ImagePolicy {
+    let net_hosts = ctx.manifest.capabilities.net.clone();
+    let allow_fs = ctx.manifest.capabilities.fs.is_some() || ctx.effective.ardia_data;
+    let allow_ardia_data = ctx.effective.ardia_data;
+    let storage_dir = ctx.storage_dir.clone();
+    let plugin_dir = ctx.dir.clone();
+    let config_dir = ctx.config_dir.clone();
+    Arc::new(move |kind| match kind {
+        ardia_shell::ImageKind::Asset(_) | ardia_shell::ImageKind::Inline(_) => true,
+        ardia_shell::ImageKind::Uri(uri) => {
+            let Some(allowed) = net_hosts.as_ref() else {
+                return false;
+            };
+            let Ok(parsed) = url::Url::parse(uri.as_ref()) else {
+                return false;
+            };
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return false;
+            }
+            if allowed.is_empty() {
+                return true;
+            }
+            parsed
+                .host_str()
+                .is_some_and(|host| allowed.iter().any(|entry| net_host_matches(host, entry)))
+        }
+        ardia_shell::ImageKind::File(path) => {
+            if !allow_fs {
+                return false;
+            }
+            let roots = host::fs_guard::ProtectedRoots {
+                storage_dir: &storage_dir,
+                plugin_dir: &plugin_dir,
+                config_dir: &config_dir,
+                allow_ardia_data,
+            };
+            host::fs_guard::path_refusal(path, &roots).is_ok()
+        }
+    })
+}
+
 fn still_approved(found: &Found, running: &Running, grants: Option<&grants::Grants>) -> bool {
     found.source == running.source
         && found.dir == running.dir
@@ -661,4 +740,26 @@ fn still_approved(found: &Found, running: &Running, grants: Option<&grants::Gran
             manifest.capability_hash() == running.ctx.manifest.capability_hash()
                 && grants.is_some_and(|grants| grants::effective(manifest, grants).enabled)
         })
+}
+
+#[cfg(test)]
+mod image_policy_tests {
+    use super::*;
+
+    #[test]
+    fn net_host_matcher_honors_exact_wildcard_and_origin_entries() {
+        assert!(net_host_matches("cdn.example.com", "cdn.example.com"));
+        assert!(net_host_matches(
+            "CDN.EXAMPLE.COM",
+            "https://cdn.example.com/assets"
+        ));
+        assert!(net_host_matches("img.cdn.example.com", "*.cdn.example.com"));
+        assert!(net_host_matches("cdn.example.com", "*.cdn.example.com"));
+        assert!(!net_host_matches(
+            "evilcdn.example.com",
+            "*.cdn.example.com"
+        ));
+        assert!(!net_host_matches("127.0.0.1", "cdn.example.com"));
+        assert!(net_host_matches("anything.example", "*"));
+    }
 }

@@ -522,6 +522,7 @@ pub struct RuntimeConfig {
     pub sources: Arc<dyn ModuleSource>,
     pub host_modules: Vec<HostModule>,
     pub widgets: Arc<NativeWidgetRegistry>,
+    pub image_policy: Option<crate::materialize::ImagePolicy>,
     pub thread_name: String,
     pub diagnostics: Arc<Diagnostics>,
     carry: Option<Carry>,
@@ -535,6 +536,7 @@ impl RuntimeConfig {
             sources,
             host_modules: Vec::new(),
             widgets: Arc::new(NativeWidgetRegistry::new()),
+            image_policy: None,
             thread_name: "ardia-shell".to_owned(),
             diagnostics: Arc::new(Diagnostics::new()),
             carry: None,
@@ -576,6 +578,11 @@ impl RuntimeConfig {
         self.palette = Arc::new(palette);
         self
     }
+
+    pub fn image_policy(mut self, policy: crate::materialize::ImagePolicy) -> Self {
+        self.image_policy = Some(policy);
+        self
+    }
 }
 
 struct Inner {
@@ -584,6 +591,7 @@ struct Inner {
     next_seq: Arc<AtomicU64>,
     stats: Arc<RuntimeStats>,
     widgets: Arc<NativeWidgetRegistry>,
+    image_policy: Option<crate::materialize::ImagePolicy>,
     host: Arc<HostRegistry>,
     palette: RwLock<Arc<ThemePalette>>,
     next_view: AtomicU64,
@@ -680,6 +688,7 @@ impl ShellRuntime {
                 next_seq: Arc::new(AtomicU64::new(0)),
                 stats,
                 widgets: config.widgets,
+                image_policy: config.image_policy,
                 host,
                 palette: RwLock::new(config.palette),
                 next_view: AtomicU64::new(1),
@@ -707,6 +716,10 @@ impl ShellRuntime {
 
     pub fn widgets(&self) -> &Arc<NativeWidgetRegistry> {
         &self.inner.widgets
+    }
+
+    pub fn image_policy(&self) -> Option<&crate::materialize::ImagePolicy> {
+        self.inner.image_policy.as_ref()
     }
 
     pub fn host(&self) -> &Arc<HostRegistry> {

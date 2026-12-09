@@ -389,6 +389,7 @@ impl StateWatch {
     fn diff(
         &mut self,
         state: &Arc<BrowserState>,
+        history_deleted_profiles: &[ProfileId],
         private_windows: bool,
     ) -> Vec<(&'static str, Value)> {
         let Some(previous) = self.last.replace(Arc::clone(state)) else {
@@ -440,7 +441,32 @@ impl StateWatch {
                     changed_windows.push(id.to_string());
                 }
             }
-            topics.push("windows");
+            let removed_visible_window = previous.windows.keys().any(|id| {
+                window_visible(&previous, id, private_windows) && !state.windows.contains_key(id)
+            });
+            let visible_order_changed = !previous
+                .window_order
+                .iter()
+                .filter(|id| window_visible(&previous, id, private_windows))
+                .eq(state
+                    .window_order
+                    .iter()
+                    .filter(|id| window_visible(state, id, private_windows)));
+            let visible_focus_changed = !previous
+                .focus_order
+                .iter()
+                .filter(|id| window_visible(&previous, id, private_windows))
+                .eq(state
+                    .focus_order
+                    .iter()
+                    .filter(|id| window_visible(state, id, private_windows)));
+            if !changed_windows.is_empty()
+                || removed_visible_window
+                || visible_order_changed
+                || visible_focus_changed
+            {
+                topics.push("windows");
+            }
         }
         let groups_changed = !Arc::ptr_eq(&previous.groups, &state.groups);
         if groups_changed {
@@ -459,7 +485,8 @@ impl StateWatch {
         if settings_changed {
             topics.push("settings");
         }
-        let history_changed = !Arc::ptr_eq(&previous.history, &state.history);
+        let history_changed =
+            !Arc::ptr_eq(&previous.history, &state.history) || !history_deleted_profiles.is_empty();
         if history_changed {
             topics.push("history");
         }
@@ -495,7 +522,33 @@ impl StateWatch {
             ));
         }
         if history_changed {
+            let mut emitted_engine: BTreeSet<String> = BTreeSet::new();
+            for profile in history_deleted_profiles {
+                if !private_windows && profile.is_incognito() {
+                    continue;
+                }
+                let engine = state.engine_profile(profile);
+                if emitted_engine.insert(engine.clone()) {
+                    let before = self.history_counts.get(&engine).copied().unwrap_or(0);
+                    let now = state
+                        .history
+                        .get(&engine)
+                        .map_or(0, |history| history.len());
+                    events.push((
+                        "historyDeleted",
+                        json!({
+                            "profile": engine,
+                            "beforeCount": before,
+                            "afterCount": now,
+                            "cleared": now == 0,
+                        }),
+                    ));
+                }
+            }
             for (profile, history) in state.history.iter() {
+                if emitted_engine.contains(profile) {
+                    continue;
+                }
                 let before = self.history_counts.get(profile).copied().unwrap_or(0);
                 let now = history.len();
                 if now < before {
@@ -511,6 +564,9 @@ impl StateWatch {
                 }
             }
             for (profile, before) in &self.history_counts {
+                if emitted_engine.contains(profile) {
+                    continue;
+                }
                 if *before > 0 && !state.history.contains_key(profile) {
                     events.push((
                         "historyDeleted",
@@ -552,14 +608,18 @@ fn watch_state(ctx: &Arc<PluginCtx>) {
         watch.lock().prime(&state, private_windows);
     }
     let weak: Weak<PluginCtx> = Arc::downgrade(ctx);
-    let guard = ctx.env.watch(Box::new(move |state| {
+    let guard = ctx.env.watch_updates(Box::new(move |update| {
         let Some(ctx) = weak.upgrade() else {
             return;
         };
         if !ctx.alive() {
             return;
         }
-        let events = watch.lock().diff(&state, private_windows);
+        let events = watch.lock().diff(
+            &update.state,
+            &update.history_deleted_profiles,
+            private_windows,
+        );
         for (name, payload) in events {
             ctx.emit(MODULE, name, &payload);
         }
@@ -801,5 +861,71 @@ mod tests {
         assert_eq!(granted["closed"]["tabs"].as_array().unwrap().len(), 2);
         assert_eq!(granted["closed"]["windows"].as_array().unwrap().len(), 1);
         assert_eq!(granted["closed"]["groups"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn incognito_only_focus_changes_do_not_notify_non_private_watchers() {
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::default(),
+            ardia_state::IdGen::with_launch("state-watch-incog"),
+        );
+        let profile = ProfileId::default_profile();
+        store
+            .dispatch(ardia_state::Action::CreateProfileAs {
+                id: profile.clone(),
+                name: "Default".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+        let _public = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(profile),
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let incog_a = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let incog_b = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let mut restricted = StateWatch::default();
+        let mut private_ok = StateWatch::default();
+        let snap = store.snapshot();
+        restricted.prime(&snap, false);
+        private_ok.prime(&snap, true);
+
+        store
+            .dispatch(ardia_state::Action::FocusWindow { window: incog_a })
+            .unwrap();
+        let snap_a = store.snapshot();
+        assert!(restricted.diff(&snap_a, &[], false).is_empty());
+        assert!(!private_ok.diff(&snap_a, &[], true).is_empty());
+
+        store
+            .dispatch(ardia_state::Action::FocusWindow { window: incog_b })
+            .unwrap();
+        let snap_b = store.snapshot();
+        assert!(restricted.diff(&snap_b, &[], false).is_empty());
+        assert!(!private_ok.diff(&snap_b, &[], true).is_empty());
     }
 }

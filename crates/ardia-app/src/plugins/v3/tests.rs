@@ -57,6 +57,19 @@ impl V3Env for StoreEnv {
         Some(Box::new(subscription))
     }
 
+    fn watch_updates(&self, changed: super::env::UpdateWatcher) -> Option<Guard> {
+        let subscription = self.store.subscribe(
+            ardia_state::Interest::Topics(ardia_state::Topics::ALL),
+            move |update| {
+                changed(super::env::StateUpdate {
+                    state: Arc::clone(&update.state),
+                    history_deleted_profiles: update.changes.history_deleted_profiles.clone(),
+                });
+            },
+        );
+        Some(Box::new(subscription))
+    }
+
     fn dispatch(&self, action: Action) -> Result<Option<TabId>, String> {
         self.store
             .dispatch(action)
