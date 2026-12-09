@@ -544,12 +544,18 @@ fn a_toast_shown_under_the_open_bar_stays_put_when_the_bar_closes(cx: &mut TestA
 #[gpui::test]
 fn a_hint_under_the_open_bar_clears_it_while_another_toast_shows(cx: &mut TestAppContext) {
     let b = H::open(cx);
-    b.push_toast(cx, mk_toast(1, "Before", 0, None));
+    let before = crate::popovers::toast::next_toast_id();
+    b.push_toast(cx, mk_toast(before, "Before", 0, None));
     b.redraw(cx);
     let at_rest = b.rect(cx, "toast-slot:0");
     b.keys(cx, "cmd-l");
     b.keys(cx, "cmd-c");
     assert_eq!(shortcut_hints(&b).len(), 1);
+    assert_eq!(
+        b.toasts().len(),
+        2,
+        "the hint joins the toast already showing"
+    );
     b.redraw(cx);
     assert_eq!(
         b.rect(cx, "toast-slot:0"),
