@@ -500,6 +500,19 @@ pub struct MetalRenderer {
     frame_tap: Option<frame_tap::FrameTap>,
 }
 
+#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+pub fn wait_until_rendered(frame: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<()> {
+    frame.waitUntilCompleted();
+    let status = frame.status();
+    if status != MTLCommandBufferStatus::Completed {
+        anyhow::bail!(
+            "the GPU did not render the frame: {status:?}, {:?}",
+            frame.error()
+        );
+    }
+    Ok(())
+}
+
 impl MetalRenderer {
     /// Creates a new MetalRenderer with a CAMetalLayer for window-based rendering.
     pub fn new(
@@ -1348,14 +1361,7 @@ impl MetalRenderer {
         }
 
         command_buffer.commit();
-        command_buffer.waitUntilCompleted();
-        let status = command_buffer.status();
-        if status != MTLCommandBufferStatus::Completed {
-            anyhow::bail!(
-                "the GPU did not render the offscreen frame: {status:?}, {:?}",
-                command_buffer.error()
-            );
-        }
+        wait_until_rendered(&command_buffer).context("rendering the offscreen frame")?;
 
         Ok(target_texture)
     }
@@ -2952,8 +2958,10 @@ mod tests {
     };
     use objc2_foundation::{NSObject, NSObjectProtocol};
 
-    fn finished(frame: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>) -> bool {
-        frame.inspect(|frame| frame.waitUntilCompleted()).is_some()
+    fn finished(frame: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>) -> Result<bool> {
+        frame.map_or(Ok(false), |frame| {
+            wait_until_rendered(&frame).map(|()| true)
+        })
     }
 
     fn scaled_bounds(x: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
@@ -3014,8 +3022,8 @@ mod tests {
         renderer.set_deep_color(false)?;
         renderer
             .draw(&scene)
-            .context("the supplied drawable draws")?
-            .waitUntilCompleted();
+            .context("the supplied drawable draws")
+            .and_then(|frame| wait_until_rendered(&frame))?;
         assert!(
             renderer.presented_stale_format(),
             "the glow's last deep color drawable still showed after the switch to 8-bit"
@@ -3026,8 +3034,8 @@ mod tests {
         renderer.set_frame_drawable(Some(replacement));
         renderer
             .draw(&scene)
-            .context("the 8-bit replacement drawable draws")?
-            .waitUntilCompleted();
+            .context("the 8-bit replacement drawable draws")
+            .and_then(|frame| wait_until_rendered(&frame))?;
         assert!(!renderer.presented_stale_format());
         Ok(())
     }
@@ -4234,7 +4242,7 @@ mod tests {
     fn draw_reports_whether_it_submitted_a_frame() -> Result<()> {
         let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
         renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
-        assert!(finished(renderer.draw(&Scene::default())));
+        assert!(finished(renderer.draw(&Scene::default()))?);
 
         let bounds = scaled_bounds(0., 16., 16.);
         let mut scene = Scene::default();
@@ -4277,7 +4285,7 @@ mod tests {
             triangle: None,
         });
         glass.finish();
-        assert!(finished(renderer.draw(&glass)));
+        assert!(finished(renderer.draw(&glass))?);
         let is_opaque = |renderer: &MetalRenderer| renderer.layer().unwrap().isOpaque();
         assert!(!is_opaque(&renderer), "glass shows through the layer");
 
@@ -4295,7 +4303,7 @@ mod tests {
             "the glass frame is still on screen, so the layer stays translucent"
         );
 
-        assert!(finished(renderer.draw(&Scene::default())));
+        assert!(finished(renderer.draw(&Scene::default()))?);
         assert!(
             is_opaque(&renderer),
             "the frame without glass made it opaque"
@@ -4517,7 +4525,7 @@ mod tests {
             renderer.display_link_mode,
             DisplayLinkMode::Attached { drawable: Some(_) }
         ));
-        assert!(finished(renderer.draw(&Scene::default())));
+        assert!(finished(renderer.draw(&Scene::default()))?);
         assert!(matches!(
             renderer.display_link_mode,
             DisplayLinkMode::Attached { drawable: None }
