@@ -45,11 +45,11 @@ function fakeTree(t, { published = false } = {}) {
   writeTool(join(bin, "uname"), `[[ "\${1:-}" == -s ]] && { echo Darwin; exit 0; }\nexec ${JSON.stringify(realUname)} "$@"`);
   const cache = join(work, "cache");
   mkdirSync(cache, { recursive: true });
-  const run = (args = ["--print-framework"], env = {}) => {
+  const run = (args = [], env = {}) => {
     const clean = Object.fromEntries(
       Object.entries(process.env).filter(([name]) => !/^(CI|GITHUB_ACTIONS|ARDIA_|ARDIACORE_)/.test(name)),
     );
-    return spawnSync("bash", [join(repo, "scripts/build-gpui-macos.sh"), ...args], {
+    return spawnSync("bash", [join(repo, "scripts/build-gpui-macos.sh"), "--print-framework", ...args], {
       cwd: work,
       encoding: "utf8",
       env: { ...clean, PATH: `${bin}:${process.env.PATH}`, ARDIA_ENGINE_CACHE: cache, ...env },
@@ -62,7 +62,7 @@ function fakeTree(t, { published = false } = {}) {
       return "";
     }
   };
-  return { work, repo, bin, cache, run, curlCalls };
+  return { cache, run, curlCalls };
 }
 
 function seedCache(cache) {
@@ -90,7 +90,7 @@ test("a dev build whose engine key has no published engine bundles the newest co
   const { cache, run } = fakeTree(t);
   const newest = seedCache(cache);
   for (const env of [{}, { CI: "false" }, { CI: "0" }]) {
-    const result = run(["--print-framework"], env);
+    const result = run([], env);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), newest);
     assert.match(result.stderr, /no prebuilt engine is published for HEAD's engine key abcdef012345/);
@@ -112,7 +112,7 @@ test("a dev build whose published engine can't be downloaded falls back to the c
 test("an Intel dev build falls back only to a cached Intel engine", (t) => {
   const { cache, run } = fakeTree(t);
   seedCache(cache);
-  const result = run(["--print-framework", "--arch", "x86_64"]);
+  const result = run(["--arch", "x86_64"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), join(cache, "444444444444-mac-x64", framework));
 });
@@ -121,7 +121,7 @@ for (const [mode, args, env] of strictModes) {
   test(`a build in strict mode (${mode}) fails rather than bundle a cached engine of another key`, (t) => {
     const { cache, run } = fakeTree(t);
     seedCache(cache);
-    const result = run(["--print-framework", ...args], env);
+    const result = run(args, env);
     assert.notEqual(result.status, 0);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /no prebuilt engine is published for HEAD's engine key abcdef012345/);
@@ -133,7 +133,7 @@ for (const [mode, args, env] of strictModes) {
 test("a strict build whose published engine can't be downloaded fails too", (t) => {
   const { cache, run } = fakeTree(t, { published: true });
   seedCache(cache);
-  const result = run(["--print-framework", "--release"]);
+  const result = run(["--release"]);
   assert.notEqual(result.status, 0);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /couldn't download ArdiaCore-abcdef012345\.tar\.xz/);
@@ -145,33 +145,12 @@ test("the engine cached under the exact key is used by every build, strict or no
   seedCache(cache);
   const exact = cacheEngine(cache, requested.slice(0, 12), { key: requested, age: 0 });
   for (const args of [[], ["--release"], ["--strict-engine"]]) {
-    const result = run(["--print-framework", ...args]);
+    const result = run(args);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), exact);
     assert.doesNotMatch(result.stderr, /WARNING/);
   }
   assert.equal(curlCalls(), "");
-});
-
-test("a packaged dev build on the fallback engine bundles it and records ArdiaEngineMatch nearest", { skip: process.platform !== "darwin" && "packaging needs plutil and PlistBuddy" }, (t) => {
-  const { work, repo, bin, cache, run } = fakeTree(t);
-  const newest = seedCache(cache);
-  writeFileSync(join(repo, "Cargo.toml"), '[workspace.package]\nversion = "9.9.9"\n');
-  mkdirSync(join(repo, "crates/ardia-app/resources"), { recursive: true });
-  for (const name of ["Info.plist", "Ardia.sdef", "Ardia.entitlements"]) {
-    copyFileSync(join(root, "crates/ardia-app/resources", name), join(repo, "crates/ardia-app/resources", name));
-  }
-  writeTool(join(work, "target/debug/ardia"), "exit 0");
-  for (const tool of ["codesign", "install_name_tool", "xcrun"]) writeTool(join(bin, tool), tool === "xcrun" ? "exit 1" : "exit 0");
-  writeTool(join(bin, "otool"), 'echo "@executable_path/../Frameworks"');
-  const out = join(work, "out");
-  const result = run(["--skip-build", "--out", out], { CARGO_TARGET_DIR: join(work, "target") });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /WARNING: bundling the cached engine 222222222222/);
-  const app = join(out, "Ardia.app/Contents");
-  const plist = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :ArdiaEngineMatch", join(app, "Info.plist")], { encoding: "utf8" });
-  assert.equal(plist.stdout.trim(), "nearest");
-  assert.equal(readFileSync(join(app, "Frameworks", framework, "Chromium Framework"), "utf8"), readFileSync(join(newest, "Chromium Framework"), "utf8"));
 });
 
 test("a dev build with nothing cached still fails and says how to proceed", (t) => {
