@@ -184,7 +184,7 @@ function CorrelationsPage() {
           const active =
             p.mode === mode &&
             (p.mode === "scatter"
-              ? p.x === x && p.y === y
+              ? p.x === x && p.y === y && (p.segment ?? "none") === segment
               : p.mode === "cohorts"
                 ? p.outcome === outcome
                 : p.left === left && p.right === right);
@@ -244,7 +244,7 @@ function ScatterLab({
   const binRows = useMemo(
     () =>
       (data?.bins ?? []).map((b) => ({
-        xMid: Number(b.xMid.toFixed(1)),
+        xMid: b.xMid,
         band: [b.p25, b.p90] as [number, number],
         p25: b.p25,
         p50: b.p50,
@@ -262,6 +262,8 @@ function ScatterLab({
     }
     return [...bySeg.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 6);
   }, [data]);
+
+  const shownPoints = useMemo(() => segmentSeries.reduce((total, [, pts]) => total + pts.length, 0), [segmentSeries]);
 
   return (
     <div className="grid gap-5">
@@ -363,7 +365,7 @@ function ScatterLab({
           <Panel
             title={`${data.x.label} vs ${data.y.label}`}
             description={data.interpretation.summary}
-            action={<span className="text-xs text-muted-foreground">{chartView === "trend" ? "p25–p90 band · p50 curve" : `${data.points.length} sampled`}</span>}
+            action={<span className="text-xs text-muted-foreground">{chartView === "trend" ? "p25–p90 band · p50 curve" : `${shownPoints} sampled`}</span>}
           >
             {data.n < 3 ? (
               <p className="py-12 text-center text-xs text-muted-foreground">Not enough overlapping samples in this range for these two metrics.</p>

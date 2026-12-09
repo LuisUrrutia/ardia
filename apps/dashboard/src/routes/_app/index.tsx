@@ -206,7 +206,7 @@ function OverviewPage() {
               <div className="grid gap-5 xl:grid-cols-2">
                 <Panel
                   title="Retention drivers"
-                  description="Product behaviors correlated with returning 2+ days in this range."
+                  description="Behavior on each user's first active day vs returning within a fixed follow-up window."
                   action={
                     <Link
                       to="/correlations"

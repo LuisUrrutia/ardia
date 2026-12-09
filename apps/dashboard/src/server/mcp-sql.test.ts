@@ -112,6 +112,8 @@ test("system tables and columns named like keywords stay readable", () => {
     "SELECT Settings FROM system.query_log WHERE event_date = today() LIMIT 5",
     'SELECT "Settings" FROM system.processes',
     "SELECT 1 AS format",
+    "SELECT 1 AS format ORDER BY format DESC",
+    "SELECT 1 AS `a;b`",
     "SELECT query, `Settings` FROM system.query_log LIMIT 1",
     "SHOW CREATE TABLE telemetry.otel_logs",
   ];

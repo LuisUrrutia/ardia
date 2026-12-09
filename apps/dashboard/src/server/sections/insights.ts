@@ -1,5 +1,5 @@
 import type { CohortOutcomeId, CorrelationMetricId, SegmentId } from "../../lib/correlations";
-import { windowFor, type RangeKey } from "../../lib/range";
+import { RANGE_LABEL, windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions } from "../../lib/versions";
 import { num, query, recentQueryStats, str } from "../clickhouse";
 import { floorDay } from "../series";
@@ -161,7 +161,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
         tone: "positive",
         headline: `${topRetention.label} on the first active day goes with ${topRetention.lift.toFixed(1)}× the return rate`,
         metric: `${Math.round(topRetention.withRate * 100)}% vs ${Math.round(topRetention.withoutRate * 100)}%`,
-        detail: `${Math.round(topRetention.adoption * 100)}% of opted-in users did this on their first active day in the range and came back on a later day more often than those who didn't.`,
+        detail: `${Math.round(topRetention.adoption * 100)}% of opted-in users did this on their first active day in the range and came back within the same fixed follow-up window more often than those who didn't.`,
         evidence: `${topRetention.withCount.toLocaleString("en-US")} users · adj p = ${topRetention.adjustedP < 0.001 ? "<0.001" : topRetention.adjustedP.toFixed(3)}`,
         to: "/correlations",
         correlate: { mode: "cohorts", outcome: "retained_2d" },
@@ -179,7 +179,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
         headline: `${best.referrer} converts Mac visitors at ${(best.conversionRate * 100).toFixed(1)}%`,
         metric: `${best.liftVsAverage.toFixed(1)}× site avg`,
         detail: `${best.downloads.toLocaleString("en-US")} downloads from ${best.macVisitors.toLocaleString("en-US")} Mac visitors arriving via ${best.referrer}.`,
-        evidence: `Compared across ${referrers.length} top referrers in ${range}`,
+        evidence: `Compared across ${referrers.length} top referrers ${range === "all" ? "since tracking began" : `in the last ${RANGE_LABEL[range]}`}`,
         to: "/site",
       });
     }

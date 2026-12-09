@@ -73,6 +73,8 @@ test("correlations that are not distinguishable from zero never get a strength l
   assert.equal(interpretCorrelation(0.6, 14, 3).strength, "Not significant");
   assert.match(interpretCorrelation(0.6, 14, 3).summary, /adjusted for 3 lags/);
   assert.equal(interpretCorrelation(-0.3, 200).strength, "Mild inverse");
+  assert.match(interpretCorrelation(0.9, 4, 1, "users").summary, /Need at least 10 users \(currently 4\)/);
+  assert.match(interpretCorrelation(0.05, 40, 1, "users").summary, /across 40 users/);
 });
 
 test("retention outcomes check calendar day buckets so 7d allows both 2d and 4d retention", () => {

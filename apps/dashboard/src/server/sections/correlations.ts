@@ -97,7 +97,7 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
          ${ySql.expr} AS y,
          ${seg} AS seg
        FROM ${logs}
-       WHERE ${eventMatch(xSql)} AND ${OTEL_APP_SOURCE} AND ${span}
+       WHERE ${eventMatch(xSql)} AND ${OTEL_APP_SOURCE} AND ${span} AND DistinctId != ''
          AND (${xSql.filter}) AND (${ySql.filter})`
     : `SELECT sample_key, sample_key AS owner, x, y, seg
        FROM (
@@ -145,10 +145,20 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
     ORDER BY cityHash64(sample_key)
     LIMIT 280`;
 
-  const [[statRow], segRows, sampleRows] = await Promise.all([
+  const userLevelSql = `WITH pairs AS (${pairsCte})
+    SELECT seg, corr(ux, uy), count()
+    FROM (SELECT owner, seg, quantile(0.5)(x) AS ux, quantile(0.5)(y) AS uy FROM pairs GROUP BY owner, seg)
+    GROUP BY seg`;
+  const userOverallSql = `WITH pairs AS (${pairsCte})
+    SELECT corr(ux, uy), count()
+    FROM (SELECT owner, quantile(0.5)(x) AS ux, quantile(0.5)(y) AS uy FROM pairs GROUP BY owner)`;
+
+  const [[statRow], segRows, sampleRows, userSegRows, [userRow]] = await Promise.all([
     query(statsSql, signal),
     query(segSql, signal),
     query(sampleSql, signal),
+    sameSample ? query(userLevelSql, signal) : Promise.resolve([] as unknown[][]),
+    sameSample ? query(userOverallSql, signal) : Promise.resolve([[]] as unknown[][]),
   ]);
 
   const n = num(statRow?.[0]);
@@ -200,13 +210,21 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
     };
   });
 
+  const finiteOrNull = (value: unknown) => (value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : null);
+  const userR = sameSample ? finiteOrNull(userRow?.[0]) : r;
+  const userCount = sameSample ? num(userRow?.[1]) : n;
+  const userSegments = new Map(userSegRows.map((row) => [str(row[0]) || "Unknown", { r: finiteOrNull(row[1]), n: num(row[2]) }]));
+
   const segments = segRows.map((row) => {
-    const segR = row[2] !== null && row[2] !== undefined && Number.isFinite(Number(row[2])) ? Number(row[2]) : null;
+    const segR = finiteOrNull(row[2]);
+    const segment = str(row[0]) || "Unknown";
+    const perUser = sameSample ? userSegments.get(segment) : { r: segR, n: num(row[1]) };
     return {
-      segment: str(row[0]) || "Unknown",
+      segment,
       count: num(row[1]),
+      people: num(row[6]),
       r: segR,
-      significant: interpretCorrelation(segR, num(row[6])).significant,
+      significant: interpretCorrelation(perUser?.r ?? null, perUser?.n ?? 0).significant,
       medianX: num(row[3]),
       medianY: num(row[4]),
       p90Y: num(row[5]),
@@ -235,7 +253,8 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
     medianX,
     medianY,
     people,
-    interpretation: interpretCorrelation(r, people),
+    userR,
+    interpretation: sameSample ? interpretCorrelation(userR, userCount, 1, "users (per-user medians)") : interpretCorrelation(r, n, 1, "users"),
     bins,
     segments,
     points,

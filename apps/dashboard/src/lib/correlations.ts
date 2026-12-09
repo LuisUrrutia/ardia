@@ -222,15 +222,15 @@ export type CorrelationInterpretation = {
   significant: boolean;
 };
 
-export function interpretCorrelation(r: number | null, n: number, comparisons = 1): CorrelationInterpretation {
+export function interpretCorrelation(r: number | null, n: number, comparisons = 1, unit = "paired observations"): CorrelationInterpretation {
   if (n < 10) {
-    return { strength: "Insufficient data", direction: "neutral", summary: `Need at least 10 paired observations (currently ${n}).`, pValue: null, significant: false };
+    return { strength: "Insufficient data", direction: "neutral", summary: `Need at least 10 ${unit} (currently ${n}).`, pValue: null, significant: false };
   }
   if (r === null || !Number.isFinite(r)) {
     return {
       strength: "No variance",
       direction: "neutral",
-      summary: `One series is constant across all ${n.toLocaleString("en-US")} paired observations, so Pearson r is undefined.`,
+      summary: `One series is constant across all ${n.toLocaleString("en-US")} ${unit}, so Pearson r is undefined.`,
       pValue: null,
       significant: false,
     };
@@ -241,7 +241,7 @@ export function interpretCorrelation(r: number | null, n: number, comparisons = 
     return {
       strength: "Not significant",
       direction: "neutral",
-      summary: `r = ${r.toFixed(2)} across ${n.toLocaleString("en-US")} observations is not distinguishable from zero (${pText}).`,
+      summary: `r = ${r.toFixed(2)} across ${n.toLocaleString("en-US")} ${unit} is not distinguishable from zero (${pText}).`,
       pValue,
       significant: false,
     };
@@ -252,7 +252,8 @@ export function interpretCorrelation(r: number | null, n: number, comparisons = 
   if (abs >= 0.7) return { ...base, strength: direction === "positive" ? "Strong positive" : "Strong inverse", summary: `High linear relationship (r = ${r.toFixed(2)}, R² = ${(r * r * 100).toFixed(0)}%, ${pText}).` };
   if (abs >= 0.4) return { ...base, strength: direction === "positive" ? "Moderate positive" : "Moderate inverse", summary: `Clear directional trend (r = ${r.toFixed(2)}, R² = ${(r * r * 100).toFixed(0)}%, ${pText}).` };
   if (abs >= 0.2) return { ...base, strength: direction === "positive" ? "Mild positive" : "Mild inverse", summary: `Noticeable signal with variance across users (r = ${r.toFixed(2)}, ${pText}).` };
-  return { ...base, direction: "neutral", strength: "Weak / independent", summary: `Little linear correlation across ${n.toLocaleString("en-US")} samples (r = ${r.toFixed(2)}, ${pText}).` };
+  const weakLabel = direction === "positive" ? "Weak positive" : direction === "negative" ? "Weak inverse" : "Very weak";
+  return { ...base, strength: weakLabel, summary: `Small linear correlation across ${n.toLocaleString("en-US")} ${unit} (r = ${r.toFixed(2)}, ${pText}).` };
 }
 
 export function pearsonWithCount(xs: readonly (number | null)[], ys: readonly (number | null)[]): { r: number | null; n: number } {

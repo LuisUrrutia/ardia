@@ -129,7 +129,7 @@ export function clickhouseConnectionInfo() {
   return {
     configured: Boolean(url || host) && Boolean(serverEnv("CLICKHOUSE_USER") && serverEnv("CLICKHOUSE_PASSWORD")),
     mode,
-    target: host ? `${host}:8123` : url ? safeHost(url) : null,
+    target: url ? safeHost(url) : host ? `${host}:8123` : null,
     user: serverEnv("CLICKHOUSE_USER") ?? null,
   };
 }
@@ -165,7 +165,12 @@ async function executeRaw(
     signal: combined,
   });
   if (!res.ok) {
-    const text = await res.text();
+    let text = "";
+    try {
+      text = await readCappedText(res.body, 64 * 1024, "ClickHouse error body too large");
+    } catch {
+      text = `HTTP ${res.status} error response exceeded 64 KB`;
+    }
     if (/^\s*</.test(text)) throw new Error(`ClickHouse is unavailable right now (HTTP ${res.status}).`);
     const code = /Code: (\d+)/.exec(text)?.[1];
     if (code === "159") throw new Error("ClickHouse took longer than the execution limit on this query, so it was stopped.");

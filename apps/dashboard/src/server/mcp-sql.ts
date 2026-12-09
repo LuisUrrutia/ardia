@@ -161,7 +161,8 @@ function stripCommentsAndStrings(input: string): Stripped {
   if (quote) return refused("Unterminated quoted string or identifier");
   const trimEnd = (text: string) => text.trim().replace(/;+\s*$/, "");
   const trimmedUnquoted = trimEnd(unquoted);
-  return { unquoted: trimmedUnquoted, bare: trimEnd(bare), clean: trimEnd(clean), hasSemicolonInside: trimmedUnquoted.includes(";") };
+  const trimmedBare = trimEnd(bare);
+  return { unquoted: trimmedUnquoted, bare: trimmedBare, clean: trimEnd(clean), hasSemicolonInside: trimmedBare.includes(";") };
 }
 
 const forbiddenKeyword = (kw: string) => `Forbidden SQL keyword: ${kw}. If it is a column or alias name, quote it with backticks`;
@@ -186,7 +187,7 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (/\bSETTINGS\s+[A-Za-z_][A-Za-z0-9_]*\s*=/i.test(unquoted)) {
     return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };
   }
-  if (/(?<!\bAS\s+)\bFORMAT(\s+[A-Za-z_][A-Za-z0-9_]*)?\s*$/i.test(bare) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
+  if (/(?<!\b(?:AS|BY)\s+)(?<!,\s*)\bFORMAT(?:\s+(?!(?:ASC|DESC|NULLS)\b)[A-Za-z_][A-Za-z0-9_]*)?\s*$/i.test(bare) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
     return { ok: false, error: "Omit FORMAT and INTO OUTFILE clauses; results are returned as structured JSON" };
   }
   const isShowCreate = /^\s*SHOW\s+CREATE\b/i.test(bare);

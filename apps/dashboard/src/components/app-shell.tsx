@@ -355,8 +355,8 @@ export function AppShell({ email, children }: { email: string; children: ReactNo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        if (document.querySelector(OTHER_OPEN_DIALOG)) return;
         e.preventDefault();
+        if (document.querySelector(OTHER_OPEN_DIALOG)) return;
         setPaletteOpen((v) => !v);
       }
     };
