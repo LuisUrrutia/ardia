@@ -31,6 +31,7 @@ pub enum Failure {
     NoService(String),
     Locked,
     TooLarge,
+    Lost(String),
     Failed(String),
 }
 
@@ -40,6 +41,9 @@ impl Failure {
             Failure::NoService(_) => "No Secret Service is running, so Ardia can't keep secrets. Start GNOME Keyring, KWallet or another Secret Service, then try again.".into(),
             Failure::Locked => "The keyring stayed locked. Unlock it, then try again.".into(),
             Failure::TooLarge => "The keyring holds a secret too large for Ardia to read.".into(),
+            Failure::Lost(detail) => {
+                format!("The keyring dropped Ardia's connection, so try again: {detail}")
+            }
             Failure::Failed(detail) => format!("The keyring refused: {detail}"),
         }
     }
@@ -82,17 +86,44 @@ pub fn connect_failure(error: oo7::dbus::Error) -> Failure {
     }
 }
 
-pub fn failure_of(error: oo7::dbus::Error) -> Failure {
+fn lost(error: &oo7::zbus::Error) -> bool {
     match error {
-        oo7::dbus::Error::Dismissed => Failure::Locked,
-        oo7::dbus::Error::Service(ServiceError::IsLocked(_)) => Failure::Locked,
+        oo7::zbus::Error::InputOutput(io) => io.kind() != std::io::ErrorKind::TimedOut,
+        oo7::zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.NoReply"
+                | "org.freedesktop.DBus.Error.Disconnected"
+                | "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.Secret.Error.NoSession"
+        ),
+        oo7::zbus::Error::FDO(fdo) => matches!(
+            **fdo,
+            oo7::zbus::fdo::Error::NoReply(_)
+                | oo7::zbus::fdo::Error::Disconnected(_)
+                | oo7::zbus::fdo::Error::UnknownObject(_)
+        ),
+        _ => false,
+    }
+}
+
+pub fn failure_of(error: oo7::dbus::Error) -> Failure {
+    match &error {
+        oo7::dbus::Error::Dismissed | oo7::dbus::Error::Service(ServiceError::IsLocked(_)) => {
+            Failure::Locked
+        }
         oo7::dbus::Error::ZBus(oo7::zbus::Error::MethodError(name, _, _))
             if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
                 || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" =>
         {
             Failure::NoService(name.to_string())
         }
-        other => Failure::Failed(other.to_string()),
+        oo7::dbus::Error::Service(ServiceError::NoSession(_)) => Failure::Lost(error.to_string()),
+        oo7::dbus::Error::ZBus(inner) | oo7::dbus::Error::Service(ServiceError::ZBus(inner))
+            if lost(inner) =>
+        {
+            Failure::Lost(error.to_string())
+        }
+        _ => Failure::Failed(error.to_string()),
     }
 }
 
@@ -114,6 +145,8 @@ type SharedService = futures::lock::Mutex<Option<Arc<Service>>>;
 
 static SHARED_SERVICE: SharedService = futures::lock::Mutex::new(None);
 
+static RETIRED_SERVICES: std::sync::Mutex<Vec<Arc<Service>>> = std::sync::Mutex::new(Vec::new());
+
 async fn shared_service(cache: &SharedService) -> Result<(Arc<Service>, bool), Failure> {
     let mut shared = cache.lock().await;
     if let Some(service) = shared.as_ref() {
@@ -131,6 +164,10 @@ async fn forget(cache: &SharedService, service: &Arc<Service>) {
         .is_some_and(|kept| Arc::ptr_eq(kept, service))
     {
         *shared = None;
+        RETIRED_SERVICES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::clone(service));
     }
 }
 
@@ -141,7 +178,7 @@ async fn connect() -> Result<Arc<Service>, Failure> {
 }
 
 fn session_may_be_stale(failure: &Failure) -> bool {
-    matches!(failure, Failure::NoService(_) | Failure::Failed(_))
+    matches!(failure, Failure::Lost(_) | Failure::NoService(_))
 }
 
 async fn with_service_in<T, Work, Answer>(cache: &SharedService, work: Work) -> Result<T, Failure>
@@ -578,7 +615,7 @@ mod tests {
             };
             async move {
                 match attempt {
-                    1 => Err(Failure::Failed("the keyring restarted".into())),
+                    1 => Err(Failure::Lost("the keyring restarted".into())),
                     _ => Ok(attempt),
                 }
             }
@@ -593,26 +630,100 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_session_failure_and_a_locked_keyring_are_not_retried() {
+    fn a_forgotten_session_stays_open_so_its_close_never_reaches_a_restarted_keyring() {
+        let cache = SharedService::new(None);
+        let session =
+            run(async { shared_service(&cache).await.map(|(service, _)| service) }).unwrap();
+        run(async {
+            forget(&cache, &session).await;
+            Ok(())
+        })
+        .unwrap();
+        assert!(cache.try_lock().unwrap().is_none());
+        assert!(
+            RETIRED_SERVICES
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|retired| Arc::ptr_eq(retired, &session))
+        );
+    }
+
+    #[test]
+    fn only_a_lost_connection_on_a_reused_session_is_retried() {
         let cache = SharedService::new(None);
         let attempts = std::sync::atomic::AtomicUsize::new(0);
-        let count = || {
-            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = |failure: Failure| {
+            let attempts = &attempts;
+            let cache = &cache;
+            run(with_service_in(cache, move |_| {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let failure = failure.clone();
+                async move { Err::<(), _>(failure) }
+            }))
         };
-        let fresh: Result<(), Failure> = run(with_service_in(&cache, |_| {
-            count();
-            async { Err(Failure::Failed("refused".into())) }
-        }));
-        assert_eq!(fresh, Err(Failure::Failed("refused".into())));
-        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let counted = || attempts.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let lost = Failure::Lost("gone".into());
+        assert_eq!(answer(lost.clone()), Err(lost.clone()));
+        assert_eq!(counted(), 1);
         assert!(cache.try_lock().unwrap().is_none());
-        let locked: Result<(), Failure> = run(with_service_in(&cache, |_| {
-            count();
-            async { Err(Failure::Locked) }
-        }));
-        assert_eq!(locked, Err(Failure::Locked));
-        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(cache.try_lock().unwrap().is_some());
+        assert_eq!(answer(Failure::Locked), Err(Failure::Locked));
+        assert_eq!(counted(), 1);
+        let kept = cache.try_lock().unwrap().clone().unwrap();
+        let refused = Failure::Failed("refused".into());
+        assert_eq!(answer(refused.clone()), Err(refused));
+        assert_eq!(counted(), 1);
+        assert_eq!(answer(Failure::TooLarge), Err(Failure::TooLarge));
+        assert_eq!(counted(), 1);
+        assert!(Arc::ptr_eq(
+            &kept,
+            cache.try_lock().unwrap().as_ref().unwrap()
+        ));
+        assert_eq!(answer(lost.clone()), Err(lost));
+        assert_eq!(counted(), 2);
+        assert!(cache.try_lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_dropped_connection_or_session_is_lost_but_a_timeout_is_not() {
+        use oo7::zbus;
+        let io = |kind| {
+            oo7::dbus::Error::ZBus(zbus::Error::InputOutput(Arc::new(std::io::Error::from(
+                kind,
+            ))))
+        };
+        let fdo = |error| oo7::dbus::Error::ZBus(zbus::Error::FDO(Box::new(error)));
+        let is_lost = |error| matches!(failure_of(error), Failure::Lost(_));
+        assert!(is_lost(io(std::io::ErrorKind::BrokenPipe)));
+        assert!(is_lost(fdo(zbus::fdo::Error::NoReply("gone".into()))));
+        assert!(is_lost(fdo(zbus::fdo::Error::Disconnected("gone".into()))));
+        assert!(is_lost(oo7::dbus::Error::Service(ServiceError::NoSession(
+            "/org/freedesktop/secrets/session/s1".into()
+        ))));
+        assert!(is_lost(oo7::dbus::Error::Service(ServiceError::ZBus(
+            zbus::Error::InputOutput(Arc::new(std::io::Error::from(
+                std::io::ErrorKind::ConnectionReset
+            )))
+        ))));
+        assert!(matches!(
+            failure_of(io(std::io::ErrorKind::TimedOut)),
+            Failure::Failed(_)
+        ));
+        assert!(matches!(
+            failure_of(fdo(zbus::fdo::Error::TimedOut("slow".into()))),
+            Failure::Failed(_)
+        ));
+        assert!(matches!(
+            failure_of(oo7::dbus::Error::Deleted),
+            Failure::Failed(_)
+        ));
+        assert_eq!(
+            failure_of(oo7::dbus::Error::Service(ServiceError::IsLocked(
+                "login".into()
+            ))),
+            Failure::Locked
+        );
+        assert!(Failure::Lost("gone".into()).message().contains("try again"));
     }
 
     #[test]
