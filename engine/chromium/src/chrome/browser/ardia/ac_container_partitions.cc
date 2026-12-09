@@ -1,6 +1,7 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include "chrome/browser/ardia/ac_container_partitions.h"
+#include "chrome/browser/ardia/ac_engine.h"
 
 #include <string>
 #include <set>
@@ -29,7 +30,7 @@ content::StoragePartitionConfig ContainerPartitionConfig(
   if (!profile || container.empty() || profile->IsOffTheRecord()) {
     return {};
   }
-  const std::string identity = profile->GetPath().AsUTF8Unsafe() + ":" +
+  const std::string identity = PathToUTF8(profile->GetPath()) + ":" +
                                std::string(container);
   const std::string digest = base::SHA1HashString(identity);
   const std::string name = base::HexEncode(base::as_byte_span(digest));
