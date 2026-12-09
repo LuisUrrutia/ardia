@@ -93,6 +93,7 @@ ${zap}`;
 const gh = `#!/usr/bin/env bash
 echo "gh $*" >> "$STUB_GH_LOG"
 [ "$1 $2" = "release view" ] || { echo "unexpected: gh $*" >&2; exit 2; }
+[ -z "\${STUB_GH_ERROR:-}" ] || { echo "$STUB_GH_ERROR" >&2; exit 1; }
 [ -n "$STUB_RELEASE" ] || { echo "release not found" >&2; exit 1; }
 query=""
 while [ $# -gt 0 ]; do
@@ -135,7 +136,7 @@ function tapWith(t, files) {
   return work;
 }
 
-function run(work, version, { assets = [], args = [], dist = {}, arch = "arm64", script = updateTap } = {}) {
+function run(work, version, { assets = [], args = [], dist = {}, arch = "arm64", script = updateTap, env = {} } = {}) {
   for (const [name, bytes] of Object.entries(dist)) writeFileSync(join(work, "dist", name), bytes);
   const result = spawnSync(script, [version, ...args], {
     encoding: "utf8",
@@ -147,6 +148,7 @@ function run(work, version, { assets = [], args = [], dist = {}, arch = "arm64",
       ARDIA_ARCH: arch,
       STUB_RELEASE: assets.length ? JSON.stringify({ assets: assets.map(([name, digest]) => ({ name, digest })) }) : "",
       STUB_GH_LOG: join(work, "gh.log"),
+      ...env,
     },
   });
   return { ...result, output: result.stdout + result.stderr };
@@ -271,7 +273,7 @@ test("a release without its Apple Silicon DMG or its digest, or a local DMG that
 
   const undigested = run(missing, nextNightly, { assets: [[`Ardia-${nextNightly}.dmg`, null]] });
   assert.notEqual(undigested.status, 0, undigested.output);
-  assert.match(undigested.stderr, /error: v0\.2\.51-nightly\.5's release has no Ardia-0\.2\.51-nightly\.5\.dmg yet: publish it first/);
+  assert.match(undigested.stderr, /error: GitHub lists Ardia-0\.2\.51-nightly\.5\.dmg on v0\.2\.51-nightly\.5 without a sha256 digest yet/);
   assert.equal(caskOf(missing, casks.nightly.path), original);
 
   const mismatched = tapWith(t, { [casks.nightly.path]: original });
@@ -302,7 +304,7 @@ test("an Intel publish of a version older than the cask's leaves the tap alone i
   const work = tapWith(t, { [casks.nightly.path]: newer });
   const result = run(work, nightly, { assets: assetsFor(nightly, armSum, intelSum), arch: "x86_64" });
   assert.equal(result.status, 0, result.output);
-  assert.match(result.stdout, /note: \S+ Casks\/ardia@nightly\.rb is at 0\.2\.51-nightly\.5, newer than 0\.2\.51-nightly\.4, so the 0\.2\.51-nightly\.4 Intel publish leaves it alone/);
+  assert.match(result.stdout, /note: \S+ Casks\/ardia@nightly\.rb is at 0\.2\.51-nightly\.5, newer than 0\.2\.51-nightly\.4: an Intel publish \(ARDIA_ARCH=x86_64\) leaves it alone/);
   assert.equal(caskOf(work, casks.nightly.path), newer);
   assert.equal(commitsOf(work), 1);
 });
@@ -324,4 +326,46 @@ test("with RELEASE_DIST set, leftover DMGs in the checkout's dist/ are never com
   const leftovers = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum, newIntelSum), script: join(scripts, "update-tap.sh") });
   assert.equal(leftovers.status, 0, leftovers.output);
   assert.equal(caskOf(work, casks.nightly.path), dualCask("nightly", nextNightly, newArmSum, newIntelSum));
+});
+
+test("rerunning an arm-only release, or one that went back to arm-only, changes nothing and pushes nothing", (t) => {
+  for (const start of [armCask("nightly", nightly, armSum), dualCask("nightly", nightly, armSum, intelSum)]) {
+    const work = tapWith(t, { [casks.nightly.path]: start });
+    const assets = assetsFor(nextNightly, newArmSum);
+    assert.equal(run(work, nextNightly, { assets }).status, 0);
+    const again = run(work, nextNightly, { assets });
+    assert.equal(again.status, 0, again.output);
+    assert.match(again.stdout, /PASS {2}\S+ Casks\/ardia@nightly\.rb is already 0\.2\.51-nightly\.5/);
+    assert.equal(caskOf(work, casks.nightly.path), armCask("nightly", nextNightly, newArmSum));
+    assert.equal(commitsOf(work), 2);
+  }
+});
+
+test("an Intel DMG GitHub lists without a digest yet stops instead of quietly writing the arm-only cask", (t) => {
+  const original = armCask("nightly", nightly, armSum);
+  const work = tapWith(t, { [casks.nightly.path]: original });
+  const assets = [[`Ardia-${nextNightly}.dmg`, `sha256:${newArmSum}`], [`Ardia-${nextNightly}-x86_64.dmg`, null]];
+  const result = run(work, nextNightly, { assets, arch: "x86_64", dist: { [`Ardia-${nextNightly}-x86_64.dmg`]: "intel" } });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.stderr, /error: GitHub lists Ardia-0\.2\.51-nightly\.5-x86_64\.dmg on v0\.2\.51-nightly\.5 without a sha256 digest yet/);
+  assert.equal(caskOf(work, casks.nightly.path), original);
+});
+
+test("an Intel publish whose DMG isn't on the release stops instead of writing the arm-only cask", (t) => {
+  const original = armCask("nightly", nightly, armSum);
+  const work = tapWith(t, { [casks.nightly.path]: original });
+  const result = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum), arch: "x86_64" });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.stderr, /error: v0\.2\.51-nightly\.5's release has no Ardia-0\.2\.51-nightly\.5-x86_64\.dmg, which the Intel publish uploads first/);
+  assert.equal(caskOf(work, casks.nightly.path), original);
+});
+
+test("a gh failure other than a missing release stops with gh's own error", (t) => {
+  const original = armCask("nightly", nightly, armSum);
+  const work = tapWith(t, { [casks.nightly.path]: original });
+  const result = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum), env: { STUB_GH_ERROR: "HTTP 403: API rate limit exceeded" } });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.stderr, /error: couldn't read v0\.2\.51-nightly\.5's release on ardia-browser\/ardia: HTTP 403: API rate limit exceeded/);
+  assert.doesNotMatch(result.stderr, /publish it first/);
+  assert.equal(caskOf(work, casks.nightly.path), original);
 });

@@ -24,8 +24,14 @@ sha256_file() {
     shasum -a 256 "$1" | awk '{ print $1 }'
   fi
 }
-assets="$(gh release view "v$version" -R "$REPO" --json assets \
-  -q '.assets[] | "\(.name) \(.digest // "")"' 2>/dev/null || true)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/ac-tap.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+if ! assets="$(gh release view "v$version" -R "$REPO" --json assets \
+  -q '.assets[] | "\(.name) \(.digest // "")"' 2>"$work/gh.err")"; then
+  grep -q "release not found" "$work/gh.err" || die "couldn't read v$version's release on $REPO: $(cat "$work/gh.err")"
+  assets=""
+fi
+listed() { awk -v name="$1" '$1 == name { found = 1 } END { exit !found }' <<<"$assets"; }
 published_sum() {
   local digest
   digest="$(awk -v name="$1" '$1 == name { print $2; exit }' <<<"$assets")"
@@ -42,17 +48,20 @@ checked_sum() {
   printf '%s' "$sum"
 }
 
+for name in "$arm_dmg" "$intel_dmg"; do
+  ! listed "$name" || [ -n "$(published_sum "$name")" ] \
+    || die "GitHub lists $name on v$version without a sha256 digest yet: run update-tap.sh $version again once it has one"
+done
 [ -n "$(published_sum "$arm_dmg")" ] || [ "$dry" = 1 ] || die "v$version's release has no $arm_dmg yet: publish it first"
 arm_sum="$(checked_sum "$arm_dmg" "$root/dist/$version")"
 [ -n "$arm_sum" ] || die "no $arm_dmg on v$version's release or in ${RELEASE_DIST:-$root/dist/$version}"
 intel_sum="$(checked_sum "$intel_dmg" "$root/dist/$version-x86_64")"
-if [ -n "$intel_sum" ] && [ -z "$(published_sum "$intel_dmg")" ] && [ "$dry" = 0 ]; then
-  echo "note: $intel_dmg isn't on v$version's release yet, so $cask stays Apple Silicon only until the Intel publish runs this again"
+if [ -z "$(published_sum "$intel_dmg")" ] && [ "$dry" = 0 ]; then
+  [ "$(mac_arch)" != x86_64 ] || die "v$version's release has no $intel_dmg, which the Intel publish uploads first: publish it, then run update-tap.sh $version again"
+  [ -z "$intel_sum" ] || echo "note: $intel_dmg isn't on v$version's release yet, so $cask stays Apple Silicon only until the Intel publish runs this again"
   intel_sum=""
 fi
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/ac-tap.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
 git clone -q --depth 1 "https://github.com/$tap.git" "$work/tap"
 file="$work/tap/$cask"
 [ -f "$file" ] || die "$tap has no $cask"
@@ -106,7 +115,7 @@ if cmp -s "$file" "$work/cask.rb"; then
 fi
 if [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]; then
   if [ "$(mac_arch)" = x86_64 ]; then
-    echo "note: $tap's $cask is at $current, newer than $version, so the $version Intel publish leaves it alone"
+    echo "note: $tap's $cask is at $current, newer than $version: an Intel publish (ARDIA_ARCH=x86_64) leaves it alone"
     exit 0
   fi
   die "$tap's $cask is at $current, newer than $version"
