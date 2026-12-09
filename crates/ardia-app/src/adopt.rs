@@ -44,6 +44,13 @@ pub const PENDING_FIELDS: &[&str] = &[
     FOREIGN_REFUSALS,
     crate::webui_import::IMPORTS,
     crate::webui_import::IMPORT_FAILURES,
+    crate::instance::HAND_OFF_LATER,
+    crate::instance::HAND_OFF_REFUSED,
+    crate::instance::HAND_OFF_ERROR,
+    crate::instance::HAND_OFF_OTHER_QUEUE,
+    crate::instance::HAND_OFF_OLDER_BUILD,
+    crate::instance::HAND_OFF_LINKS_ASKED,
+    crate::instance::HAND_OFF_LINKS_QUEUEABLE,
 ];
 pub const MAX_PENDING: u64 = 10_000;
 pub const MAX_ASKS: usize = 32;
@@ -1753,21 +1760,34 @@ impl PendingCounts {
     }
 
     fn note(&self, field: &'static str) {
-        match self.record(field) {
+        self.note_each(&[(field, 1)]);
+    }
+
+    pub(crate) fn note_each(&self, fields: &[(&'static str, u64)]) {
+        match self.record_each(fields) {
             Ok(true) => {}
             Ok(false) => log::info!(
-                "not keeping the {field} count: sharing isn't on in the same period any more"
+                "not keeping the {} counts: sharing isn't on in the same period any more",
+                field_names(fields)
             ),
             Err(failed) => log::warn!(
-                "couldn't keep the {field} count for the next start in {}: {failed}",
+                "couldn't keep the {} counts for the next start in {}: {failed}",
+                field_names(fields),
                 self.path.display()
             ),
         }
     }
 
     pub fn record(&self, field: &'static str) -> std::io::Result<bool> {
+        self.record_each(&[(field, 1)])
+    }
+
+    pub fn record_each(&self, fields: &[(&'static str, u64)]) -> std::io::Result<bool> {
         use std::io::Write;
-        if !PENDING_FIELDS.contains(&field) {
+        if let Some((field, _)) = fields
+            .iter()
+            .find(|(field, _)| !PENDING_FIELDS.contains(field))
+        {
             return Err(std::io::Error::other(format!(
                 "{field} isn't kept between starts"
             )));
@@ -1784,14 +1804,16 @@ impl PendingCounts {
         if epoch.as_deref() != Some(self.epoch.as_str()) {
             counts.clear();
         }
-        let count = counts
-            .get(field)
-            .and_then(|count| count.as_u64())
-            .unwrap_or(0);
-        counts.insert(
-            field.to_owned(),
-            serde_json::json!((count + 1).min(MAX_PENDING)),
-        );
+        for (field, by) in fields {
+            let count = counts
+                .get(*field)
+                .and_then(|count| count.as_u64())
+                .unwrap_or(0);
+            counts.insert(
+                (*field).to_owned(),
+                serde_json::json!(count.saturating_add(*by).min(MAX_PENDING)),
+            );
+        }
         let staging = folder.join(format!(
             ".{}.{}.tmp",
             self.path
@@ -1815,6 +1837,14 @@ impl PendingCounts {
             })
             .map(|()| true)
     }
+}
+
+fn field_names(fields: &[(&'static str, u64)]) -> String {
+    fields
+        .iter()
+        .map(|(field, _)| *field)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn read_pending(pending: &Path) -> (Option<String>, serde_json::Map<String, serde_json::Value>) {
