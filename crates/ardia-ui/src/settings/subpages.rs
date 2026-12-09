@@ -162,6 +162,7 @@ pub enum Sheet {
 pub struct SubState {
     pub detail: Option<Detail>,
     pub sheet: Option<Sheet>,
+    pub sheet_scroll: gpui::ScrollHandle,
     pub fields: Vec<Entity<TextInput>>,
     pub search: Option<Entity<TextInput>>,
     pub query: String,
@@ -1965,6 +1966,7 @@ pub(crate) fn open_sheet(
         .collect();
     view.sub.fields = made;
     view.sub.sheet = Some(sheet);
+    view.sub.sheet_scroll = gpui::ScrollHandle::new();
     if let Some(first) = view.sub.fields.first().cloned() {
         cx.defer_in(window, move |_, window, cx| focus_input(&first, window, cx));
     }
@@ -4167,6 +4169,7 @@ fn install_dialog(
                     .id("settings-install-permissions")
                     .max_h(px(PERMISSIONS_MAX_HEIGHT))
                     .overflow_y_scroll()
+                    .track_scroll(&view.sub.sheet_scroll)
                     .flex()
                     .flex_col()
                     .children(warnings.iter().map(|warning| {

@@ -32,6 +32,7 @@ use crate::primitives::controls::{ButtonKind, IconButton, PushButton};
 use crate::primitives::cover_probe::CoverProbe;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::scroll_keys;
 use crate::primitives::text_input::TextInput;
 use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::window::chrome::Chrome;
@@ -1335,13 +1336,14 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
     let key_list = Rc::clone(listed);
     let key = format!("bookmarks-rows:{}", ctx.tab);
     let scroll = virtual_list::owned_scroll_handle(key.clone(), ctx.window.as_str());
+    let paged = scroll.clone();
     div()
         .id("bookmarks-list")
         .debug_selector(|| "bookmarks-list".into())
         .size_full()
         .track_focus(&state.focus)
         .child(measure_width(&keys.ui))
-        .on_key_down(move |event, _, cx| {
+        .on_key_down(move |event, window, cx| {
             let key = event.keystroke.key.as_str();
             let command = crate::keybindings::primary_modifier_on(
                 ardia_state::shortcuts::Platform::current(),
@@ -1356,6 +1358,10 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                     ui.selection.select_all(&all);
                     cx.notify();
                 });
+            } else if scroll_keys::page(&paged, &event.keystroke, window) {
+                cx.stop_propagation();
+                ardia_telemetry::counts::count("bookmarks_page_keys");
+                window.refresh();
             }
         })
         .child(

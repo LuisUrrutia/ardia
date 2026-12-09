@@ -7,7 +7,6 @@ pub mod general_subpages;
 pub mod keyword_phrases;
 pub(crate) mod memo;
 pub mod mini_window;
-pub mod paging;
 pub mod panes;
 pub mod profiles;
 pub mod rows;
@@ -19,6 +18,7 @@ pub mod theme_section;
 pub mod updates;
 
 const RESULTS_LIST: &str = "settings:results";
+const CONTENT_CONTEXT: &str = "SettingsContent";
 
 use std::sync::Arc;
 
@@ -40,6 +40,7 @@ use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{IconButton, field_box};
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::scroll_keys;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::theme_bridge::hsla;
 use crate::settings::rows::Pane;
@@ -2204,21 +2205,10 @@ impl SettingsWindowView {
     }
 
     fn reveal_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !paging::focus_in_content(window) {
-            return;
-        }
-        let Some(focused) = window.focused_bounds() else {
-            return;
-        };
-        let offset = self.scroll.offset();
-        if let Some(y) = paging::revealed_offset(
-            focused,
-            self.scroll.bounds(),
-            offset.y,
-            self.scroll.max_offset().y,
-        ) {
+        if scroll_keys::in_context(window, CONTENT_CONTEXT)
+            && scroll_keys::reveal_focused(&self.scroll, window)
+        {
             ardia_telemetry::counts::count("settings_focus_reveals");
-            self.scroll.set_offset(gpui::point(offset.x, y));
             cx.notify();
         }
     }
@@ -2229,23 +2219,23 @@ impl SettingsWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.covered(cx) || paging::focus_in_text_field(window) {
-            return;
-        }
-        let offset = self.scroll.offset();
-        let Some(y) = paging::paged_offset(
-            &event.keystroke,
-            offset.y,
-            self.scroll.max_offset().y,
-            self.scroll.bounds().size.height,
-        ) else {
+        let Some((scroll, count)) = self.paged_scroll(cx) else {
             return;
         };
-        cx.stop_propagation();
-        ardia_telemetry::counts::count("settings_page_keys");
-        if y != offset.y {
-            self.scroll.set_offset(gpui::point(offset.x, y));
+        if scroll_keys::page(&scroll, &event.keystroke, window) {
+            cx.stop_propagation();
+            ardia_telemetry::counts::count(count);
             cx.notify();
+        }
+    }
+
+    fn paged_scroll(&self, cx: &App) -> Option<(gpui::ScrollHandle, &'static str)> {
+        match &self.sub.sheet {
+            Some(subpages::Sheet::WebKitLimits | subpages::Sheet::ExtensionInstall { .. }) => {
+                Some((self.sub.sheet_scroll.clone(), "settings_sheet_page_keys"))
+            }
+            _ if self.covered(cx) => None,
+            _ => Some((self.scroll.clone(), "settings_page_keys")),
         }
     }
 
@@ -2801,7 +2791,7 @@ impl SettingsWindowView {
                     .child(
                         div()
                             .id("settings-content")
-                            .key_context(paging::CONTENT_CONTEXT)
+                            .key_context(CONTENT_CONTEXT)
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()

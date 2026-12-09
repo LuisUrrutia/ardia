@@ -31,6 +31,7 @@ use crate::primitives::controls::{
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
 use crate::primitives::icons::Icon;
 use crate::primitives::list::{Row, group};
+use crate::primitives::scroll_keys;
 use crate::primitives::sheets::{dialog_actions, dialog_title, panel_surface};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::{SheetSize, radius, shadow, space, type_size};
@@ -581,6 +582,18 @@ impl RenderOnce for HistoryPage {
                 cx,
             );
         }
+        let (list_focus, scroll) = {
+            let ui = ui.read(cx);
+            (ui.list_focus.clone(), ui.scroll.clone())
+        };
+        scroll_keys::follow_focus(
+            ElementId::Name(SharedString::from(format!("history-follow:{}", self.tab))),
+            &list_focus,
+            &scroll,
+            "history_focus_reveals",
+            window,
+            cx,
+        );
         let state = ui.read(cx);
         let selected = state.selection.selected.len();
         let actions = if selected > 0 {
@@ -762,7 +775,7 @@ fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
         .into_any_element()
 }
 
-fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
+fn list_key(ctx: &Ctx, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     let key = event.keystroke.key.as_str();
     let modifiers = event.keystroke.modifiers;
     match key {
@@ -792,6 +805,12 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             })
         }
         "backspace" | "delete" => ctx.delete_selected(true, cx),
+        "pageup" | "pagedown" | "home" | "end"
+            if scroll_keys::page(&ctx.ui.read(cx).scroll, &event.keystroke, window) =>
+        {
+            ardia_telemetry::counts::count("history_page_keys");
+            window.refresh();
+        }
         _ => return,
     }
     cx.stop_propagation();

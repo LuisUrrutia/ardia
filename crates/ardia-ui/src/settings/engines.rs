@@ -981,6 +981,7 @@ pub fn limits_sheet(view: &SettingsWindowView) -> AnyElement {
                 .mt(px(space::L))
                 .flex_shrink(1.)
                 .overflow_y_scroll()
+                .track_scroll(&view.sub.sheet_scroll)
                 .flex()
                 .flex_col()
                 .gap(px(space::XXL))

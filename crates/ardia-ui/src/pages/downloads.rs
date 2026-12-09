@@ -11,9 +11,9 @@ use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, DownloadId, TabId, WindowId};
 use ardia_theme::layout::panel;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    ObjectFit, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored,
-    deferred, div, img, prelude::*,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window,
+    anchored, deferred, div, img, prelude::*,
 };
 
 use super::history_model::{host_label, matches_query};
@@ -26,6 +26,7 @@ use crate::primitives::controls::{
     ButtonKind, IconButton, MenuRow, PushButton, popover, progress_bar, separator,
 };
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::scroll_keys;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::window::chrome::Chrome;
@@ -392,6 +393,7 @@ pub struct DownloadsUi {
     pub search: Entity<TextInput>,
     pub menu: Option<(String, Point<Pixels>)>,
     filtered: Option<Filtered>,
+    focus: FocusHandle,
 }
 
 struct Filtered {
@@ -556,6 +558,7 @@ impl RenderOnce for DownloadsPage {
                     search,
                     menu: None,
                     filtered: None,
+                    focus: cx.focus_handle(),
                 }
             },
         );
@@ -606,6 +609,16 @@ impl RenderOnce for DownloadsPage {
             )
         } else {
             let handle = virtual_list::scroll_handle(key.clone());
+            let focus = ui.read(cx).focus.clone();
+            scroll_keys::follow_focus(
+                ElementId::Name(SharedString::from(format!("downloads-follow:{}", self.tab))),
+                &focus,
+                &handle,
+                "downloads_focus_reveals",
+                window,
+                cx,
+            );
+            let paged = handle.clone();
             let all = Rc::clone(&self.downloads.items);
             let rows = virtual_list(key, &handle)
                 .items_with(revision, items.len(), |ix| items[ix].clone())
@@ -615,6 +628,14 @@ impl RenderOnce for DownloadsPage {
                 .id("downloads-list")
                 .debug_selector(|| "downloads-list".into())
                 .size_full()
+                .track_focus(&focus)
+                .on_key_down(move |event, window, cx| {
+                    if scroll_keys::page(&paged, &event.keystroke, window) {
+                        cx.stop_propagation();
+                        ardia_telemetry::counts::count("downloads_page_keys");
+                        window.refresh();
+                    }
+                })
                 .overflow_y_scroll()
                 .track_scroll(&handle)
                 .child(
