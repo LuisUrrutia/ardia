@@ -16,13 +16,14 @@ use crate::style::{CompiledStyle, ThemePalette, sanitize_px};
 use crate::widgets::{NativeWidgetRegistry, WidgetContext, WidgetEmitter};
 
 pub type ImagePolicy = Arc<dyn Fn(&ImageKind) -> bool + Send + Sync>;
+pub type ImageLoader = Arc<dyn Fn(ImageKind) -> Option<gpui::ImageSource> + Send + Sync>;
 
 pub struct Materializer<'a> {
     pub snapshot: &'a Arc<Snapshot>,
     pub widgets: &'a NativeWidgetRegistry,
     pub palette: &'a ThemePalette,
     pub sink: &'a EventSink,
-    pub image_policy: Option<&'a ImagePolicy>,
+    pub image_loader: Option<&'a ImageLoader>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,15 +79,14 @@ impl Materializer<'_> {
                 self.finish(element, index, node, style)
             }
             NodeKind::Image(source) => {
-                match resolve_image_source_with_policy(source, self.image_policy) {
-                    Some(ImageKind::Asset(asset)) => {
-                        self.finish(gpui::img(asset), index, node, style)
-                    }
-                    Some(ImageKind::Uri(uri)) => self.finish(gpui::img(uri), index, node, style),
-                    Some(ImageKind::File(path)) => self.finish(gpui::img(path), index, node, style),
-                    Some(ImageKind::Inline(image)) => {
-                        self.finish(gpui::img(image), index, node, style)
-                    }
+                let resolved = match (resolve_image_source(source), self.image_loader) {
+                    (Some(kind), Some(loader)) => loader(kind),
+                    (Some(ImageKind::Asset(asset)), None) => Some(gpui::ImageSource::from(asset)),
+                    (Some(ImageKind::Inline(image)), None) => Some(gpui::ImageSource::from(image)),
+                    _ => None,
+                };
+                match resolved {
+                    Some(image_source) => self.finish(gpui::img(image_source), index, node, style),
                     None => self.finish(div(), index, node, style),
                 }
             }

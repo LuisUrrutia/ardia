@@ -14,6 +14,7 @@ pub mod extensions_round;
 pub mod grants;
 pub mod host;
 pub mod hot_reload;
+pub mod image_loader;
 pub mod inspector;
 pub mod journal;
 pub mod lane;

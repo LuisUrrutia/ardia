@@ -1327,70 +1327,153 @@ fn utility_placement(kind: UtilityWindowKind) -> ardia_ui::UtilityPlacement {
     ardia_ui::UtilityPlacement::centered([design[0] * scale, design[1] * scale])
 }
 
-const MAX_GPUI_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_GPUI_IMAGE_DIM: u32 = 8192;
-const MAX_GPUI_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_GPUI_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_GPUI_IMAGE_DIM: u32 = 8192;
+pub(crate) const MAX_GPUI_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT_GPUI_HTTP: usize = 16;
 const MAX_GPUI_IMAGE_REDIRECTS: usize = 5;
+const GPUI_IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-struct ImageFetchSlot(Arc<std::sync::atomic::AtomicUsize>);
+struct LimiterState {
+    active: usize,
+    waiters: std::collections::VecDeque<futures::channel::oneshot::Sender<ImageFetchSlot>>,
+}
+
+pub(crate) struct ImageFetchLimiter {
+    max: usize,
+    state: parking_lot::Mutex<LimiterState>,
+}
+
+pub(crate) struct ImageFetchSlot {
+    limiter: Option<Arc<ImageFetchLimiter>>,
+}
 
 impl Drop for ImageFetchSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some(limiter) = self.limiter.take() {
+            limiter.release();
+        }
+    }
+}
+
+impl ImageFetchLimiter {
+    pub(crate) fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self {
+            max: max.max(1),
+            state: parking_lot::Mutex::new(LimiterState {
+                active: 0,
+                waiters: std::collections::VecDeque::new(),
+            }),
+        })
+    }
+
+    pub(crate) fn acquire(self: &Arc<Self>) -> futures::future::BoxFuture<'static, ImageFetchSlot> {
+        use futures::FutureExt as _;
+        let mut state = self.state.lock();
+        if state.active < self.max {
+            state.active += 1;
+            drop(state);
+            let slot = ImageFetchSlot {
+                limiter: Some(Arc::clone(self)),
+            };
+            return async move { slot }.boxed();
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        state.waiters.push_back(tx);
+        drop(state);
+        let limiter = Arc::clone(self);
+        async move {
+            match rx.await {
+                Ok(slot) => slot,
+                Err(_) => limiter.acquire().await,
+            }
+        }
+        .boxed()
+    }
+
+    fn release(self: &Arc<Self>) {
+        loop {
+            let waiter = {
+                let mut state = self.state.lock();
+                match state.waiters.pop_front() {
+                    Some(tx) => Some(tx),
+                    None => {
+                        state.active = state.active.saturating_sub(1);
+                        None
+                    }
+                }
+            };
+            let Some(tx) = waiter else {
+                return;
+            };
+            let handoff = ImageFetchSlot {
+                limiter: Some(Arc::clone(self)),
+            };
+            match tx.send(handoff) {
+                Ok(()) => return,
+                Err(mut returned) => {
+                    returned.limiter = None;
+                }
+            }
+        }
     }
 }
 
 struct BoundedImageHttpClient {
     inner: Arc<dyn http_client::HttpClient>,
-    in_flight: Arc<std::sync::atomic::AtomicUsize>,
-    max_in_flight: usize,
+    limiter: Arc<ImageFetchLimiter>,
     max_bytes: usize,
+    timeout: std::time::Duration,
 }
 
 impl BoundedImageHttpClient {
     fn new(inner: Arc<dyn http_client::HttpClient>) -> Self {
-        Self::with_limits(inner, MAX_IN_FLIGHT_GPUI_HTTP, MAX_GPUI_IMAGE_BYTES)
+        Self::with_limits_and_timeout(
+            inner,
+            MAX_IN_FLIGHT_GPUI_HTTP,
+            MAX_GPUI_IMAGE_BYTES,
+            GPUI_IMAGE_TIMEOUT,
+        )
     }
 
+    #[cfg(test)]
     fn with_limits(
         inner: Arc<dyn http_client::HttpClient>,
         max_in_flight: usize,
         max_bytes: usize,
     ) -> Self {
-        Self {
-            inner,
-            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            max_in_flight,
-            max_bytes,
-        }
+        Self::with_limits_and_timeout(inner, max_in_flight, max_bytes, GPUI_IMAGE_TIMEOUT)
     }
 
-    fn claim_slot(&self) -> anyhow::Result<ImageFetchSlot> {
-        let max = self.max_in_flight;
-        self.in_flight
-            .try_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-                |current| (current < max).then_some(current + 1),
-            )
-            .map_err(|_| anyhow::anyhow!("too many concurrent image fetches"))?;
-        Ok(ImageFetchSlot(Arc::clone(&self.in_flight)))
+    fn with_limits_and_timeout(
+        inner: Arc<dyn http_client::HttpClient>,
+        max_in_flight: usize,
+        max_bytes: usize,
+        timeout: std::time::Duration,
+    ) -> Self {
+        Self {
+            inner,
+            limiter: ImageFetchLimiter::new(max_in_flight),
+            max_bytes,
+            timeout,
+        }
     }
 }
 
-fn check_decoded_image_dimensions(bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn check_decoded_image_dimensions(bytes: &[u8]) -> anyhow::Result<u64> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     if reader.format().is_some() {
         let (width, height) = reader.into_dimensions()?;
+        let pixels = u64::from(width).saturating_mul(u64::from(height));
         if width > MAX_GPUI_IMAGE_DIM
             || height > MAX_GPUI_IMAGE_DIM
-            || u64::from(width).saturating_mul(u64::from(height)) > MAX_GPUI_IMAGE_PIXELS
+            || pixels > MAX_GPUI_IMAGE_PIXELS
         {
             anyhow::bail!("image dimensions {width}x{height} exceed limit");
         }
+        return Ok(pixels.saturating_mul(4));
     }
-    Ok(())
+    Ok(bytes.len() as u64)
 }
 
 fn validate_redirect_target(
@@ -1435,7 +1518,7 @@ impl http_client::HttpClient for BoundedImageHttpClient {
         use futures::{AsyncReadExt as _, FutureExt as _};
         use http_client::{HttpRequestExt as _, RedirectPolicy};
 
-        let slot = self.claim_slot();
+        let limiter = Arc::clone(&self.limiter);
         let inner = Arc::clone(&self.inner);
         let max_bytes = self.max_bytes;
         let requested_policy = req
@@ -1449,93 +1532,100 @@ impl http_client::HttpClient for BoundedImageHttpClient {
             RedirectPolicy::FollowLimit(limit) => (limit as usize).min(MAX_GPUI_IMAGE_REDIRECTS),
             RedirectPolicy::FollowAll => MAX_GPUI_IMAGE_REDIRECTS,
         };
-        let timeout = req
+        let effective_timeout = req
             .extensions()
             .get::<http_client::RequestTimeout>()
-            .copied();
+            .map_or(self.timeout, |given| given.0.min(self.timeout));
+        req.extensions_mut()
+            .insert(http_client::RequestTimeout(effective_timeout));
         let original_headers = req.headers().clone();
         let mut method = req.method().clone();
         let initial_uri = req.uri().to_string();
         async move {
-            let _slot = slot?;
-            let mut current_url = http_client::Url::parse(&initial_uri)
-                .map_err(|error| anyhow::anyhow!("invalid image url: {error}"))?;
-            if !matches!(current_url.scheme(), "http" | "https") {
-                anyhow::bail!("unsupported image url scheme");
-            }
-            let initial_host = current_url
-                .host_str()
-                .ok_or_else(|| anyhow::anyhow!("image url missing host"))?
-                .to_ascii_lowercase();
-            let mut current_req = req;
-            let response = {
-                let mut hop = 0usize;
-                loop {
-                    let response = inner.send(current_req).await?;
-                    let status = response.status();
-                    let location = response
-                        .headers()
-                        .get(http_client::http::header::LOCATION)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_owned);
-                    if status.is_redirection()
-                        && let Some(location) = location
-                    {
-                        if max_hops == 0 {
-                            break response;
-                        }
-                        if hop >= max_hops {
-                            anyhow::bail!("too many image redirects");
-                        }
-                        let next_url =
-                            validate_redirect_target(&current_url, &initial_host, &location)?;
-                        if matches!(status.as_u16(), 301..=303) {
-                            method = http_client::Method::GET;
-                        }
-                        let mut builder = http_client::Request::builder()
-                            .method(method.clone())
-                            .uri(next_url.as_str())
-                            .follow_redirects(RedirectPolicy::NoFollow);
-                        if let Some(timeout) = timeout {
-                            builder = builder.timeout(timeout.0);
-                        }
-                        if let Some(headers) = builder.headers_mut() {
-                            for (name, value) in &original_headers {
-                                headers.append(name.clone(), value.clone());
-                            }
-                        }
-                        current_req = builder.body(http_client::AsyncBody::empty())?;
-                        current_url = next_url;
-                        hop += 1;
-                        continue;
-                    }
-                    break response;
+            let _slot = limiter.acquire().await;
+            let fetch_work = async move {
+                let mut current_url = http_client::Url::parse(&initial_uri)
+                    .map_err(|error| anyhow::anyhow!("invalid image url: {error}"))?;
+                if !matches!(current_url.scheme(), "http" | "https") {
+                    anyhow::bail!("unsupported image url scheme");
                 }
+                let initial_host = current_url
+                    .host_str()
+                    .ok_or_else(|| anyhow::anyhow!("image url missing host"))?
+                    .to_ascii_lowercase();
+                let mut current_req = req;
+                let response = {
+                    let mut hop = 0usize;
+                    loop {
+                        let response = inner.send(current_req).await?;
+                        let status = response.status();
+                        let location = response
+                            .headers()
+                            .get(http_client::http::header::LOCATION)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        if status.is_redirection()
+                            && let Some(location) = location
+                        {
+                            if max_hops == 0 {
+                                break response;
+                            }
+                            if hop >= max_hops {
+                                anyhow::bail!("too many image redirects");
+                            }
+                            let next_url =
+                                validate_redirect_target(&current_url, &initial_host, &location)?;
+                            if matches!(status.as_u16(), 301..=303) {
+                                method = http_client::Method::GET;
+                            }
+                            let mut builder = http_client::Request::builder()
+                                .method(method.clone())
+                                .uri(next_url.as_str())
+                                .follow_redirects(RedirectPolicy::NoFollow)
+                                .timeout(effective_timeout);
+                            if let Some(headers) = builder.headers_mut() {
+                                for (name, value) in &original_headers {
+                                    headers.append(name.clone(), value.clone());
+                                }
+                            }
+                            current_req = builder.body(http_client::AsyncBody::empty())?;
+                            current_url = next_url;
+                            hop += 1;
+                            continue;
+                        }
+                        break response;
+                    }
+                };
+                if let Some(len) = response
+                    .headers()
+                    .get(http_client::http::header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|text| text.trim().parse::<u64>().ok())
+                    && len > max_bytes as u64
+                {
+                    anyhow::bail!("image response exceeds byte limit");
+                }
+                let (parts, body) = response.into_parts();
+                let mut bytes = Vec::new();
+                body.take(max_bytes.saturating_add(1) as u64)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                if bytes.len() > max_bytes {
+                    anyhow::bail!("image response exceeds byte limit");
+                }
+                if parts.status.is_success() {
+                    check_decoded_image_dimensions(&bytes)?;
+                }
+                Ok(http_client::Response::from_parts(
+                    parts,
+                    http_client::AsyncBody::from(bytes),
+                ))
             };
-            if let Some(len) = response
-                .headers()
-                .get(http_client::http::header::CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|text| text.trim().parse::<u64>().ok())
-                && len > max_bytes as u64
-            {
-                anyhow::bail!("image response exceeds byte limit");
+            let deadline = crate::counted::sleep_under("image-fetch-timeout", effective_timeout);
+            futures::select! {
+                outcome = fetch_work.fuse() => outcome,
+                _ = deadline.fuse() => Err(anyhow::anyhow!("image fetch timed out")),
             }
-            let (parts, body) = response.into_parts();
-            let mut bytes = Vec::new();
-            body.take(max_bytes.saturating_add(1) as u64)
-                .read_to_end(&mut bytes)
-                .await?;
-            if bytes.len() > max_bytes {
-                anyhow::bail!("image response exceeds byte limit");
-            }
-            if parts.status.is_success() {
-                check_decoded_image_dimensions(&bytes)?;
-            }
-            Ok(http_client::Response::from_parts(
-                parts,
-                http_client::AsyncBody::from(bytes),
-            ))
         }
         .boxed()
     }
@@ -3118,7 +3208,6 @@ mod tests {
         use futures::FutureExt as _;
         use http_client::{AsyncBody, HttpClient, Request, Response};
         use std::sync::Arc;
-        use std::sync::atomic::AtomicUsize;
 
         struct StubClient {
             body: Vec<u8>,
@@ -3208,19 +3297,131 @@ mod tests {
             "unexpected error: {bomb_err}"
         );
 
-        let limited = BoundedImageHttpClient {
-            inner: Arc::new(StubClient {
+        struct GatedStub {
+            gate: parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+            body: Vec<u8>,
+        }
+
+        impl HttpClient for GatedStub {
+            fn send(
+                &self,
+                req: Request<AsyncBody>,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<Response<AsyncBody>>>
+            {
+                let rx = if req.uri().path() == "/first" {
+                    self.gate.lock().take()
+                } else {
+                    None
+                };
+                let body = self.body.clone();
+                async move {
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from(body))?)
+                }
+                .boxed()
+            }
+
+            fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&http_client::Url> {
+                None
+            }
+        }
+
+        let (release_tx, release_rx) = futures::channel::oneshot::channel();
+        let queued = BoundedImageHttpClient::with_limits(
+            Arc::new(GatedStub {
+                gate: parking_lot::Mutex::new(Some(release_rx)),
                 body: tiny_png.clone(),
-                content_length: None,
             }),
-            in_flight: Arc::new(AtomicUsize::new(1)),
-            max_in_flight: 1,
-            max_bytes: 1024,
-        };
-        let req = Request::get("https://example.com/busy.png")
+            1,
+            1024,
+        );
+        let first_req = Request::get("https://example.com/first")
             .body(AsyncBody::empty())
             .unwrap();
-        assert!(futures::executor::block_on(limited.send(req)).is_err());
+        let second_req = Request::get("https://example.com/second")
+            .body(AsyncBody::empty())
+            .unwrap();
+        let first_fut = queued.send(first_req);
+        let second_fut = queued.send(second_req);
+        let (first_res, second_res) = futures::executor::block_on(async move {
+            let releaser = async move {
+                let _ = release_tx.send(());
+            };
+            let (a, b, _) = futures::future::join3(first_fut, second_fut, releaser).await;
+            (a, b)
+        });
+        assert_eq!(first_res.unwrap().status(), 200);
+        assert_eq!(second_res.unwrap().status(), 200);
+
+        struct StallingStub {
+            stall: std::sync::atomic::AtomicBool,
+            body: Vec<u8>,
+        }
+
+        impl HttpClient for StallingStub {
+            fn send(
+                &self,
+                _req: Request<AsyncBody>,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<Response<AsyncBody>>>
+            {
+                let stall = self.stall.swap(false, std::sync::atomic::Ordering::AcqRel);
+                let body = self.body.clone();
+                async move {
+                    if stall {
+                        futures::future::pending::<()>().await;
+                    }
+                    Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from(body))?)
+                }
+                .boxed()
+            }
+
+            fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&http_client::Url> {
+                None
+            }
+        }
+
+        let stalling = BoundedImageHttpClient::with_limits_and_timeout(
+            Arc::new(StallingStub {
+                stall: std::sync::atomic::AtomicBool::new(true),
+                body: tiny_png.clone(),
+            }),
+            1,
+            1024,
+            std::time::Duration::from_millis(50),
+        );
+        let stalled_req = Request::get("https://example.com/stall.png")
+            .body(AsyncBody::empty())
+            .unwrap();
+        let timeout_err = futures::executor::block_on(stalling.send(stalled_req))
+            .err()
+            .expect("stalled fetch must time out");
+        assert!(
+            timeout_err.to_string().contains("timed out"),
+            "{timeout_err}"
+        );
+        let recovered_req = Request::get("https://example.com/ok.png")
+            .body(AsyncBody::empty())
+            .unwrap();
+        assert_eq!(
+            futures::executor::block_on(stalling.send(recovered_req))
+                .unwrap()
+                .status(),
+            200
+        );
 
         struct RedirectStub {
             location: String,

@@ -1,0 +1,475 @@
+use std::hash::{Hash, Hasher};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ardia_shell::materialize::{ImageKind, ImageLoader, MAX_LOCAL_IMAGE_BYTES};
+use futures::AsyncReadExt as _;
+use gpui::{
+    App, Asset, Image, ImageCacheError, ImageFormat, ImageSource, RenderImage, SharedUri,
+    SvgRenderer, Window,
+};
+use http_client::AsyncBody;
+
+use super::host::{PluginCtx, fs_guard};
+use crate::shell::{ImageFetchLimiter, MAX_GPUI_IMAGE_BYTES, check_decoded_image_dimensions};
+
+pub const MAX_PLUGIN_IMAGE_DECODED_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_PLUGIN_IMAGE_SVG_BYTES: usize = 1024 * 1024;
+pub const MAX_CONCURRENT_FILE_IMAGE_LOADS: usize = 16;
+
+pub(crate) struct PluginImageBudget {
+    used: AtomicU64,
+    limit: u64,
+}
+
+pub(crate) struct BudgetLease {
+    budget: Arc<PluginImageBudget>,
+    reserved: u64,
+    committed: bool,
+}
+
+impl Drop for BudgetLease {
+    fn drop(&mut self) {
+        if !self.committed && self.reserved > 0 {
+            self.budget.release(self.reserved);
+        }
+    }
+}
+
+impl BudgetLease {
+    fn adjust(&mut self, actual: u64) -> anyhow::Result<()> {
+        if actual > self.reserved {
+            let extra = actual - self.reserved;
+            self.budget.reserve_raw(extra)?;
+            self.reserved = actual;
+        } else if actual < self.reserved {
+            self.budget.release(self.reserved - actual);
+            self.reserved = actual;
+        }
+        Ok(())
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl PluginImageBudget {
+    pub(crate) fn new(limit: u64) -> Arc<Self> {
+        Arc::new(Self {
+            used: AtomicU64::new(0),
+            limit,
+        })
+    }
+
+    fn reserve_raw(&self, bytes: u64) -> anyhow::Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                let next = current.checked_add(bytes)?;
+                (next <= self.limit).then_some(next)
+            })
+            .map_err(|_| anyhow::anyhow!("plugin image memory budget exceeded"))?;
+        Ok(())
+    }
+
+    fn release(&self, bytes: u64) {
+        if bytes > 0 {
+            self.used.fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+
+    pub(crate) fn try_reserve(self: &Arc<Self>, bytes: u64) -> anyhow::Result<BudgetLease> {
+        self.reserve_raw(bytes)?;
+        Ok(BudgetLease {
+            budget: Arc::clone(self),
+            reserved: bytes,
+            committed: false,
+        })
+    }
+
+    #[cfg(test)]
+    fn used(&self) -> u64 {
+        self.used.load(Ordering::Acquire)
+    }
+}
+
+struct PluginImageContext {
+    storage_dir: PathBuf,
+    plugin_dir: PathBuf,
+    config_dir: PathBuf,
+    allow_ardia_data: bool,
+    allow_arbitrary_fs: bool,
+    budget: Arc<PluginImageBudget>,
+    file_limiter: Arc<ImageFetchLimiter>,
+}
+
+#[derive(Clone)]
+enum PluginImageRequest {
+    File(PathBuf),
+    Uri(SharedUri),
+    Inline(Arc<Image>),
+}
+
+#[derive(Clone)]
+struct PluginImageSource {
+    runtime_token: u64,
+    request: PluginImageRequest,
+    context: Arc<PluginImageContext>,
+}
+
+impl PartialEq for PluginImageSource {
+    fn eq(&self, other: &Self) -> bool {
+        if self.runtime_token != other.runtime_token {
+            return false;
+        }
+        match (&self.request, &other.request) {
+            (PluginImageRequest::File(a), PluginImageRequest::File(b)) => a == b,
+            (PluginImageRequest::Uri(a), PluginImageRequest::Uri(b)) => a == b,
+            (PluginImageRequest::Inline(a), PluginImageRequest::Inline(b)) => a.id() == b.id(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PluginImageSource {}
+
+impl Hash for PluginImageSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.runtime_token.hash(state);
+        match &self.request {
+            PluginImageRequest::File(path) => {
+                0u8.hash(state);
+                path.hash(state);
+            }
+            PluginImageRequest::Uri(uri) => {
+                1u8.hash(state);
+                uri.hash(state);
+            }
+            PluginImageRequest::Inline(image) => {
+                2u8.hash(state);
+                image.id().hash(state);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum PluginImageAsset {}
+
+impl Asset for PluginImageAsset {
+    type Source = PluginImageSource;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(
+        source: Self::Source,
+        cx: &mut App,
+    ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
+        let client = cx.http_client();
+        let svg_renderer = cx.svg_renderer();
+        async move {
+            let bytes = match source.request {
+                PluginImageRequest::File(path) => {
+                    let _slot = source.context.file_limiter.acquire().await;
+                    let roots = fs_guard::ProtectedRoots {
+                        storage_dir: &source.context.storage_dir,
+                        plugin_dir: &source.context.plugin_dir,
+                        config_dir: &source.context.config_dir,
+                        allow_ardia_data: source.context.allow_ardia_data,
+                        allow_arbitrary_fs: source.context.allow_arbitrary_fs,
+                    };
+                    load_bounded_file_bytes(&path, &roots, MAX_LOCAL_IMAGE_BYTES)
+                        .map_err(|error| ImageCacheError::Other(Arc::new(error)))?
+                }
+                PluginImageRequest::Uri(uri) => {
+                    let mut response = client
+                        .get(uri.as_ref(), AsyncBody::empty(), true)
+                        .await
+                        .map_err(|error| ImageCacheError::Other(Arc::new(error)))?;
+                    let mut body = Vec::new();
+                    response
+                        .body_mut()
+                        .take(MAX_GPUI_IMAGE_BYTES.saturating_add(1) as u64)
+                        .read_to_end(&mut body)
+                        .await
+                        .map_err(|error| ImageCacheError::Io(Arc::new(error)))?;
+                    if body.len() > MAX_GPUI_IMAGE_BYTES {
+                        return Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
+                            "image response exceeds byte limit"
+                        ))));
+                    }
+                    if !response.status().is_success() {
+                        let text = String::from_utf8_lossy(&body);
+                        let first_line = text.lines().next().unwrap_or("").trim_end().to_owned();
+                        return Err(ImageCacheError::BadStatus {
+                            uri,
+                            status: response.status(),
+                            body: first_line,
+                        });
+                    }
+                    body
+                }
+                PluginImageRequest::Inline(image) => image.bytes().to_vec(),
+            };
+            decode_bounded_image(bytes, svg_renderer, &source.context.budget)
+                .map_err(|error| ImageCacheError::Other(Arc::new(error)))
+        }
+    }
+}
+
+fn map_image_format(format: image::ImageFormat) -> anyhow::Result<ImageFormat> {
+    match format {
+        image::ImageFormat::Png => Ok(ImageFormat::Png),
+        image::ImageFormat::Jpeg => Ok(ImageFormat::Jpeg),
+        image::ImageFormat::Gif => Ok(ImageFormat::Gif),
+        image::ImageFormat::WebP => Ok(ImageFormat::Webp),
+        image::ImageFormat::Bmp => Ok(ImageFormat::Bmp),
+        image::ImageFormat::Ico => Ok(ImageFormat::Ico),
+        image::ImageFormat::Tiff => Ok(ImageFormat::Tiff),
+        image::ImageFormat::Pnm => Ok(ImageFormat::Pnm),
+        other => anyhow::bail!("unsupported image format {other:?}"),
+    }
+}
+
+fn render_image_bytes(render: &RenderImage) -> u64 {
+    (0..render.frame_count())
+        .filter_map(|index| render.as_bytes(index))
+        .map(|frame| frame.len() as u64)
+        .sum()
+}
+
+pub(crate) fn load_bounded_file_bytes(
+    path: &Path,
+    roots: &fs_guard::ProtectedRoots<'_>,
+    max_bytes: usize,
+) -> anyhow::Result<Vec<u8>> {
+    let real = fs_guard::path_refusal(path, roots).map_err(|why| anyhow::anyhow!("{why}"))?;
+    let file = std::fs::File::open(&real)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        anyhow::bail!("image path is not a regular file");
+    }
+    if meta.len() > max_bytes as u64 {
+        anyhow::bail!("image file exceeds byte limit");
+    }
+    let mut bytes = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        anyhow::bail!("image file exceeds byte limit");
+    }
+    Ok(bytes)
+}
+
+fn decode_bounded_image(
+    bytes: Vec<u8>,
+    svg_renderer: SvgRenderer,
+    budget: &Arc<PluginImageBudget>,
+) -> anyhow::Result<Arc<RenderImage>> {
+    if let Ok(format) = image::guess_format(&bytes) {
+        let estimated = check_decoded_image_dimensions(&bytes)?;
+        let mut lease = budget.try_reserve(estimated)?;
+        let gpui_format = map_image_format(format)?;
+        let render = Image::from_bytes(gpui_format, bytes).to_image_data(svg_renderer)?;
+        let actual = render_image_bytes(&render);
+        lease.adjust(actual)?;
+        lease.commit();
+        return Ok(render);
+    }
+    if bytes.len() > MAX_PLUGIN_IMAGE_SVG_BYTES {
+        anyhow::bail!("svg image exceeds byte limit");
+    }
+    let mut lease = budget.try_reserve(bytes.len() as u64)?;
+    let render = Image::from_bytes(ImageFormat::Svg, bytes).to_image_data(svg_renderer)?;
+    let actual = render_image_bytes(&render);
+    lease.adjust(actual)?;
+    lease.commit();
+    Ok(render)
+}
+
+fn net_host_matches(host: &str, declared: &str) -> bool {
+    let trimmed = declared.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let pattern = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = pattern.split('/').next().unwrap_or("");
+    let host_part = if authority.starts_with('[') {
+        authority
+            .split_once(']')
+            .map_or(authority, |(bracketed, _)| {
+                bracketed.trim_start_matches('[')
+            })
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host_part.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = host_part.strip_prefix("*.") {
+        let lower_host = host.to_ascii_lowercase();
+        let lower_suffix = suffix.to_ascii_lowercase();
+        lower_host == lower_suffix
+            || (lower_host.ends_with(&lower_suffix)
+                && lower_host
+                    .as_bytes()
+                    .get(lower_host.len().saturating_sub(lower_suffix.len() + 1))
+                    == Some(&b'.'))
+    } else {
+        host.eq_ignore_ascii_case(host_part)
+    }
+}
+
+fn custom_source(source: PluginImageSource) -> ImageSource {
+    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
+        window.use_asset::<PluginImageAsset>(&source, cx)
+    }))
+}
+
+pub(super) fn plugin_image_loader(
+    ctx: &PluginCtx,
+    file_limiter: Arc<ImageFetchLimiter>,
+) -> ImageLoader {
+    let net_hosts = ctx.manifest.capabilities.net.clone();
+    let allow_arbitrary_fs = ctx.manifest.capabilities.fs.is_some();
+    let allow_fs = allow_arbitrary_fs || ctx.effective.ardia_data;
+    let runtime_token = ctx.runtime_token;
+    let context = Arc::new(PluginImageContext {
+        storage_dir: ctx.storage_dir.clone(),
+        plugin_dir: ctx.dir.clone(),
+        config_dir: ctx.config_dir.clone(),
+        allow_ardia_data: ctx.effective.ardia_data,
+        allow_arbitrary_fs,
+        budget: PluginImageBudget::new(MAX_PLUGIN_IMAGE_DECODED_BYTES),
+        file_limiter,
+    });
+    Arc::new(move |kind| match kind {
+        ImageKind::Asset(asset) => Some(ImageSource::from(asset)),
+        ImageKind::Inline(image) => Some(custom_source(PluginImageSource {
+            runtime_token,
+            request: PluginImageRequest::Inline(image),
+            context: Arc::clone(&context),
+        })),
+        ImageKind::Uri(uri) => {
+            let allowed = net_hosts.as_ref()?;
+            let parsed = url::Url::parse(uri.as_ref()).ok()?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return None;
+            }
+            if !allowed.is_empty()
+                && !parsed
+                    .host_str()
+                    .is_some_and(|host| allowed.iter().any(|entry| net_host_matches(host, entry)))
+            {
+                return None;
+            }
+            Some(custom_source(PluginImageSource {
+                runtime_token,
+                request: PluginImageRequest::Uri(uri),
+                context: Arc::clone(&context),
+            }))
+        }
+        ImageKind::File(path) => {
+            if !allow_fs {
+                return None;
+            }
+            Some(custom_source(PluginImageSource {
+                runtime_token,
+                request: PluginImageRequest::File(path),
+                context: Arc::clone(&context),
+            }))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn net_host_matcher_honors_exact_wildcard_and_origin_entries() {
+        assert!(net_host_matches("cdn.example.com", "cdn.example.com"));
+        assert!(net_host_matches(
+            "CDN.EXAMPLE.COM",
+            "https://cdn.example.com/assets"
+        ));
+        assert!(net_host_matches("img.cdn.example.com", "*.cdn.example.com"));
+        assert!(net_host_matches("cdn.example.com", "*.cdn.example.com"));
+        assert!(!net_host_matches(
+            "evilcdn.example.com",
+            "*.cdn.example.com"
+        ));
+        assert!(!net_host_matches("127.0.0.1", "cdn.example.com"));
+        assert!(net_host_matches("anything.example", "*"));
+    }
+
+    #[test]
+    fn bounded_file_loader_enforces_guard_regular_file_and_byte_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let storage_dir = data_dir.join("PluginStorage").join("demo");
+        let plugin_dir = data_dir.join("Plugins").join("demo");
+        let config_dir = dir.path().join("config");
+        let allowed_dir = dir.path().join("pictures");
+        for path in [&storage_dir, &plugin_dir, &config_dir, &allowed_dir] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let png = sample_png(8, 8);
+        let ok_file = allowed_dir.join("ok.png");
+        std::fs::write(&ok_file, &png).unwrap();
+        let big_file = allowed_dir.join("big.bin");
+        std::fs::write(&big_file, vec![0u8; 256]).unwrap();
+
+        let roots = fs_guard::ProtectedRoots {
+            storage_dir: &storage_dir,
+            plugin_dir: &plugin_dir,
+            config_dir: &config_dir,
+            allow_ardia_data: false,
+            allow_arbitrary_fs: true,
+        };
+        let loaded = load_bounded_file_bytes(&ok_file, &roots, 4096).unwrap();
+        assert_eq!(loaded, png);
+        assert!(load_bounded_file_bytes(&big_file, &roots, 128).is_err());
+        assert!(load_bounded_file_bytes(&allowed_dir, &roots, 4096).is_err());
+
+        let grants_file = data_dir.join("PluginsV3").join("grants.json");
+        std::fs::create_dir_all(grants_file.parent().unwrap()).unwrap();
+        std::fs::write(&grants_file, b"{}").unwrap();
+        assert!(load_bounded_file_bytes(&grants_file, &roots, 4096).is_err());
+    }
+
+    #[test]
+    fn plugin_image_budget_caps_total_decoded_bytes_and_refunds_on_drop() {
+        let budget = PluginImageBudget::new(2048);
+        let first = budget.try_reserve(1024).unwrap();
+        first.commit();
+        assert_eq!(budget.used(), 1024);
+        {
+            let _uncommitted = budget.try_reserve(1024).unwrap();
+            assert_eq!(budget.used(), 2048);
+            assert!(budget.try_reserve(1).is_err());
+        }
+        assert_eq!(budget.used(), 1024);
+
+        let mut resizable = budget.try_reserve(512).unwrap();
+        resizable.adjust(256).unwrap();
+        resizable.commit();
+        assert_eq!(budget.used(), 1280);
+        assert!(budget.try_reserve(1024).is_err());
+    }
+}

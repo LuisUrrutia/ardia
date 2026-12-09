@@ -303,6 +303,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("plugins/v3/journal.rs pending", "data"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
+    ("shell.rs waiters", "data"),
     ("strip_follow.rs echoes", "data"),
     ("strip_follow.rs inserted", "data"),
     ("sync_engine/adapters/extensions.rs queued", "data"),

@@ -108,8 +108,10 @@ Styles.
   4 MiB (`image/png`, `image/jpeg`, `image/jpg`, `image/webp`, `image/gif`, `image/svg+xml`,
   `image/bmp`, `image/x-icon`, `image/vnd.microsoft.icon`, `image/ico`), `http(s)://` URLs (gated
   by `capabilities.net` and any declared host allow-list, bounded to 16 MiB with same-host
-  redirects only), and `file://` / local paths (gated by `capabilities.fs` or `ardiaData` and the
-  protected-path guard, regular files up to 16 MiB).
+  redirects only and a 30 s deadline), and `file://` / local paths (gated by `capabilities.fs` or
+  `ardiaData` and the protected-path guard, opened once and read with a 16 MiB cap). All plugin
+  images are checked to at most 8192×8192 / 16 MP decoded and share a 128 MiB per-plugin decoded
+  raster budget.
 - Standard native widgets in `ardia/widgets`: `TextInput`, `LiquidGlass`, `VirtualList`, `Markdown`,
   `TabViewport`, `NativeSlot`, `DockArea`, `WebView`, `Canvas`, `Favicon`, `Modal`, and `Animated`.
 - `<Animated>` interpolates `x`, `y`, `width`, `height`, `opacity`, and `radius` (`linear`,

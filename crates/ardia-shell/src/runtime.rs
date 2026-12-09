@@ -522,7 +522,7 @@ pub struct RuntimeConfig {
     pub sources: Arc<dyn ModuleSource>,
     pub host_modules: Vec<HostModule>,
     pub widgets: Arc<NativeWidgetRegistry>,
-    pub image_policy: Option<crate::materialize::ImagePolicy>,
+    pub image_loader: Option<crate::materialize::ImageLoader>,
     pub thread_name: String,
     pub diagnostics: Arc<Diagnostics>,
     carry: Option<Carry>,
@@ -536,7 +536,7 @@ impl RuntimeConfig {
             sources,
             host_modules: Vec::new(),
             widgets: Arc::new(NativeWidgetRegistry::new()),
-            image_policy: None,
+            image_loader: None,
             thread_name: "ardia-shell".to_owned(),
             diagnostics: Arc::new(Diagnostics::new()),
             carry: None,
@@ -579,8 +579,8 @@ impl RuntimeConfig {
         self
     }
 
-    pub fn image_policy(mut self, policy: crate::materialize::ImagePolicy) -> Self {
-        self.image_policy = Some(policy);
+    pub fn image_loader(mut self, loader: crate::materialize::ImageLoader) -> Self {
+        self.image_loader = Some(loader);
         self
     }
 }
@@ -591,7 +591,7 @@ struct Inner {
     next_seq: Arc<AtomicU64>,
     stats: Arc<RuntimeStats>,
     widgets: Arc<NativeWidgetRegistry>,
-    image_policy: Option<crate::materialize::ImagePolicy>,
+    image_loader: Option<crate::materialize::ImageLoader>,
     host: Arc<HostRegistry>,
     palette: RwLock<Arc<ThemePalette>>,
     next_view: AtomicU64,
@@ -688,7 +688,7 @@ impl ShellRuntime {
                 next_seq: Arc::new(AtomicU64::new(0)),
                 stats,
                 widgets: config.widgets,
-                image_policy: config.image_policy,
+                image_loader: config.image_loader,
                 host,
                 palette: RwLock::new(config.palette),
                 next_view: AtomicU64::new(1),
@@ -718,8 +718,8 @@ impl ShellRuntime {
         &self.inner.widgets
     }
 
-    pub fn image_policy(&self) -> Option<&crate::materialize::ImagePolicy> {
-        self.inner.image_policy.as_ref()
+    pub fn image_loader(&self) -> Option<&crate::materialize::ImageLoader> {
+        self.inner.image_loader.as_ref()
     }
 
     pub fn host(&self) -> &Arc<HostRegistry> {

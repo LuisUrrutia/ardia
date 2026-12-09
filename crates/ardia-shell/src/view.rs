@@ -176,7 +176,7 @@ impl ShellView {
             widgets: self.runtime.widgets(),
             palette: &palette,
             sink: &sink,
-            image_policy: self.runtime.image_policy(),
+            image_loader: self.runtime.image_loader(),
         };
         let (element, stats) = materializer.build(window, cx);
         self.metrics.last_materialize = started.elapsed();

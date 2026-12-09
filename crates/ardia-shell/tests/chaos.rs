@@ -216,7 +216,7 @@ impl Render for Harness {
             widgets: &self.widgets,
             palette: &self.palette,
             sink: &self.sink,
-            image_policy: None,
+            image_loader: None,
         }
         .build(window, cx);
         self.stats = stats;
