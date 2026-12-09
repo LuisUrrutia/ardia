@@ -1703,6 +1703,96 @@ def judge_push(top, commits):
     return None
 
 
+MAIN_REF = "refs/heads/main"
+MAIN_PUSH_VARIABLE = "ARDIA_ALLOW_PUSH_TO_MAIN"
+
+
+def main_push_allowed():
+    return os.environ.get(MAIN_PUSH_VARIABLE) == "1"
+
+
+def current_branch_ref(top):
+    return output_of(top, "symbolic-ref", "-q", "HEAD")
+
+
+def main_push_message(remote, source, branch):
+    target = branch if branch and branch != "main" else "<branch>"
+    return (
+        f"Blocked: this push would update {remote or 'the remote'}'s main from {source}, not from a local main branch. "
+        "A branch made from origin/main tracks it, so a bare `git push` (with push.default=upstream) or `HEAD:main` lands "
+        f"on main without a PR. Push the branch under its own name: `git branch --unset-upstream && git push -u origin "
+        f"HEAD:{target}`, then open a PR (scripts/agent/worktree-setup makes new branches in a worktree push that way). "
+        f"Only the owner can push another branch to main, by starting the session with {MAIN_PUSH_VARIABLE}=1."
+    )
+
+
+def described_source(local_ref, local_sha):
+    if local_ref == "(delete)":
+        return "a delete"
+    if local_ref.startswith("refs/heads/"):
+        return f"branch {local_ref[len('refs/heads/'):]}"
+    return f"{local_ref} at {local_sha[:10]}" if local_ref != local_sha else f"commit {local_sha[:10]}"
+
+
+def branch_for_hint(top, resolved):
+    for name in (resolved, current_branch_ref(top) or ""):
+        if name.startswith("refs/heads/"):
+            return name[len("refs/heads/") :]
+    return None
+
+
+def main_push_in_pre_push(top, remote, lines):
+    if main_push_allowed():
+        return None
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or fields[2] != MAIN_REF:
+            continue
+        local_ref, local_sha = fields[0], fields[1]
+        resolved = (current_branch_ref(top) or "HEAD") if local_ref == "HEAD" else local_ref
+        if resolved == MAIN_REF:
+            continue
+        source = described_source(resolved, local_sha) if resolved != "HEAD" else f"a detached HEAD at {local_sha[:10]}"
+        return main_push_message(remote, source, branch_for_hint(top, resolved))
+    return None
+
+
+def push_lands_on_main(top, remote, refspec):
+    source, colon, destination = refspec.lstrip("+").partition(":")
+    if colon:
+        if destination not in ("main", MAIN_REF):
+            return None
+        if not source:
+            return "a delete"
+        resolved = output_of(top, "rev-parse", "--symbolic-full-name", source) or ""
+        if resolved == MAIN_REF:
+            return None
+        if resolved.startswith("refs/heads/"):
+            return f"branch {resolved[len('refs/heads/'):]}"
+        return f"{source} ({'a detached HEAD' if resolved == 'HEAD' else 'not a branch'})"
+    if source in ("HEAD", "@"):
+        return None
+    branch = branch_of(top, source or "HEAD")
+    if not branch or branch == "main":
+        return None
+    pushed_to = output_of(top, "rev-parse", "--symbolic-full-name", f"{branch}@{{push}}") or ""
+    if not pushed_to.startswith("refs/remotes/") or not pushed_to.endswith("/main"):
+        return None
+    if remote and pushed_to != f"refs/remotes/{remote}/main":
+        return None
+    return f"branch {branch}"
+
+
+def main_push_in_command(top, remote, refspecs):
+    if main_push_allowed():
+        return None
+    for refspec in refspecs or [""]:
+        source = push_lands_on_main(top, remote, refspec)
+        if source:
+            return main_push_message(remote, source, branch_for_hint(top, ""))
+    return None
+
+
 PUSH_PATTERN = re.compile(r"\bgit\b[^;&|\n]*\bpush\b")
 
 
@@ -1754,15 +1844,18 @@ def unchecked_push():
         targets = push_targets(args)
         if targets is None:
             continue
-        _, refspecs = targets
+        remote, refspecs = targets
         for directory in directories:
             try:
                 top = checkout_of(directory)
                 commits = pushed_commits(top, refspecs) if top else []
+                onto_main = main_push_in_command(top, remote, refspecs) if top else None
             except UnresolvedCheckout as unresolved:
                 return unresolved_message(unresolved)
             except Exception as error:
                 return unrunnable_guard(f"a push from {directory}", error)
+            if onto_main:
+                return onto_main
             message = judge_push(top, commits) if commits else None
             if message:
                 return message
@@ -1776,6 +1869,9 @@ def unchecked_pre_push(lines):
         return unresolved_message(unresolved)
     if top is None:
         return unresolved_message(f"git could not resolve the checkout at {cwd}")
+    onto_main = main_push_in_pre_push(top, sys.argv[2] if len(sys.argv) > 2 else None, lines)
+    if onto_main:
+        return onto_main
     commits = []
     for line in lines:
         fields = line.split()
