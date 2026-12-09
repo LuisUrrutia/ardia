@@ -645,6 +645,7 @@ pub mod socket {
     use super::wire::{REQUESTS, answer_wire_line_with, read_line, reply};
     use crate::control_doorbell::{Grant, refusal_line};
     use crate::coordinator::AppCoordinator;
+    use crate::plugins::os_fs::{FileLock, TryLock};
 
     pub const MAX_CONNECTIONS: usize = 8;
     pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -662,22 +663,7 @@ pub mod socket {
         wake: Option<UnixStream>,
         thread: Option<JoinHandle<()>>,
         open: Open,
-        _lock: SocketLock,
-    }
-
-    #[derive(Debug)]
-    struct SocketLock(std::fs::File);
-
-    impl AsRawFd for SocketLock {
-        fn as_raw_fd(&self) -> std::os::fd::RawFd {
-            self.0.as_raw_fd()
-        }
-    }
-
-    impl Drop for SocketLock {
-        fn drop(&mut self) {
-            unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
-        }
+        _lock: FileLock,
     }
 
     fn only_owner_can_connect(path: &Path) -> bool {
@@ -928,7 +914,7 @@ pub mod socket {
         false
     }
 
-    fn take_lock(socket: &Path) -> io::Result<SocketLock> {
+    fn take_lock(socket: &Path) -> io::Result<FileLock> {
         let path = lock_path(socket);
         let lock = match open_lock_file(&path) {
             Ok(lock) => Ok(lock),
@@ -953,17 +939,19 @@ pub mod socket {
                 "The socket's lock file isn't yours alone, so Ardia won't serve this data folder.",
             ));
         }
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            ardia_telemetry::counts::count("cli_socket_lock_refusals");
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                "Another Ardia is serving this data folder.",
-            ));
+        match FileLock::try_acquire(lock) {
+            TryLock::Held(lock) => Ok(lock),
+            TryLock::Busy(_) | TryLock::Failed(_) => {
+                ardia_telemetry::counts::count("cli_socket_lock_refusals");
+                Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "Another Ardia is serving this data folder.",
+                ))
+            }
         }
-        Ok(SocketLock(lock))
     }
 
-    fn claim(path: &Path) -> io::Result<(UnixListener, SocketLock)> {
+    fn claim(path: &Path) -> io::Result<(UnixListener, FileLock)> {
         if path.as_os_str().len() > MAX_SOCKET_PATH {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1237,7 +1225,7 @@ pub mod socket {
         #[cfg(test)]
         pub(crate) fn fd_copies(&self) -> Vec<std::os::fd::OwnedFd> {
             use std::os::fd::AsFd;
-            let mut copies = vec![self._lock.0.try_clone().expect("lock copy").into()];
+            let mut copies = vec![self._lock.as_fd().try_clone_to_owned().expect("lock copy")];
             if let Some(wake) = &self.wake {
                 copies.push(wake.as_fd().try_clone_to_owned().expect("wake copy"));
             }
@@ -1978,7 +1966,10 @@ pub mod socket {
                 std::fs::symlink_metadata(&lock).expect("lock").mode() & 0o7777,
                 0o600
             );
-            assert_eq!(extended_access(again.1.as_raw_fd()), Access::None);
+            assert_eq!(
+                extended_access(std::os::fd::AsFd::as_fd(&again.1).as_raw_fd()),
+                Access::None
+            );
             drop(again);
             std::fs::remove_file(&lock).expect("lock");
             std::os::unix::fs::symlink(folder.join("elsewhere"), &lock).expect("link");
@@ -2094,7 +2085,9 @@ pub mod socket {
             let held = take_lock(&socket).expect("another instance holds the lock");
             app.configure_control_socket(folder, Some(socket.clone()));
             assert!(!app.control_socket_healthy());
-            let spawned_child_copy = held.0.try_clone().expect("copy");
+            let spawned_child_copy = std::os::fd::AsFd::as_fd(&held)
+                .try_clone_to_owned()
+                .expect("copy");
             drop(held);
             assert!(app.ensure_control_socket());
             drop(spawned_child_copy);
