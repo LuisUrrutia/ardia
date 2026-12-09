@@ -2727,9 +2727,8 @@ impl TextInput {
         let selecting = self.dragging;
         self.end_drag();
         let Some(drag) = self.text_drag.take() else {
-            let released_at = self.drag_index(event.position);
-            if selecting && released_at != self.cursor() {
-                self.select_to(released_at, cx);
+            if selecting && self.drag_index(event.position) != self.cursor() {
+                self.select_dragged_to(event.position, cx);
             }
             return;
         };
@@ -3119,13 +3118,25 @@ impl TextInput {
         let Some(bounds) = self.bounds else {
             return self.index_for_position(position);
         };
-        let last_row_y = (bounds.bottom() - px(1.)).max(bounds.top());
-        let y = if self.wraps() {
-            position.y.clamp(bounds.top(), last_row_y)
-        } else {
-            position.y
-        };
+        let y = self.wrapped_drag_y(position).unwrap_or(position.y);
         self.index_for_position(point(position.x.clamp(bounds.left(), bounds.right()), y))
+    }
+
+    fn wrapped_drag_y(&self, position: Point<Pixels>) -> Option<Pixels> {
+        let bounds = self.bounds.filter(|_| self.wraps())?;
+        let last_row_y = (bounds.bottom() - px(1.)).max(bounds.top());
+        Some(position.y.clamp(bounds.top(), last_row_y))
+    }
+
+    fn select_dragged_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let revealing = self.reveal_caret;
+        self.select_to(self.drag_index(position), cx);
+        if self
+            .wrapped_drag_y(position)
+            .is_some_and(|y| y != position.y)
+        {
+            self.reveal_caret = revealing;
+        }
     }
 
     fn end_drag(&mut self) {
@@ -3139,7 +3150,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.drag_index(position), cx);
+        self.select_dragged_to(position, cx);
         let Some(bounds) = self.bounds.filter(|_| !self.wraps()) else {
             return;
         };
@@ -4129,13 +4140,14 @@ mod tests {
 
     struct Field {
         input: Entity<TextInput>,
+        height: f32,
     }
 
     impl Render for Field {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .w(px(FIELD_WIDTH))
-                .h(px(FIELD_HEIGHT))
+                .h(px(self.height))
                 .flex()
                 .child(self.input.clone())
         }
@@ -4145,13 +4157,21 @@ mod tests {
         cx: &mut TestAppContext,
         multiline: bool,
     ) -> (Entity<TextInput>, &mut VisualTestContext) {
+        sized_field(cx, multiline, FIELD_HEIGHT)
+    }
+
+    fn sized_field(
+        cx: &mut TestAppContext,
+        multiline: bool,
+        height: f32,
+    ) -> (Entity<TextInput>, &mut VisualTestContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
         let (view, cx) = cx.add_window_view(|_, cx| {
             let input = cx.new(|cx| {
                 let input = TextInput::new("", cx);
                 if multiline { input.multiline() } else { input }
             });
-            Field { input }
+            Field { input, height }
         });
         let input = view.read_with(cx, |field, _| field.input.clone());
         cx.update(|window, cx| focus_input(&input, window, cx));
@@ -5239,6 +5259,84 @@ mod tests {
         assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..4);
         assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
         cx.simulate_mouse_up(bounds.origin, MouseButton::Left, none);
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn dragging_below_a_wrapping_field_keeps_a_clipped_last_row_in_place(cx: &mut TestAppContext) {
+        let (input, cx) = sized_field(cx, true, 50.);
+        type_text(&input, cx, "1\n2\n3\n4\n5\n6");
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.run_until_parked();
+        let bounds = field_bounds(&input, cx);
+        let none = gpui::Modifiers::none();
+        let below = point(bounds.left() + px(1.), bounds.bottom() + px(200.));
+
+        cx.simulate_mouse_down(
+            bounds.origin + point(px(1.), px(1.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(below, MouseButton::Left, none);
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..4);
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+
+        cx.simulate_mouse_up(below, MouseButton::Left, none);
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..4);
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+
+        input.update(cx, |i, cx| i.move_to(4, cx));
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(4.));
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn a_selection_drag_extends_before_the_next_repaint(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        type_text(&input, cx, "hello world");
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.run_until_parked();
+        let bounds = field_bounds(&input, cx);
+        let y = bounds.center().y;
+        let none = gpui::Modifiers::none();
+        let reached = cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position: point(bounds.left() + px(1.), y),
+                    modifiers: none,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(bounds.left() + px(CHAR * 5.), y),
+                    modifiers: none,
+                    pressed_button: Some(MouseButton::Left),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(bounds.left() + px(CHAR * 8.), y),
+                    modifiers: none,
+                    pressed_button: Some(MouseButton::Left),
+                }),
+                cx,
+            );
+            input.read(cx).selection()
+        });
+        assert!(reached.start == 0 && reached.end >= 7, "{reached:?}");
+        cx.simulate_mouse_up(
+            point(bounds.left() + px(CHAR * 8.), y),
+            MouseButton::Left,
+            none,
+        );
     }
 
     fn swipe_event(
