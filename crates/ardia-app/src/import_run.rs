@@ -194,6 +194,20 @@ fn profile_wants(plan: &ImportPlan, profile: &ImportBrowserProfile, kind: &str) 
     wants(plan, kind) && (profile.kinds.is_empty() || profile.kinds.iter().any(|k| k == kind))
 }
 
+fn if_present<T>(
+    present: impl Fn() -> bool,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Option<Result<T, String>> {
+    if !present() {
+        return None;
+    }
+    let found = read();
+    if found.is_err() && !present() {
+        return None;
+    }
+    Some(found)
+}
+
 pub fn needs_unlock(plan: &ImportPlan) -> bool {
     plan.kinds
         .iter()
@@ -216,11 +230,13 @@ fn read_safari(plan: &ImportPlan, home: Option<&Path>) -> Result<ReadProfile, St
     let history = data.history();
     Ok(ReadProfile {
         name: String::new(),
-        bookmarks: wants(plan, "bookmarks").then(|| {
-            data.bookmarks
-                .clone()
-                .ok_or_else(|| "No Safari bookmarks".to_owned())
-        }),
+        bookmarks: wants(plan, "bookmarks")
+            .then(|| match (&data.bookmarks, &data.bookmarks_problem) {
+                (Some(tree), _) => Some(Ok(tree.clone())),
+                (None, Some(problem)) => Some(Err(problem.clone())),
+                (None, None) => None,
+            })
+            .flatten(),
         history: wants(plan, "history").then_some(Ok(history)),
         passwords: (wants(plan, "passwords") && plan.source_id == SAFARI_EXPORT)
             .then_some(Ok(data.credentials)),
@@ -285,21 +301,28 @@ fn read_secrets(
     let path = Path::new(&profile.path);
     let now = ardia_state::store::now_ms() as f64;
     let browser = plan.source_name.clone();
+    let has = |kind: &str| crate::import::chromium_reads(path, kind);
     if profile_wants(plan, profile, "passwords") && !cancel.load(Ordering::Acquire) {
-        let found = match key {
-            Ok(key) => chromium_secrets::logins(path, key, cancel)
-                .and_then(|outcome| decrypted(outcome, "password", &browser, read)),
-            Err(problem) => Err(problem.clone()),
-        };
-        read.passwords = Some(found);
+        let found = if_present(
+            || has("passwords"),
+            || match key {
+                Ok(key) => chromium_secrets::logins(path, key, cancel)
+                    .and_then(|outcome| decrypted(outcome, "password", &browser, read)),
+                Err(problem) => Err(problem.clone()),
+            },
+        );
+        read.passwords = found;
     }
     if profile_wants(plan, profile, "cookies") && !cancel.load(Ordering::Acquire) {
-        let found = match key {
-            Ok(key) => chromium_secrets::cookies(path, key, now, cancel)
-                .and_then(|outcome| decrypted(outcome, "cookie", &browser, read)),
-            Err(problem) => Err(problem.clone()),
-        };
-        read.cookies = Some(found);
+        let found = if_present(
+            || has("cookies"),
+            || match key {
+                Ok(key) => chromium_secrets::cookies(path, key, now, cancel)
+                    .and_then(|outcome| decrypted(outcome, "cookie", &browser, read)),
+                Err(problem) => Err(problem.clone()),
+            },
+        );
+        read.cookies = found;
     }
 }
 
@@ -311,7 +334,13 @@ fn read_autofill(
     read: &mut ReadProfile,
 ) {
     use crate::import_readers::chromium_autofill;
-    let found = match chromium_autofill::load(profile, key, cancel) {
+    let Some(found) = if_present(
+        || crate::import::chromium_reads(profile, "autofill"),
+        || chromium_autofill::load(profile, key, cancel),
+    ) else {
+        return;
+    };
+    let found = match found {
         Ok(outcome) => {
             if outcome.locked_cards > 0 {
                 read.notes.push(format!(
@@ -353,15 +382,16 @@ fn read_firefox(
     use crate::import_readers::{favicons, firefox, firefox_logins, zen};
     let dir = PathBuf::from(&profile.path);
     let places = dir.join("places.sqlite");
+    let has = |kind: &str| crate::import::firefox_reads(&dir, kind);
     let mut read = ReadProfile {
         name: profile.name.clone(),
         ..ReadProfile::default()
     };
     if wants(plan, "bookmarks") {
-        read.bookmarks = Some(firefox::bookmarks(&places));
+        read.bookmarks = if_present(|| has("bookmarks"), || firefox::bookmarks(&places));
     }
     if wants(plan, "history") {
-        read.history = Some(firefox::history(&places));
+        read.history = if_present(|| has("history"), || firefox::history(&places));
     }
     if cancel.load(Ordering::Acquire) {
         return read;
@@ -390,16 +420,22 @@ fn read_firefox(
             }));
         }
         _ if wants(plan, "tabs") => {
-            read.tabs = Some(firefox::load_session(&dir).map(|session| session.tabs));
+            read.tabs = if_present(
+                || has("tabs"),
+                || firefox::load_session(&dir).map(|session| session.tabs),
+            );
         }
         _ => {}
     }
     if wants(plan, "passwords") {
-        read.passwords = Some(firefox_logins::logins(&dir, ""));
+        read.passwords = if_present(|| has("passwords"), || firefox_logins::logins(&dir, ""));
     }
     if wants(plan, "cookies") {
-        let found = firefox::cookies(&dir, ardia_state::store::now_ms() as f64);
-        if let Ok(outcome) = &found
+        let found = if_present(
+            || has("cookies"),
+            || firefox::cookies(&dir, ardia_state::store::now_ms() as f64),
+        );
+        if let Some(Ok(outcome)) = &found
             && outcome.skipped > 0
         {
             read.notes.push(format!(
@@ -407,7 +443,7 @@ fn read_firefox(
                 plural(outcome.skipped, "cookie")
             ));
         }
-        read.cookies = Some(found.map(|outcome| outcome.items));
+        read.cookies = found.map(|found| found.map(|outcome| outcome.items));
     }
     let pages = read_pages(&read);
     let known = favicons::session_icons(&session_icons, &pages);
@@ -458,6 +494,7 @@ fn read_chromium(
     asks: bool,
 ) -> ReadProfile {
     let path = PathBuf::from(&profile.path);
+    let has = |kind: &str| crate::import::chromium_reads(&path, kind);
     let mut read = ReadProfile {
         name: profile.name.clone(),
         default_profile: profile.is_default,
@@ -472,9 +509,12 @@ fn read_chromium(
         && !app_kinds.contains(&"tabs")
         && !locked_tabs
     {
-        read.tabs = Some(
-            crate::import_readers::chromium_sessions::load(&path, tabs_key)
-                .map(|session| session.tabs),
+        read.tabs = if_present(
+            || has("tabs"),
+            || {
+                crate::import_readers::chromium_sessions::load(&path, tabs_key)
+                    .map(|session| session.tabs)
+            },
         );
     }
     if dia_source(plan, asks) {
@@ -515,18 +555,24 @@ fn read_chromium(
     }
     read.dia.apple_script = !app_kinds.is_empty() && (!reads_file || read.dia.unreadable);
     if profile_wants(plan, profile, "bookmarks") {
-        read.bookmarks = Some(read_source(&ImportSource::ChromiumProfile {
-            label: plan.source_name.clone(),
-            path: path.clone(),
-        }));
+        read.bookmarks = if_present(
+            || has("bookmarks"),
+            || {
+                read_source(&ImportSource::ChromiumProfile {
+                    label: plan.source_name.clone(),
+                    path: path.clone(),
+                })
+            },
+        );
     }
     if cancel.load(Ordering::Acquire) {
         return read;
     }
     if profile_wants(plan, profile, "history") {
-        read.history = Some(crate::import_readers::chromium_history::read_cancellable(
-            &path, cancel,
-        ));
+        read.history = if_present(
+            || has("history"),
+            || crate::import_readers::chromium_history::read_cancellable(&path, cancel),
+        );
     }
     if cancel.load(Ordering::Acquire) {
         return read;
@@ -593,14 +639,14 @@ fn read_arc_extras(
         })
         .unwrap_or_default();
     if wants(plan, "linkRules") {
-        read.arc_routing = Some(
-            arc_sidebar::bounded_read(
-                &folder.join(arc_extras::ROUTING_FILE),
-                &folder,
-                arc_extras::ROUTING_BYTES,
-            )
-            .ok_or_else(|| "No readable Arc Air Traffic Control rules".to_owned())
-            .and_then(|data| arc_extras::routing(&data, &names)),
+        let file = folder.join(arc_extras::ROUTING_FILE);
+        read.arc_routing = if_present(
+            || std::fs::symlink_metadata(&file).is_ok(),
+            || {
+                arc_sidebar::bounded_read(&file, &folder, arc_extras::ROUTING_BYTES)
+                    .ok_or_else(|| "No readable Arc Air Traffic Control rules".to_owned())
+                    .and_then(|data| arc_extras::routing(&data, &names))
+            },
         );
     }
     if wants(plan, "archive") {
@@ -854,6 +900,14 @@ pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan)
     run_locked(coordinator, plan, locked);
 }
 
+fn start_stages(stages: &mut [ardia_ui::host_data::ImportStage]) {
+    for stage in stages {
+        if stage.state == StageState::Waiting {
+            stage.state = StageState::Running;
+        }
+    }
+}
+
 fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String>) {
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = coordinator
@@ -889,11 +943,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
     let run = coordinator.begin_import(&plan.source_name, stages);
     coordinator.update_import(run, |progress| {
         progress.preparing = plan.profiles.len().max(1);
-        for stage in &mut progress.stages {
-            if stage.state == StageState::Waiting {
-                stage.state = StageState::Running;
-            }
-        }
+        start_stages(&mut progress.stages);
         if nothing_to_read {
             progress.finished = true;
         }
@@ -2912,6 +2962,7 @@ mod tests {
                 data: plan.kinds.clone(),
             }),
         );
+        app.update_import(run, |progress| start_stages(&mut progress.stages));
         let cancel = Arc::new(AtomicBool::new(false));
         app.apply_import(run, &cancel, plan, Ok(read), consent);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -3926,5 +3977,305 @@ mod tests {
             app.import_progress().unwrap().notes,
             vec!["left behind".to_owned()]
         );
+    }
+
+    const EVERY_CHROMIUM_FILE_KIND: [&str; 7] = [
+        "bookmarks",
+        "history",
+        "tabs",
+        "passwords",
+        "cookies",
+        "autofill",
+        "extensions",
+    ];
+
+    fn chrome_fixture_key() -> crate::import_readers::chromium_secrets::Key {
+        let secrets: Value =
+            serde_json::from_slice(&std::fs::read(fixture("secrets.json")).unwrap()).unwrap();
+        crate::import_readers::chromium_secrets::derive_key(
+            secrets["chromiumSafeStorageSecret"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        )
+    }
+
+    fn chrome_user_data(root: &Path, full: bool, bare: usize) -> Vec<ImportBrowserProfile> {
+        let source = fixture("home/Library/Application Support/Google/Chrome/Default");
+        if full {
+            crate::import_readers::copy_tree(&source, &root.join("Default"));
+        }
+        for n in 1..=bare {
+            let dir = root.join(format!("Profile {n}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(source.join("Preferences"), dir.join("Preferences")).unwrap();
+        }
+        let chrome = crate::import::definition("chrome").unwrap();
+        crate::import::chromium_profiles(chrome, root)
+    }
+
+    fn chrome_plan_for(profiles: Vec<ImportBrowserProfile>, kinds: &[&str]) -> ImportPlan {
+        ImportPlan {
+            source_id: "chrome".into(),
+            source_name: "Chrome".into(),
+            profiles,
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn read_chrome(plan: &ImportPlan) -> Vec<ReadProfile> {
+        read_plan_with(
+            plan,
+            None,
+            &AtomicBool::new(false),
+            Some(chrome_fixture_key()),
+        )
+        .unwrap()
+    }
+
+    fn kinds_read(read: &ReadProfile) -> Vec<(&'static str, Option<bool>)> {
+        vec![
+            ("bookmarks", read.bookmarks.as_ref().map(Result::is_ok)),
+            ("history", read.history.as_ref().map(Result::is_ok)),
+            ("tabs", read.tabs.as_ref().map(Result::is_ok)),
+            ("passwords", read.passwords.as_ref().map(Result::is_ok)),
+            ("cookies", read.cookies.as_ref().map(Result::is_ok)),
+            ("autofill", read.autofill.as_ref().map(Result::is_ok)),
+        ]
+    }
+
+    fn stage_states(app: &AppCoordinator) -> Vec<(String, StageState)> {
+        app.import_progress()
+            .unwrap()
+            .stages
+            .iter()
+            .map(|stage| (stage.key.clone(), stage.state.clone()))
+            .collect()
+    }
+
+    fn history_lands() -> Arc<AppCoordinator> {
+        coordinator(|engine| {
+            engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        })
+    }
+
+    #[test]
+    fn profiles_without_a_kinds_files_are_skipped_while_the_full_profile_reads_everything() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles = chrome_user_data(root.path(), true, 2);
+        assert_eq!(profiles.len(), 3);
+        let plan = chrome_plan_for(profiles, &EVERY_CHROMIUM_FILE_KIND);
+        let read = read_chrome(&plan);
+        assert_eq!(read.len(), 3);
+        let full = read.iter().find(|r| r.name == "Default").unwrap();
+        for (kind, found) in kinds_read(full) {
+            assert_eq!(found, Some(true), "the full profile reads {kind}");
+        }
+        for bare in read.iter().filter(|r| r.name != "Default") {
+            for (kind, found) in kinds_read(bare) {
+                assert_eq!(found, None, "{} has no {kind} to read", bare.name);
+            }
+            assert!(bare.extensions.is_some());
+        }
+    }
+
+    #[test]
+    fn a_selected_profile_without_bookmarks_or_history_leaves_those_stages_done() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = chrome_plan_for(
+            chrome_user_data(root.path(), true, 1),
+            &["bookmarks", "history", "tabs", "extensions"],
+        );
+        let read = read_chrome(&plan);
+        let app = history_lands();
+        apply(&app, plan, read);
+        for (kind, state) in stage_states(&app) {
+            assert_eq!(state, StageState::Done, "{kind} isn't failed");
+        }
+        let progress = app.import_progress().unwrap();
+        assert!(progress.stage("bookmarks").unwrap().done > 0);
+        assert!(progress.stage("history").unwrap().done > 0);
+        assert!(progress.stage("tabs").unwrap().done > 0);
+    }
+
+    #[test]
+    fn every_selected_profile_without_a_kind_imports_nothing_and_fails_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = chrome_plan_for(
+            chrome_user_data(root.path(), false, 2),
+            &EVERY_CHROMIUM_FILE_KIND,
+        );
+        let read = read_chrome(&plan);
+        assert_eq!(read.len(), 2);
+        for profile in &read {
+            for (kind, found) in kinds_read(profile) {
+                assert_eq!(found, None, "{} has no {kind} to read", profile.name);
+            }
+        }
+        let app = coordinator(|_| {});
+        apply(&app, plan, read);
+        for (kind, state) in stage_states(&app) {
+            assert_eq!(state, StageState::Done, "{kind} isn't failed");
+        }
+        let progress = app.import_progress().unwrap();
+        assert!(
+            progress
+                .stages
+                .iter()
+                .filter(|stage| stage.key != "extensions")
+                .all(|stage| stage.done == 0)
+        );
+    }
+
+    #[test]
+    fn a_profile_with_corrupt_files_still_fails_beside_one_without_them() {
+        let root = tempfile::tempdir().unwrap();
+        chrome_user_data(root.path(), true, 2);
+        let broken = root.path().join("Profile 2");
+        std::fs::write(broken.join("Bookmarks"), b"{not json").unwrap();
+        std::fs::write(broken.join("History"), b"not a database").unwrap();
+        std::fs::write(broken.join("Login Data"), b"not a database").unwrap();
+        std::fs::write(broken.join("Cookies"), b"not a database").unwrap();
+        std::fs::write(broken.join("Web Data"), b"not a database").unwrap();
+        let chrome = crate::import::definition("chrome").unwrap();
+        let mut profiles = crate::import::chromium_profiles(chrome, root.path());
+        profiles.retain(|p| p.id != "Default");
+        let plan = chrome_plan_for(profiles, &EVERY_CHROMIUM_FILE_KIND);
+        let read = read_chrome(&plan);
+        let broken_name = plan
+            .profiles
+            .iter()
+            .find(|p| p.id == "Profile 2")
+            .map(|p| p.name.clone())
+            .unwrap();
+        let bare = read.iter().find(|r| r.name != broken_name).unwrap();
+        for (kind, found) in kinds_read(bare) {
+            assert_eq!(found, None, "the bare profile has no {kind} to read");
+        }
+        let corrupt = read.iter().find(|r| r.name == broken_name).unwrap();
+        for (kind, found) in kinds_read(corrupt) {
+            if kind != "tabs" {
+                assert_eq!(found, Some(false), "a corrupt {kind} file still fails");
+            }
+        }
+        let app = history_lands();
+        apply(&app, plan, read);
+        let failed: Vec<String> = stage_states(&app)
+            .into_iter()
+            .filter(|(_, state)| matches!(state, StageState::Failed(_)))
+            .map(|(kind, _)| kind)
+            .collect();
+        assert_eq!(
+            failed,
+            ["bookmarks", "history", "passwords", "cookies", "autofill"]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn safari_without_a_bookmarks_file_skips_bookmarks_and_a_corrupt_one_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let safari = home.path().join("Library/Safari");
+        std::fs::create_dir_all(&safari).unwrap();
+        std::fs::copy(
+            fixture("home/Library/Safari/History.db"),
+            safari.join("History.db"),
+        )
+        .unwrap();
+        let plan = ImportPlan {
+            source_id: SAFARI.into(),
+            source_name: "Safari".into(),
+            kinds: vec!["bookmarks".into(), "history".into()],
+            ..ImportPlan::default()
+        };
+        let read = read_plan(&plan, Some(home.path()), &AtomicBool::new(false)).unwrap();
+        assert!(read[0].bookmarks.is_none());
+        assert!(read[0].history.as_ref().is_some_and(Result::is_ok));
+        std::fs::write(safari.join("Bookmarks.plist"), b"not a plist").unwrap();
+        let read = read_plan(&plan, Some(home.path()), &AtomicBool::new(false)).unwrap();
+        assert!(read[0].bookmarks.as_ref().is_some_and(Result::is_err));
+    }
+
+    #[test]
+    fn a_selected_profile_whose_folder_is_gone_still_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let mut profiles = chrome_user_data(root.path(), true, 0);
+        profiles.push(ImportBrowserProfile {
+            id: "Profile 9".into(),
+            name: "Unmounted".into(),
+            path: root.path().join("Profile 9").display().to_string(),
+            ..ImportBrowserProfile::default()
+        });
+        let plan = chrome_plan_for(profiles, &["bookmarks", "history"]);
+        let read = read_chrome(&plan);
+        let gone = read.iter().find(|r| r.name == "Unmounted").unwrap();
+        assert!(gone.bookmarks.as_ref().is_some_and(Result::is_err));
+        assert!(gone.history.as_ref().is_some_and(Result::is_err));
+        let app = history_lands();
+        apply(&app, plan, read);
+        let progress = app.import_progress().unwrap();
+        for kind in ["bookmarks", "history"] {
+            let stage = progress.stage(kind).unwrap();
+            assert!(matches!(stage.state, StageState::Failed(_)), "{kind} fails");
+            assert!(stage.done > 0, "the other profile's {kind} still land");
+        }
+    }
+
+    #[test]
+    fn a_file_gone_between_the_check_and_the_read_skips_the_kind() {
+        let present = std::cell::Cell::new(true);
+        let gone = if_present(
+            || present.get(),
+            || {
+                present.set(false);
+                Err::<(), _>("Bookmarks not found".to_owned())
+            },
+        );
+        assert!(gone.is_none());
+        let broken = if_present(|| true, || Err::<(), _>("Bookmarks is corrupt".to_owned()));
+        assert_eq!(broken, Some(Err("Bookmarks is corrupt".to_owned())));
+        assert_eq!(if_present(|| false, || Ok::<_, String>(1)), None);
+        assert_eq!(if_present(|| true, || Ok::<_, String>(1)), Some(Ok(1)));
+    }
+
+    #[test]
+    fn a_firefox_profile_without_places_cookies_or_a_session_is_skipped_for_them() {
+        let root = fixture("home/Library/Application Support/Firefox");
+        let firefox = crate::import::definition("firefox").unwrap();
+        let profiles = crate::import::firefox_profiles(firefox, &root);
+        assert_eq!(profiles.len(), 2);
+        let plan = ImportPlan {
+            source_id: "firefox".into(),
+            source_name: "Firefox".into(),
+            profiles,
+            kinds: ["bookmarks", "history", "tabs", "passwords", "cookies"]
+                .iter()
+                .map(|k| (*k).to_owned())
+                .collect(),
+            ..Default::default()
+        };
+        let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        let named = |default: bool| {
+            let name = &plan
+                .profiles
+                .iter()
+                .find(|p| p.is_default == default)
+                .unwrap()
+                .name;
+            read.iter().find(|r| &r.name == name).unwrap()
+        };
+        let work = named(false);
+        for (kind, found) in kinds_read(work) {
+            match kind {
+                "passwords" => assert!(found.is_some(), "the work profile reads passwords"),
+                _ => assert_eq!(found, None, "the work profile has no {kind} to read"),
+            }
+        }
+        for (kind, found) in kinds_read(named(true)) {
+            if kind != "autofill" {
+                assert_eq!(found, Some(true), "the default profile reads {kind}");
+            }
+        }
     }
 }

@@ -764,31 +764,55 @@ fn is_chromium_profile(dir: &Path) -> bool {
         .any(|file| dir.join(file).is_file())
 }
 
-fn chromium_kinds(dir: &Path, arc: bool) -> Vec<String> {
+pub fn chromium_reads(dir: &Path, kind: &str) -> bool {
+    !dir.is_dir() || chromium_has(dir, kind)
+}
+
+pub fn firefox_reads(dir: &Path, kind: &str) -> bool {
+    !dir.is_dir() || firefox_has(dir, kind)
+}
+
+pub fn chromium_has(dir: &Path, kind: &str) -> bool {
     let has = |names: &[&str]| names.iter().any(|n| dir.join(n).exists());
-    let mut kinds = Vec::new();
-    if has(&["Bookmarks", "AccountBookmarks"]) {
-        kinds.push("bookmarks");
+    match kind {
+        "bookmarks" => has(&["Bookmarks", "AccountBookmarks"]),
+        "history" => has(&["History"]),
+        "tabs" => crate::import_readers::chromium_sessions::latest_file(dir).is_some(),
+        "passwords" => has(&["Login Data", "Login Data For Account"]),
+        "cookies" => has(&["Network/Cookies", "Cookies"]),
+        "autofill" => has(&["Web Data"]),
+        "extensions" => has(&["Extensions", "Preferences", "Secure Preferences"]),
+        _ => false,
     }
-    if has(&["History"]) {
-        kinds.push("history");
+}
+
+const CHROMIUM_FILE_KINDS: [&str; 7] = [
+    "bookmarks",
+    "history",
+    "tabs",
+    "passwords",
+    "cookies",
+    "autofill",
+    "extensions",
+];
+
+fn chromium_kinds(dir: &Path, arc: bool) -> Vec<String> {
+    CHROMIUM_FILE_KINDS
+        .into_iter()
+        .filter(|kind| !(arc && *kind == "tabs") && chromium_has(dir, kind))
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn firefox_has(dir: &Path, kind: &str) -> bool {
+    let has = |name: &str| dir.join(name).exists();
+    match kind {
+        "bookmarks" | "history" => has("places.sqlite"),
+        "tabs" => crate::import_readers::firefox::session_file(dir).is_some(),
+        "passwords" => has("logins.json") || has("logins.db"),
+        "cookies" => has("cookies.sqlite"),
+        _ => false,
     }
-    if !arc && crate::import_readers::chromium_sessions::latest_file(dir).is_some() {
-        kinds.push("tabs");
-    }
-    if has(&["Login Data", "Login Data For Account"]) {
-        kinds.push("passwords");
-    }
-    if has(&["Network/Cookies", "Cookies"]) {
-        kinds.push("cookies");
-    }
-    if has(&["Web Data"]) {
-        kinds.push("autofill");
-    }
-    if has(&["Extensions", "Preferences", "Secure Preferences"]) {
-        kinds.push("extensions");
-    }
-    kinds.into_iter().map(str::to_owned).collect()
 }
 
 pub fn chromium_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<ImportBrowserProfile> {
@@ -1012,20 +1036,11 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
             if !dir.is_dir() {
                 return None;
             }
-            let has = |name: &str| dir.join(name).exists();
-            let mut kinds: Vec<String> = Vec::new();
-            if has("places.sqlite") {
-                kinds.extend(["bookmarks".to_owned(), "history".to_owned()]);
-            }
-            if firefox::session_file(&dir).is_some() {
-                kinds.push("tabs".into());
-            }
-            if has("logins.json") || has("logins.db") {
-                kinds.push("passwords".into());
-            }
-            if has("cookies.sqlite") {
-                kinds.push("cookies".into());
-            }
+            let mut kinds: Vec<String> = ["bookmarks", "history", "tabs", "passwords", "cookies"]
+                .into_iter()
+                .filter(|kind| firefox_has(&dir, kind))
+                .map(str::to_owned)
+                .collect();
             let mut spaces = Vec::new();
             if definition.sidebar == ImportSidebar::Zen
                 && let Ok(sidebar) = zen::load(&dir, &p.path)
