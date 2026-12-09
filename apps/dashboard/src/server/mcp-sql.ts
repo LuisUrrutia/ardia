@@ -24,8 +24,6 @@ const FORBIDDEN_KEYWORDS = [
   "UPDATE",
   "OUTFILE",
   "INFILE",
-  "SETTINGS",
-  "FORMAT",
 ];
 
 const FORBIDDEN_FUNCTIONS = [
@@ -72,12 +70,25 @@ export type ValidatedSql =
   | { ok: true; sql: string; leadingKeyword: string; hints: string[] }
   | { ok: false; error: string };
 
-function stripCommentsAndStrings(input: string): { unquoted: string; clean: string; hasSemicolonInside: boolean; error?: string } {
+type Stripped = { unquoted: string; bare: string; clean: string; hasSemicolonInside: boolean; error?: string };
+
+const refused = (error: string): Stripped => ({ unquoted: "", bare: "", clean: "", hasSemicolonInside: false, error });
+
+function stripCommentsAndStrings(input: string): Stripped {
   let clean = "";
   let unquoted = "";
+  let bare = "";
   let i = 0;
   const n = input.length;
   let quote: "'" | '"' | "`" | null = null;
+  const emit = (text: string) => {
+    unquoted += text;
+    bare += text;
+  };
+  const emitIdentifier = (text: string) => {
+    unquoted += text;
+    bare += " ".repeat(text.length);
+  };
 
   while (i < n) {
     const ch = input[i]!;
@@ -88,70 +99,68 @@ function stripCommentsAndStrings(input: string): { unquoted: string; clean: stri
       clean += ch;
       if (ch === "\\" && next !== undefined) {
         clean += next;
-        if (identifier) unquoted += next;
+        if (identifier) emitIdentifier(next);
         i += 2;
         continue;
       }
       if (ch === quote) {
         if (next === quote) {
           clean += next;
-          if (identifier) unquoted += next;
+          if (identifier) emitIdentifier(next);
           i += 2;
           continue;
         }
         quote = null;
-        if (identifier) unquoted += " ";
+        if (identifier) emit(" ");
         i++;
         continue;
       }
-      if (identifier) unquoted += ch;
+      if (identifier) emitIdentifier(ch);
       i++;
       continue;
     }
 
     if (ch === "#" || ch === "$") {
-      return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Use -- or /* */ comments and '...' strings; # comments and $ heredocs are not accepted" };
+      return refused("Use -- or /* */ comments and '...' strings; # comments and $ heredocs are not accepted");
     }
 
     if (ch === "-" && next === "-") {
       while (i < n && input[i] !== "\n" && input[i] !== "\r") i++;
       clean += " ";
-      unquoted += " ";
+      emit(" ");
       continue;
     }
 
     if (ch === "/" && next === "*") {
       i += 2;
       while (i < n && !(input[i] === "*" && input[i + 1] === "/")) {
-        if (input[i] === "/" && input[i + 1] === "*") {
-          return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Nested /* */ comments are not accepted" };
-        }
+        if (input[i] === "/" && input[i + 1] === "*") return refused("Nested /* */ comments are not accepted");
         i++;
       }
-      if (i >= n) return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Unterminated /* comment" };
+      if (i >= n) return refused("Unterminated /* comment");
       i += 2;
       clean += " ";
-      unquoted += " ";
+      emit(" ");
       continue;
     }
 
     if (ch === "'" || ch === '"' || ch === "`") {
       quote = ch;
       clean += ch;
-      unquoted += " ";
+      emit(" ");
       i++;
       continue;
     }
 
     clean += ch;
-    unquoted += ch;
+    emit(ch);
     i++;
   }
 
-  if (quote) return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Unterminated quoted string or identifier" };
-  const trimmedUnquoted = unquoted.trim().replace(/;+\s*$/, "");
-  const hasSemicolonInside = trimmedUnquoted.includes(";");
-  return { unquoted: trimmedUnquoted, clean: clean.trim().replace(/;+\s*$/, ""), hasSemicolonInside };
+  if (quote) return refused("Unterminated quoted string or identifier");
+  const trimEnd = (text: string) => text.trim().replace(/;+\s*$/, "");
+  const trimmedUnquoted = trimEnd(unquoted);
+  return { unquoted: trimmedUnquoted, bare: trimEnd(bare), clean: trimEnd(clean), hasSemicolonInside: trimmedUnquoted.includes(";") };
 }
 
 export function validateReadOnlySql(rawSql: string): ValidatedSql {
@@ -160,7 +169,7 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (!trimmed) return { ok: false, error: "SQL query is empty" };
   if (trimmed.length > MAX_SQL_LENGTH) return { ok: false, error: `SQL exceeds ${MAX_SQL_LENGTH} characters` };
 
-  const { unquoted, clean, hasSemicolonInside, error } = stripCommentsAndStrings(trimmed);
+  const { unquoted, bare, clean, hasSemicolonInside, error } = stripCommentsAndStrings(trimmed);
   if (error) return { ok: false, error };
   if (!clean) return { ok: false, error: "SQL query is empty after stripping comments" };
   if (hasSemicolonInside) return { ok: false, error: "Multiple statements are not allowed" };
@@ -171,13 +180,15 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
     return { ok: false, error: `Only read-only queries (${[...ALLOWED_STARTS].join(", ")}) are allowed` };
   }
 
+  if (/\bSETTINGS\s+[A-Za-z_][A-Za-z0-9_]*\s*=/i.test(unquoted)) {
+    return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };
+  }
+  if (/\bFORMAT\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(bare) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
+    return { ok: false, error: "Omit FORMAT and INTO OUTFILE clauses; results are returned as structured JSON" };
+  }
   for (const kw of FORBIDDEN_KEYWORDS) {
-    const pattern = new RegExp(`\\b${kw}\\b(?!\\s*[.(])`, "i");
-    if (pattern.test(unquoted)) {
-      if (kw === "FORMAT") return { ok: false, error: "Omit FORMAT clauses; results are returned as structured JSON" };
-      if (kw === "SETTINGS") return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };
-      return { ok: false, error: `Forbidden SQL keyword: ${kw}` };
-    }
+    const pattern = new RegExp(`(?<!\\.\\s*)(?<!\\bAS\\s+)\\b${kw}\\b(?!\\s*[.(])`, "i");
+    if (pattern.test(bare)) return { ok: false, error: `Forbidden SQL keyword: ${kw}` };
   }
 
   for (const call of unquoted.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {

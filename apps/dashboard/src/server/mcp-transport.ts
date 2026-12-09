@@ -31,7 +31,7 @@ function hostOf(value: string | null): string | null {
   return first || null;
 }
 
-export function originAllowed(request: Request, extraOrigins: string[] = []): boolean {
+export function originAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (!origin) return true;
   let originUrl: URL;
@@ -45,8 +45,7 @@ export function originAllowed(request: Request, extraOrigins: string[] = []): bo
       (host): host is string => Boolean(host),
     ),
   );
-  if (allowedHosts.has(originUrl.host.toLowerCase())) return true;
-  return extraOrigins.some((allowed) => allowed.trim().replace(/\/+$/, "").toLowerCase() === originUrl.origin.toLowerCase());
+  return allowedHosts.has(originUrl.host.toLowerCase());
 }
 
 export function wantsEventStream(request: Request): boolean {

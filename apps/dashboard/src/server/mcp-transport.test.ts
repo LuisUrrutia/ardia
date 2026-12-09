@@ -11,7 +11,7 @@ test("requests from another site's page are refused, same-site and non-browser c
   assert.equal(originAllowed(request({ host: "dash.ardia.dev", origin: "https://evil.example" })), false);
   assert.equal(originAllowed(request({ host: "dash.ardia.dev", origin: "null" })), false);
   assert.equal(originAllowed(request({ host: "dash.ardia.dev", origin: "https://dash.ardia.dev.evil.example" })), false);
-  assert.equal(originAllowed(request({ host: "dash.ardia.dev", origin: "https://tools.ardia.dev" }), ["https://tools.ardia.dev/"]), true);
+  assert.equal(originAllowed(request({ host: "dash.ardia.dev", origin: "https://tools.ardia.dev" })), false);
 });
 
 test("protocol versions negotiate to a supported one and unknown headers are rejected", () => {

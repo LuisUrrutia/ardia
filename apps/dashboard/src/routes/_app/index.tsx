@@ -99,8 +99,8 @@ function InsightRow({ item }: { item: InsightCardData }) {
 function OverviewPage() {
   const range = useRange();
   const compare = compareLabel(range);
-  const insightsQuery = useSection("insights");
   const attentionQuery = useSection("attention");
+  const insightsQuery = useSection("insights");
 
   return (
     <>
@@ -120,6 +120,11 @@ function OverviewPage() {
           const p = d.pulse;
           return (
             <>
+              {d.unavailable.length ? (
+                <p role="status" className="rounded-xl border border-[var(--orchid-warn-border)] bg-[var(--orchid-warn-subtle)] px-4 py-2.5 text-xs text-foreground">
+                  Some figures could not load ({d.unavailable.join(", ")}) and show as “–”. They retry with the next refresh.
+                </p>
+              ) : null}
               <div className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card sm:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
                 <PulseCell
                   label="Daily active"

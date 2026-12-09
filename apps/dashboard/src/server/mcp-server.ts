@@ -11,7 +11,6 @@ import {
 import { parseRange } from "../lib/range";
 import { clickhouseConnectionInfo, num, queryWithMeta, recentQueryStats, str, withAdminSlot } from "./clickhouse";
 import { authenticateMcpRequest } from "./mcp-auth";
-import { serverEnv } from "./env";
 import { validateReadOnlySql } from "./mcp-sql";
 import {
   LATEST_PROTOCOL_VERSION,
@@ -493,12 +492,8 @@ async function handleMessage(raw: unknown, signal: AbortSignal) {
   return dispatchRpc(message.request, signal);
 }
 
-function allowedOrigins(): string[] {
-  return (serverEnv("MCP_ALLOWED_ORIGINS") ?? "").split(",").filter((value) => value.trim());
-}
-
 export async function handleMcpRequest(request: Request): Promise<Response> {
-  if (!originAllowed(request, allowedOrigins())) {
+  if (!originAllowed(request)) {
     return jsonResponse(rpcError(null, -32001, "Cross-origin MCP requests are not allowed"), 403);
   }
 

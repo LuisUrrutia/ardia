@@ -64,7 +64,6 @@ test("blocks external table functions hidden behind quoted identifiers or cluste
     "SELECT * FROM fileCluster('default', '/etc/passwd')",
     "SELECT * FROM clusterAllReplicas('default', telemetry.otel_logs)",
     "SELECT * FROM postgresql('db:5432', 'x', 'y', 'u', 'p')",
-    "SELECT `format` FROM telemetry.otel_logs",
   ];
   for (const sql of blocked) {
     assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
@@ -105,4 +104,27 @@ test("replace() and format() are ordinary functions, not the REPLACE statement o
   assert.equal(validateReadOnlySql("SELECT format('{} {}', 'a', 'b')").ok, true);
   assert.equal(validateReadOnlySql("SELECT 1 FORMAT JSON").ok, false);
   assert.equal(validateReadOnlySql("SELECT count() FROM telemetry.otel_logs WHERE Event = '$pageview' AND toDate(Timestamp) = today()").ok, true);
+});
+
+test("system tables and columns named like keywords stay readable", () => {
+  const allowed = [
+    "SELECT name, value FROM system.settings WHERE changed",
+    "SELECT Settings FROM system.query_log WHERE event_date = today() LIMIT 5",
+    'SELECT "Settings" FROM system.processes',
+    "SELECT 1 AS format",
+    "SELECT query, `Settings` FROM system.query_log LIMIT 1",
+  ];
+  for (const sql of allowed) {
+    assert.equal(validateReadOnlySql(sql).ok, true, `Expected allowed: ${sql}`);
+  }
+  const blocked = [
+    'SELECT 1 SETTINGS "max_memory_usage" = 3000000000',
+    "SELECT 1 SETTINGS `max_execution_time` = 120",
+    "SELECT 1 FROM telemetry.otel_logs UNION ALL SYSTEM FLUSH LOGS",
+    "SELECT 1 FORMAT JSON",
+    "SELECT 1 INTO OUTFILE '/tmp/x'",
+  ];
+  for (const sql of blocked) {
+    assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
+  }
 });

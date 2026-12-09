@@ -1,5 +1,6 @@
 import { serverEnv } from "./env";
 import { paramSearch } from "./query-params";
+import { readCappedText } from "./capped-body";
 import { createSlots } from "./query-slots";
 
 const FRESH_MS = 5 * 60_000;
@@ -123,7 +124,7 @@ async function executeRaw(
   sql: string,
   params: QueryParams,
   signal: AbortSignal | undefined,
-  opts: { timeoutMs?: number; settings?: Record<string, string>; source: "dashboard" | "mcp" | "workbench" },
+  opts: { timeoutMs?: number; settings?: Record<string, string>; source: "dashboard" | "mcp" | "workbench"; maxResponseBytes?: number },
 ): Promise<QueryMetaResult> {
   const user = serverEnv("CLICKHOUSE_USER");
   const password = serverEnv("CLICKHOUSE_PASSWORD");
@@ -145,7 +146,10 @@ async function executeRaw(
     if (code === "159") throw new Error("ClickHouse took longer than the execution limit on this query, so it was stopped.");
     throw new Error(`ClickHouse ${res.status}: ${text.slice(0, 320).replace(/\s+/g, " ")}`);
   }
-  const body = (await res.json()) as {
+  const raw = opts.maxResponseBytes
+    ? await readCappedText(res.body, opts.maxResponseBytes, `The result is larger than ${Math.round(opts.maxResponseBytes / 1_048_576)} MB; add a LIMIT or select fewer columns.`)
+    : await res.text();
+  const body = JSON.parse(raw) as {
     meta?: QueryColumn[];
     data: Rows;
     rows_before_limit_at_least?: number;
@@ -216,6 +220,7 @@ export async function queryWithMeta(
         limit: String(maxRows),
       },
       source: options.source ?? "workbench",
+      maxResponseBytes: MAX_ADMIN_RESULT_BYTES,
     });
   } finally {
     release();

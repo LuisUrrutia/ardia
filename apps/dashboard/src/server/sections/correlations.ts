@@ -2,7 +2,9 @@ import {
   COHORT_OUTCOMES,
   CORRELATION_METRICS,
   TIMESERIES_METRICS,
+  RETENTION_SLACK_DAYS,
   alignDailySeries,
+  cohortRetentionRule,
   interpretCorrelation,
   metricDef,
   pearson,
@@ -253,8 +255,6 @@ const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
 
 const OUTCOME_FEATURE: Partial<Record<CohortOutcomeId, string>> = { updated: "updated" };
 
-const RETENTION_DAYS: Partial<Record<CohortOutcomeId, number>> = { retained_2d: 2, retained_4d: 4 };
-
 const COHORT_EVENTS = [
   "app_launched",
   "perf_launch",
@@ -282,9 +282,8 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
   const eventList = COHORT_EVENTS.map((e) => `'${e}'`).join(", ");
 
   const features = FEATURES.filter((f) => f.key !== OUTCOME_FEATURE[outcomeDef.id]);
-  const retentionDays = RETENTION_DAYS[outcomeDef.id];
-  const windowDays = Math.floor((w.end - w.start) / DAY_MS);
-  if (retentionDays !== undefined && windowDays < retentionDays + 3) {
+  const { retentionDays, tooShort } = cohortRetentionRule(outcomeDef.id, w.end - w.start);
+  if (retentionDays !== undefined && tooShort) {
     return {
       range: input.range,
       outcome: outcomeDef,
@@ -292,7 +291,7 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
       totalOutcome: 0,
       baselineRate: 0,
       factors: [],
-      note: `${outcomeDef.label} needs a range of at least ${retentionDays + 3} days so every user has time to come back. Pick 7d or longer.`,
+      note: `${outcomeDef.label} needs a range of at least ${retentionDays + RETENTION_SLACK_DAYS} days so every user has time to come back. Pick 7d or longer.`,
       sql: "",
     };
   }
@@ -313,7 +312,7 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
         ${featureSelects}
       FROM ${logs}
       WHERE Event IN (${eventList})
-        AND (${OTEL_APP_SOURCE} OR ServiceName = 'ardia-cli')
+        AND (${OTEL_APP_SOURCE} OR (ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest'))
         AND ${span}
         AND DistinctId != ''
       GROUP BY DistinctId
@@ -377,10 +376,10 @@ async function fetchTimeSeries(metric: TimeSeriesMetricId, startMs: number, sign
   let sql: string;
   switch (metric) {
     case "dau":
-      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${otelLogs(startMs, { final: true })} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
       break;
     case "new_installs":
-      sql = `SELECT ${otelDayBucket} AS d, countIf(LogAttributes['first'] = 'true') FROM ${logs} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, countIf(LogAttributes['first'] = 'true') FROM ${otelLogs(startMs, { final: true })} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
       break;
     case "site_visitors":
       sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM ${logs} WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${span} GROUP BY d`;

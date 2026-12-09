@@ -127,6 +127,13 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
   const cohorts = cohortsRes.status === "fulfilled" ? cohortsRes.value : null;
   const referrers = refRes.status === "fulfilled" ? refRes.value : [];
   const scaling = scalingRes.status === "fulfilled" ? scalingRes.value : null;
+  const sources = { users: usersRes, health: healthRes, performance: perfRes, site: siteRes, retention: retentionRes, freezes: freezesRes, cohorts: cohortsRes, referrers: refRes, scaling: scalingRes };
+  const unavailable = Object.entries(sources)
+    .filter(([, result]) => result.status === "rejected")
+    .map(([name]) => name);
+  for (const [name, result] of Object.entries(sources)) {
+    if (result.status === "rejected") console.warn(`[insights] ${name} unavailable:`, result.reason instanceof Error ? result.reason.message : result.reason);
+  }
 
   const insights: InsightCardData[] = [];
 
@@ -249,6 +256,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
   return {
     range,
     generatedAt: Date.now(),
+    unavailable,
     pulse: {
       dau: users?.yesterday?.dau ?? null,
       todayDau: users?.today?.dau ?? null,

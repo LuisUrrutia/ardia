@@ -80,6 +80,15 @@ export const COHORT_OUTCOMES: readonly { id: CohortOutcomeId; label: string; des
   { id: "had_crash", label: "Experienced crash", description: "Users who experienced a native crash", goodWhenHigh: false },
 ] as const;
 
+const RETENTION_DAYS: Partial<Record<CohortOutcomeId, number>> = { retained_2d: 2, retained_4d: 4 };
+export const RETENTION_SLACK_DAYS = 3;
+
+export function cohortRetentionRule(outcome: CohortOutcomeId, windowMs: number): { retentionDays: number | undefined; tooShort: boolean } {
+  const retentionDays = RETENTION_DAYS[outcome];
+  if (retentionDays === undefined) return { retentionDays, tooShort: false };
+  return { retentionDays, tooShort: Math.floor(windowMs / 86_400_000) < retentionDays + RETENTION_SLACK_DAYS };
+}
+
 export type TimeSeriesMetricId =
   | "dau"
   | "new_installs"

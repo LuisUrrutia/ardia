@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alignDailySeries, formatSlope, interpretCorrelation, pearson } from "./correlations.ts";
+import { alignDailySeries, cohortRetentionRule, formatSlope, interpretCorrelation, pearson } from "./correlations.ts";
 
 const DAY = 86_400_000;
 
@@ -43,4 +43,12 @@ test("small slopes keep their signal instead of rounding to +0", () => {
 test("too few pairs never claim a strength", () => {
   assert.equal(interpretCorrelation(0.95, 9).strength, "Insufficient data");
   assert.equal(interpretCorrelation(0.95, 30).strength, "Strong positive");
+});
+
+test("retention outcomes need room for users to come back; other outcomes work on any range", () => {
+  assert.deepEqual(cohortRetentionRule("retained_2d", 1 * DAY), { retentionDays: 2, tooShort: true });
+  assert.deepEqual(cohortRetentionRule("retained_2d", 7 * DAY), { retentionDays: 2, tooShort: false });
+  assert.deepEqual(cohortRetentionRule("retained_4d", 6 * DAY), { retentionDays: 4, tooShort: true });
+  assert.deepEqual(cohortRetentionRule("retained_4d", 7 * DAY), { retentionDays: 4, tooShort: false });
+  assert.deepEqual(cohortRetentionRule("had_freeze", 1 * DAY), { retentionDays: undefined, tooShort: false });
 });
