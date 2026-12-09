@@ -191,6 +191,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   const { setOpenMobile } = useSidebar();
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) {
@@ -198,10 +199,19 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
       setActive(0);
       return;
     }
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previous = active && !active.closest("[data-mobile='true']") ? active : null;
     setOpenMobile(false);
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
-    return () => previous?.focus();
+    const keepFocus = (event: FocusEvent) => {
+      if (event.target instanceof Node && dialogRef.current?.contains(event.target)) return;
+      inputRef.current?.focus();
+    };
+    document.addEventListener("focusin", keepFocus);
+    return () => {
+      document.removeEventListener("focusin", keepFocus);
+      if (previous?.isConnected) previous.focus();
+    };
   }, [open, setOpenMobile]);
 
   const filtered = useMemo(() => {
@@ -227,6 +237,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-4 pt-[14vh]" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="orchid-composer w-full max-w-md shadow-[var(--orchid-shadow-lg)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {

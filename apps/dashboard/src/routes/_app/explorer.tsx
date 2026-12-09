@@ -7,6 +7,7 @@ import { OrchidButton, OrchidKbd, OrchidSegmentTabs, SurfaceTray } from "@/compo
 import { ListSkeleton } from "@/components/section";
 import { explainWorkbenchQuery, getEventSchema, getExplorerEvents, getExplorerSchema, mintAdminMcpToken, runWorkbenchQuery } from "@/lib/api";
 import { formatDate, formatExact } from "@/lib/format";
+import { useCopyToClipboard } from "@/lib/use-copy";
 import { cn } from "@/lib/utils";
 
 type ExplorerSearch = {
@@ -46,20 +47,22 @@ const TEMPLATES = [
   },
 ] as const;
 
+const CONNECTION_LABELS: Record<"internal" | "url" | "unconfigured", string> = {
+  internal: "internal network",
+  url: "direct URL",
+  unconfigured: "an unconfigured connection",
+};
+
+const quoteIdentifier = (name: string) => `\`${name.replaceAll("`", "``")}\``;
+
 function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyToClipboard();
   return (
     <OrchidButton
       tone="ghost"
       size="xs"
       onClick={() => {
-        navigator.clipboard.writeText(text).then(
-          () => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
-          },
-          () => setCopied(false),
-        );
+        copy(text);
       }}
     >
       {copied ? <Check className="size-3 text-[var(--orchid-success)]" /> : <Copy className="size-3" />}
@@ -105,7 +108,7 @@ function ExplorerPage() {
   const queryClient = useQueryClient();
   const runMutation = useMutation({
     mutationFn: (querySql: string) => runWorkbenchQuery({ data: { sql: querySql, maxRows: 500 } }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["explorer-schema"] }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["explorer-schema"], refetchType: "none" }),
   });
 
   const explainMutation = useMutation({
@@ -171,7 +174,7 @@ function ExplorerPage() {
         title="SQL & MCP"
         description={
           schemaQuery.data?.schema.connection
-            ? `Read-only ClickHouse via ${schemaQuery.data.schema.connection.mode === "internal" ? "internal network" : "direct URL"} (${schemaQuery.data.schema.connection.target ?? "unconfigured"}) and admin Streamable HTTP MCP.`
+            ? `Read-only ClickHouse via ${CONNECTION_LABELS[schemaQuery.data.schema.connection.mode]} (${schemaQuery.data.schema.connection.target ?? "no target"}) and admin Streamable HTTP MCP.`
             : "Read-only ClickHouse workbench and admin Streamable HTTP MCP server."
         }
       >
@@ -410,8 +413,8 @@ function ExplorerPage() {
                   <table className="w-full text-left font-mono text-[11.5px] tnum">
                     <thead className="sticky top-0 bg-card">
                       <tr className="border-b border-border">
-                        {runMutation.data.columns.map((c) => (
-                          <th key={c.name} className="whitespace-nowrap px-2.5 py-2 font-medium text-foreground first:pl-0 last:pr-0">
+                        {runMutation.data.columns.map((c, columnIndex) => (
+                          <th key={columnIndex} className="whitespace-nowrap px-2.5 py-2 font-medium text-foreground first:pl-0 last:pr-0">
                             <div>{c.name}</div>
                             <div className="text-[9.5px] font-normal text-muted-foreground">{c.type}</div>
                           </th>
@@ -456,7 +459,7 @@ function ExplorerPage() {
                         setSql(
                           t.name === "otel_logs"
                             ? `SELECT Timestamp, ServiceName, Event, DistinctId, AppVersion\nFROM telemetry.otel_logs\nWHERE Event != '' AND toDate(Timestamp) = today()\nORDER BY Timestamp DESC\nLIMIT 50`
-                            : `SELECT * FROM ${t.database}.${t.name} LIMIT 50`,
+                            : `SELECT * FROM ${quoteIdentifier(t.database)}.${quoteIdentifier(t.name)} LIMIT 50`,
                         )
                       }
                       className="flex w-full cursor-pointer items-center justify-between gap-2 py-2 text-left text-xs transition-colors duration-100 hover:text-foreground"

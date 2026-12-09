@@ -132,3 +132,24 @@ test("system tables and columns named like keywords stay readable", () => {
     assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
   }
 });
+
+test("external-source table functions, including meilisearch, and quoted FORMAT clauses are refused", () => {
+  const blocked = [
+    "SELECT * FROM meilisearch('http://169.254.169.254:7700', 'index', 'key')",
+    "SELECT * FROM `meilisearch`('http://10.0.0.1:7700', 'i', 'k')",
+    "SELECT * FROM MeiliSearch('http://10.0.0.1:7700', 'i', 'k')",
+    "SELECT 1 FORMAT `TSV`",
+    'SELECT 1 FORMAT "CSV"',
+  ];
+  for (const sql of blocked) {
+    assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
+  }
+  assert.equal(validateReadOnlySql("SELECT 'FORMAT TSV' AS note").ok, true);
+});
+
+test("keyword refusals tell the caller how to use a reserved word as a column name", () => {
+  const refused = validateReadOnlySql("SELECT update FROM telemetry.otel_logs");
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? "" : refused.error, /quote it with backticks/);
+  assert.equal(validateReadOnlySql("SELECT `update` FROM telemetry.otel_logs").ok, true);
+});

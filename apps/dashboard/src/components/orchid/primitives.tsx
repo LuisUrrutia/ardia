@@ -22,7 +22,7 @@ export function SurfaceTray({
   );
 }
 
-type ButtonTone = "primary" | "solid" | "secondary" | "ghost" | "ai";
+type ButtonTone = "primary" | "solid" | "ghost";
 type ButtonSize = "xs" | "sm" | "md";
 
 const BTN_SIZE: Record<ButtonSize, string> = {
@@ -34,9 +34,7 @@ const BTN_SIZE: Record<ButtonSize, string> = {
 const BTN_TONE: Record<ButtonTone, string> = {
   primary: "border border-border bg-surface text-foreground shadow-[var(--orchid-shadow-xs)] hover:bg-surface-weak font-medium",
   solid: "bg-foreground text-background border border-transparent hover:opacity-90 font-medium",
-  secondary: "bg-surface-weak border border-transparent text-foreground hover:bg-surface-strong font-medium",
   ghost: "bg-transparent border border-transparent text-muted-foreground hover:bg-surface-subtle hover:text-foreground",
-  ai: "border border-border bg-surface text-foreground hover:bg-surface-weak font-medium",
 };
 
 export function OrchidButton({
@@ -57,25 +55,6 @@ export function OrchidButton({
       )}
       {...props}
     />
-  );
-}
-
-type PillTone = "neutral" | "accent" | "ai" | "success" | "warn" | "danger";
-
-const PILL_TONE: Record<PillTone, string> = {
-  neutral: "bg-surface-subtle text-muted-foreground",
-  accent: "bg-[var(--orchid-accent-subtle)] text-[var(--orchid-accent)]",
-  ai: "bg-[var(--orchid-ai-subtle)] text-[var(--orchid-ai)]",
-  success: "bg-[var(--orchid-success-subtle)] text-[var(--orchid-success)]",
-  warn: "bg-[var(--orchid-warn-subtle)] text-[var(--orchid-warn)]",
-  danger: "bg-[var(--orchid-danger-subtle)] text-[var(--orchid-danger)]",
-};
-
-export function OrchidPill({ tone = "neutral", className, children }: { tone?: PillTone; className?: string; children: ReactNode }) {
-  return (
-    <span className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap tnum", PILL_TONE[tone], className)}>
-      {children}
-    </span>
   );
 }
 

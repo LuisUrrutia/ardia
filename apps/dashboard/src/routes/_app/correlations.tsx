@@ -22,6 +22,7 @@ import { OrchidButton, OrchidSegmentTabs } from "@/components/orchid/primitives"
 import { ChartSkeleton, TableSkeleton, useRange } from "@/components/section";
 import { getCorrelationCohorts, getCorrelationMetrics, getCorrelationTimeSeries } from "@/lib/api";
 import { rangeSentence } from "@/lib/compare";
+import { useCopyToClipboard } from "@/lib/use-copy";
 import {
   COHORT_OUTCOMES,
   CORRELATION_METRICS,
@@ -95,7 +96,7 @@ function strengthColor(r: number | null): string {
 
 function SqlPreview({ sql }: { sql: string }) {
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyToClipboard();
   const range = useRange();
   return (
     <div className="grid gap-2">
@@ -108,13 +109,7 @@ function SqlPreview({ sql }: { sql: string }) {
           tone="ghost"
           size="xs"
           onClick={() => {
-            navigator.clipboard.writeText(sql).then(
-              () => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1600);
-              },
-              () => setCopied(false),
-            );
+            copy(sql);
           }}
         >
           {copied ? <Check className="size-3 text-[var(--orchid-success)]" /> : <Copy className="size-3" />}
@@ -198,6 +193,7 @@ function CorrelationsPage() {
               key={p.id}
               type="button"
               onClick={() => applyPreset(p)}
+              aria-pressed={active}
               className={cn(
                 "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors duration-150",
                 active ? "bg-foreground font-medium text-background" : "bg-surface-subtle text-muted-foreground hover:text-foreground",
@@ -337,7 +333,7 @@ function ScatterLab({
             <div className="grid gap-0.5 px-4 py-3">
               <span className="text-[11px] text-muted-foreground">Pearson r</span>
               <span className="text-xl font-semibold tnum">{data.r !== null ? data.r.toFixed(3) : "–"}</span>
-              <span className={cn("text-[11px] font-medium", strengthColor(data.r))}>{data.interpretation.strength}</span>
+              <span className={cn("text-[11px] font-medium", strengthColor(data.interpretation.significant ? data.r : null))}>{data.interpretation.strength}</span>
             </div>
             <div className="grid gap-0.5 px-4 py-3">
               <span className="text-[11px] text-muted-foreground">R²</span>
@@ -510,7 +506,7 @@ function ScatterLab({
                   header: "Pearson r",
                   align: "right",
                   sort: (r) => r.r ?? -2,
-                  cell: (r) => <span className={cn("font-mono font-medium", strengthColor(r.r))}>{r.r !== null ? r.r.toFixed(3) : "–"}</span>,
+                  cell: (r) => <span className={cn("font-mono font-medium", strengthColor(r.significant ? r.r : null))}>{r.r !== null ? r.r.toFixed(3) : "–"}</span>,
                 },
                 { key: "mx", header: `Median ${data.x.shortLabel}`, align: "right", sort: (r) => r.medianX, cell: (r) => formatMetricValue(r.medianX, data.x.unit) },
                 { key: "my", header: `Median ${data.y.shortLabel}`, align: "right", sort: (r) => r.medianY, cell: (r) => <span className="font-medium">{formatMetricValue(r.medianY, data.y.unit)}</span> },
@@ -552,7 +548,7 @@ function CohortsLab({
             ))}
           </select>
         </label>
-        {data ? (
+        {data && data.totalUsers > 0 ? (
           <span className="text-xs text-muted-foreground tnum">
             Baseline <strong className="font-medium text-foreground">{formatPercent(data.baselineRate)}</strong> ({formatExact(data.totalOutcome)} / {formatExact(data.totalUsers)} users)
           </span>
@@ -709,8 +705,10 @@ function TimeSeriesLab({
             {data.lags.map((lag) => (
               <div key={lag.lag} className="grid gap-0.5 px-4 py-3">
                 <span className="text-[11px] text-muted-foreground">{lag.label}</span>
-                <span className={cn("text-xl font-semibold tnum", strengthColor(lag.r))}>{lag.r !== null ? `r = ${lag.r.toFixed(3)}` : "–"}</span>
-                <span className="text-[11px] text-muted-foreground tnum">{lag.n} paired days</span>
+                <span className={cn("text-xl font-semibold tnum", strengthColor(lag.significant ? lag.r : null))}>{lag.r !== null ? `r = ${lag.r.toFixed(3)}` : "–"}</span>
+                <span className="text-[11px] text-muted-foreground tnum">
+                  {lag.n} paired days{lag.pValue !== null ? ` · ${lag.significant ? "significant" : "not significant"}` : ""}
+                </span>
               </div>
             ))}
           </div>

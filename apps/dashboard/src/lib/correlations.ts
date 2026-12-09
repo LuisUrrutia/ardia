@@ -53,10 +53,10 @@ export const CORRELATION_METRICS: readonly CorrelationMetricDef[] = [
   { id: "session_minutes", label: "Session length (min)", shortLabel: "Session", group: "Engagement", unit: "minutes", event: "app_session_ended", description: "Duration of completed browser sessions" },
   { id: "freeze_ms", label: "Freeze duration (ms)", shortLabel: "Freeze ms", group: "Reliability", unit: "ms", event: "app_freeze", description: "Median main-thread freeze duration" },
   { id: "active_days", label: "Active days in window", shortLabel: "Active days", group: "Engagement", unit: "count", event: "app_launched", description: "Distinct UTC days a user was active" },
-  { id: "crashes", label: "Crashes per user", shortLabel: "Crashes", group: "Reliability", unit: "count", event: "$exception", description: "Native crashes experienced by the user" },
-  { id: "freezes", label: "Freezes per user", shortLabel: "Freezes", group: "Reliability", unit: "count", event: "app_freeze", description: "App freezes recorded for the user" },
-  { id: "command_bar_opens", label: "Command bar opens", shortLabel: "Cmd bar", group: "Engagement", unit: "count", event: "command_bar_opened", description: "Command bar invocations per user" },
-  { id: "split_views", label: "Split views opened", shortLabel: "Split views", group: "Engagement", unit: "count", event: "split_view_opened", description: "Split view sessions opened per user" },
+  { id: "crashes", label: "Crashes per active day", shortLabel: "Crashes/day", group: "Reliability", unit: "count", event: "$exception", description: "Native crashes per day the user was active" },
+  { id: "freezes", label: "Freezes per active day", shortLabel: "Freezes/day", group: "Reliability", unit: "count", event: "app_freeze", description: "App freezes per day the user was active" },
+  { id: "command_bar_opens", label: "Command bar opens per active day", shortLabel: "Cmd bar/day", group: "Engagement", unit: "count", event: "command_bar_opened", description: "Command bar invocations per day the user was active" },
+  { id: "split_views", label: "Split views per active day", shortLabel: "Splits/day", group: "Engagement", unit: "count", event: "split_view_opened", description: "Split view sessions opened per day the user was active" },
 ] as const;
 
 export type SegmentId = "none" | "channel" | "arch" | "os_major" | "version";
@@ -72,8 +72,8 @@ export const CORRELATION_SEGMENTS: readonly { id: SegmentId; label: string }[] =
 export type CohortOutcomeId = "retained_2d" | "retained_4d" | "had_crash" | "had_freeze" | "long_session" | "updated";
 
 export const COHORT_OUTCOMES: readonly { id: CohortOutcomeId; label: string; description: string; goodWhenHigh: boolean }[] = [
-  { id: "retained_2d", label: "Returned 2+ days", description: "Users active on at least 2 distinct days in the range", goodWhenHigh: true },
-  { id: "retained_4d", label: "Habitual (4+ active days)", description: "Users active on 4 or more distinct days in the range", goodWhenHigh: true },
+  { id: "retained_2d", label: "Returned 2+ days", description: "Users active again on at least 1 more day within the same follow-up window after their first active day", goodWhenHigh: true },
+  { id: "retained_4d", label: "Habitual (4+ active days)", description: "Users active on at least 3 more days within the same follow-up window after their first active day", goodWhenHigh: true },
   { id: "long_session", label: "Deep session (30m+)", description: "Users with at least one session lasting 30+ minutes", goodWhenHigh: true },
   { id: "updated", label: "Updated version", description: "Users who completed an in-app update during the range", goodWhenHigh: true },
   { id: "had_freeze", label: "Experienced freeze", description: "Users who hit at least one app_freeze event", goodWhenHigh: false },
@@ -81,13 +81,16 @@ export const COHORT_OUTCOMES: readonly { id: CohortOutcomeId; label: string; des
 ] as const;
 
 const RETENTION_DAYS: Partial<Record<CohortOutcomeId, number>> = { retained_2d: 2, retained_4d: 4 };
-export const RETENTION_SLACK_DAYS = 3;
+const RETENTION_SLACK_DAYS = 3;
 
-export function cohortRetentionRule(outcome: CohortOutcomeId, calendarDays: number): { retentionDays: number | undefined; minDays: number; recommendedRange: "7d" | "30d"; tooShort: boolean } {
+export function cohortRetentionRule(
+  outcome: CohortOutcomeId,
+  calendarDays: number,
+): { retentionDays: number | undefined; followUpDays: number; minDays: number; recommendedRange: "7d" | "30d"; tooShort: boolean } {
   const retentionDays = RETENTION_DAYS[outcome];
-  if (retentionDays === undefined) return { retentionDays, minDays: 0, recommendedRange: "7d", tooShort: false };
+  if (retentionDays === undefined) return { retentionDays, followUpDays: 0, minDays: 0, recommendedRange: "7d", tooShort: false };
   const minDays = retentionDays + RETENTION_SLACK_DAYS;
-  return { retentionDays, minDays, recommendedRange: minDays <= 7 ? "7d" : "30d", tooShort: calendarDays < minDays };
+  return { retentionDays, followUpDays: minDays - 2, minDays, recommendedRange: minDays <= 7 ? "7d" : "30d", tooShort: calendarDays < minDays };
 }
 
 export type TimeSeriesMetricId =
@@ -151,19 +154,105 @@ export function tsMetricDef(id: string) {
   return TIMESERIES_METRICS.find((m) => m.id === id) ?? TIMESERIES_METRICS[0]!;
 }
 
-export function interpretCorrelation(r: number | null, n: number): { strength: string; direction: "positive" | "negative" | "neutral"; summary: string } {
+function logGamma(x: number): number {
+  const coefficients = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let y = x;
+  const tmp = x + 5.5 - (x + 0.5) * Math.log(x + 5.5);
+  let series = 1.000000000190015;
+  for (const c of coefficients) series += c / ++y;
+  return -tmp + Math.log((2.5066282746310005 * series) / x);
+}
+
+function betaContinuedFraction(a: number, b: number, x: number): number {
+  const tiny = 1e-300;
+  let c = 1;
+  let d = 1 - ((a + b) * x) / (a + 1);
+  if (Math.abs(d) < tiny) d = tiny;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= 300; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((a + m2 - 1) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < tiny) d = tiny;
+    c = 1 + aa / c;
+    if (Math.abs(c) < tiny) c = tiny;
+    d = 1 / d;
+    h *= d * c;
+    aa = (-(a + m) * (a + b + m) * x) / ((a + m2) * (a + m2 + 1));
+    d = 1 + aa * d;
+    if (Math.abs(d) < tiny) d = tiny;
+    c = 1 + aa / c;
+    if (Math.abs(c) < tiny) c = tiny;
+    d = 1 / d;
+    const delta = d * c;
+    h *= delta;
+    if (Math.abs(delta - 1) < 1e-12) break;
+  }
+  return h;
+}
+
+function regularizedBeta(x: number, a: number, b: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const front = Math.exp(logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  if (x < (a + 1) / (a + b + 2)) return (front * betaContinuedFraction(a, b, x)) / a;
+  return 1 - (front * betaContinuedFraction(b, a, 1 - x)) / b;
+}
+
+export function correlationPValue(r: number, n: number): number {
+  if (!Number.isFinite(r) || n < 3) return 1;
+  if (Math.abs(r) >= 1) return 0;
+  const df = n - 2;
+  const tSquared = (r * r * df) / (1 - r * r);
+  return Math.max(0, Math.min(1, regularizedBeta(df / (df + tSquared), df / 2, 0.5)));
+}
+
+const SIGNIFICANCE_LEVEL = 0.05;
+
+function formatPValue(p: number): string {
+  return p < 0.001 ? "p < 0.001" : `p = ${p.toFixed(p < 0.01 ? 3 : 2)}`;
+}
+
+export type CorrelationInterpretation = {
+  strength: string;
+  direction: "positive" | "negative" | "neutral";
+  summary: string;
+  pValue: number | null;
+  significant: boolean;
+};
+
+export function interpretCorrelation(r: number | null, n: number, comparisons = 1): CorrelationInterpretation {
   if (n < 10) {
-    return { strength: "Insufficient data", direction: "neutral", summary: `Need at least 10 paired observations (currently ${n}).` };
+    return { strength: "Insufficient data", direction: "neutral", summary: `Need at least 10 paired observations (currently ${n}).`, pValue: null, significant: false };
   }
   if (r === null || !Number.isFinite(r)) {
-    return { strength: "No variance", direction: "neutral", summary: `One series is constant across all ${n.toLocaleString("en-US")} paired observations, so Pearson r is undefined.` };
+    return {
+      strength: "No variance",
+      direction: "neutral",
+      summary: `One series is constant across all ${n.toLocaleString("en-US")} paired observations, so Pearson r is undefined.`,
+      pValue: null,
+      significant: false,
+    };
+  }
+  const pValue = Math.min(1, correlationPValue(r, n) * Math.max(1, comparisons));
+  const pText = comparisons > 1 ? `${formatPValue(pValue)}, adjusted for ${comparisons} lags` : formatPValue(pValue);
+  if (pValue >= SIGNIFICANCE_LEVEL) {
+    return {
+      strength: "Not significant",
+      direction: "neutral",
+      summary: `r = ${r.toFixed(2)} across ${n.toLocaleString("en-US")} observations is not distinguishable from zero (${pText}).`,
+      pValue,
+      significant: false,
+    };
   }
   const abs = Math.abs(r);
   const direction = r > 0.08 ? "positive" : r < -0.08 ? "negative" : "neutral";
-  if (abs >= 0.7) return { strength: direction === "positive" ? "Strong positive" : "Strong inverse", direction, summary: `High linear relationship (r = ${r.toFixed(2)}, R² = ${(r * r * 100).toFixed(0)}%).` };
-  if (abs >= 0.4) return { strength: direction === "positive" ? "Moderate positive" : "Moderate inverse", direction, summary: `Clear directional trend (r = ${r.toFixed(2)}, R² = ${(r * r * 100).toFixed(0)}%).` };
-  if (abs >= 0.2) return { strength: direction === "positive" ? "Mild positive" : "Mild inverse", direction, summary: `Noticeable signal with variance across users (r = ${r.toFixed(2)}).` };
-  return { strength: "Weak / independent", direction: "neutral", summary: `Little linear correlation across ${n.toLocaleString("en-US")} samples (r = ${r.toFixed(2)}).` };
+  const base = { direction, pValue, significant: true } as const;
+  if (abs >= 0.7) return { ...base, strength: direction === "positive" ? "Strong positive" : "Strong inverse", summary: `High linear relationship (r = ${r.toFixed(2)}, R² = ${(r * r * 100).toFixed(0)}%, ${pText}).` };
+  if (abs >= 0.4) return { ...base, strength: direction === "positive" ? "Moderate positive" : "Moderate inverse", summary: `Clear directional trend (r = ${r.toFixed(2)}, R² = ${(r * r * 100).toFixed(0)}%, ${pText}).` };
+  if (abs >= 0.2) return { ...base, strength: direction === "positive" ? "Mild positive" : "Mild inverse", summary: `Noticeable signal with variance across users (r = ${r.toFixed(2)}, ${pText}).` };
+  return { ...base, direction: "neutral", strength: "Weak / independent", summary: `Little linear correlation across ${n.toLocaleString("en-US")} samples (r = ${r.toFixed(2)}, ${pText}).` };
 }
 
 export function pearsonWithCount(xs: readonly (number | null)[], ys: readonly (number | null)[]): { r: number | null; n: number } {
@@ -196,10 +285,6 @@ export function pearsonWithCount(xs: readonly (number | null)[], ys: readonly (n
   const den = Math.sqrt(sxx * syy);
   if (!Number.isFinite(den) || den <= 0) return { r: null, n: count };
   return { r: Math.max(-1, Math.min(1, sxy / den)), n: count };
-}
-
-export function pearson(xs: readonly (number | null)[], ys: readonly (number | null)[]): number | null {
-  return pearsonWithCount(xs, ys).r;
 }
 
 export function alignDailySeries(

@@ -12,7 +12,7 @@ import { parseRange } from "../lib/range";
 import { BodyTooLargeError, readCappedText } from "./capped-body";
 import { clickhouseConnectionInfo, num, queryWithMeta, recentQueryStats, str, withAdminSlot } from "./clickhouse";
 import { isDev, serverEnv } from "./env";
-import { authenticateMcpRequest } from "./mcp-auth";
+import { authenticateMcpRequest, type McpAuthResult } from "./mcp-auth";
 import { validateReadOnlySql } from "./mcp-sql";
 import {
   MAX_BATCH_MESSAGES,
@@ -29,6 +29,8 @@ import {
 } from "./mcp-transport";
 import { correlateCohorts, correlateMetrics, correlateTimeSeries } from "./sections/correlations";
 import { executiveInsights } from "./sections/insights";
+
+const RESPONSE_ENVELOPE_BYTES = 4096;
 
 const SERVER_INFO = { name: "ardia-clickhouse-mcp", version: "1.0.0" };
 
@@ -443,16 +445,12 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
       try {
         const payload = await callTool(toolName, toolArgs, signal);
         const text = JSON.stringify(payload);
-        const response = {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text }],
-            structuredContent: payload,
-            isError: false,
-          },
-        };
-        if (Buffer.byteLength(JSON.stringify(response), "utf8") > MAX_MCP_RESPONSE_BYTES) {
+        const structuredBytes = Buffer.byteLength(text, "utf8");
+        const escapedTextBytes = Buffer.byteLength(JSON.stringify(text), "utf8");
+        if (escapedTextBytes + structuredBytes + RESPONSE_ENVELOPE_BYTES <= MAX_MCP_RESPONSE_BYTES) {
+          return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], structuredContent: payload, isError: false } };
+        }
+        if (escapedTextBytes + RESPONSE_ENVELOPE_BYTES > MAX_MCP_RESPONSE_BYTES) {
           return {
             jsonrpc: "2.0",
             id,
@@ -462,7 +460,7 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
             },
           };
         }
-        return response;
+        return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } };
       } catch (err) {
         return {
           jsonrpc: "2.0",
@@ -536,12 +534,15 @@ function allowedOriginsFor(request: Request) {
   });
 }
 
-export async function handleMcpRequest(request: Request): Promise<Response> {
+export async function handleMcpRequest(
+  request: Request,
+  authenticate: (request: Request) => Promise<McpAuthResult> = authenticateMcpRequest,
+): Promise<Response> {
   if (!originAllowed(request, allowedOriginsFor(request))) {
     return jsonResponse(rpcError(null, -32001, "Cross-origin MCP requests are not allowed"), 403);
   }
 
-  const auth = await authenticateMcpRequest(request);
+  const auth = await authenticate(request);
   if (!auth.ok) {
     return jsonResponse(rpcError(null, -32001, auth.error), auth.status, { "WWW-Authenticate": 'Bearer realm="ardia-dashboard-mcp"' });
   }

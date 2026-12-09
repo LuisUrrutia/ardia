@@ -9,6 +9,7 @@ const KEEP_MS = 6 * 60 * 60_000;
 const MAX_IN_FLIGHT = 2;
 const MAX_ADMIN_IN_FLIGHT = 1;
 const MAX_ADMIN_QUEUED = 8;
+const ADMIN_SCOPE_TIMEOUT_MS = 120_000;
 const MAX_ADMIN_RESULT_BYTES = 8 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 400;
 const MAX_CACHE_BYTES = 96 * 1024 * 1024;
@@ -124,7 +125,7 @@ function safeHost(url: string): string | null {
 export function clickhouseConnectionInfo() {
   const host = serverEnv("CLICKHOUSE_HOST");
   const url = serverEnv("CLICKHOUSE_URL");
-  const mode = url ? "url" : host ? "internal" : "unconfigured";
+  const mode: "url" | "internal" | "unconfigured" = url ? "url" : host ? "internal" : "unconfigured";
   return {
     configured: Boolean(url || host) && Boolean(serverEnv("CLICKHOUSE_USER") && serverEnv("CLICKHOUSE_PASSWORD")),
     mode,
@@ -212,9 +213,10 @@ async function executeRaw(
 
 export async function withAdminSlot<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   const release = await adminSlots.acquire(signal);
-  const slots = createSlots(1, 64, "Too many nested admin queries are waiting on ClickHouse.");
+  const slots = createSlots(MAX_IN_FLIGHT, 64, "Too many nested admin queries are waiting on ClickHouse.");
   const scoped = new AbortController();
-  const bound = signal ? AbortSignal.any([signal, scoped.signal]) : scoped.signal;
+  const deadline = AbortSignal.timeout(ADMIN_SCOPE_TIMEOUT_MS);
+  const bound = signal ? AbortSignal.any([signal, scoped.signal, deadline]) : AbortSignal.any([scoped.signal, deadline]);
   const pending = new Set<Promise<unknown>>();
   try {
     return await adminLane.run({ slots, signal: bound, pending }, run);
@@ -249,7 +251,6 @@ export async function queryWithMeta(
           readonly: "2",
           max_execution_time: String(timeoutSec),
           max_result_rows: String(maxRows),
-          max_result_bytes: String(MAX_ADMIN_RESULT_BYTES),
           result_overflow_mode: "break",
           output_format_json_quote_64bit_integers: "1",
           limit: String(maxRows),
@@ -270,7 +271,7 @@ export async function queryWithMeta(
 }
 
 async function execute(job: Job): Promise<Rows> {
-  const result = await executeRaw(job.sql, job.params, job.controller.signal, { source: "dashboard" });
+  const result = await executeRaw(job.sql, job.params, job.controller.signal, { source: "dashboard", label: job.label });
   return result.rows;
 }
 

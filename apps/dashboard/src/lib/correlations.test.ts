@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alignDailySeries, cohortRetentionRule, fisherExactTwoSided, formatSlope, interpretCorrelation, pearson, pearsonWithCount, scoreCohortFactors } from "./correlations.ts";
+import { alignDailySeries, cohortRetentionRule, correlationPValue, fisherExactTwoSided, formatSlope, interpretCorrelation, pearsonWithCount, scoreCohortFactors } from "./correlations.ts";
+
+const pearson = (xs: readonly (number | null)[], ys: readonly (number | null)[]) => pearsonWithCount(xs, ys).r;
 
 const DAY = 86_400_000;
 
@@ -49,14 +51,36 @@ test("too few pairs never claim a strength, and constant series report no varian
   assert.equal(interpretCorrelation(0.95, 9).strength, "Insufficient data");
   assert.equal(interpretCorrelation(null, 14).strength, "No variance");
   assert.equal(interpretCorrelation(0.95, 30).strength, "Strong positive");
+  assert.equal(interpretCorrelation(0.95, 30).significant, true);
+});
+
+test("Pearson p-values follow Student's t with n - 2 degrees of freedom", () => {
+  assert.ok(Math.abs(correlationPValue(0.4, 10) - 0.2522) < 0.001, `got ${correlationPValue(0.4, 10)}`);
+  assert.ok(Math.abs(correlationPValue(0.45, 14) - 0.1063) < 0.001, `got ${correlationPValue(0.45, 14)}`);
+  assert.ok(Math.abs(correlationPValue(0.3, 100) - 0.00241) < 0.0002, `got ${correlationPValue(0.3, 100)}`);
+  assert.equal(correlationPValue(1, 20), 0);
+  assert.equal(correlationPValue(0, 20), 1);
+  assert.equal(correlationPValue(0.5, 2), 1);
+});
+
+test("correlations that are not distinguishable from zero never get a strength label", () => {
+  const smallSample = interpretCorrelation(0.4, 10);
+  assert.equal(smallSample.strength, "Not significant");
+  assert.equal(smallSample.direction, "neutral");
+  assert.equal(smallSample.significant, false);
+  assert.equal(interpretCorrelation(0.45, 14).strength, "Not significant");
+  assert.equal(interpretCorrelation(0.6, 14).strength, "Moderate positive");
+  assert.equal(interpretCorrelation(0.6, 14, 3).strength, "Not significant");
+  assert.match(interpretCorrelation(0.6, 14, 3).summary, /adjusted for 3 lags/);
+  assert.equal(interpretCorrelation(-0.3, 200).strength, "Mild inverse");
 });
 
 test("retention outcomes check calendar day buckets so 7d allows both 2d and 4d retention", () => {
-  assert.deepEqual(cohortRetentionRule("retained_2d", 1), { retentionDays: 2, minDays: 5, recommendedRange: "7d", tooShort: true });
-  assert.deepEqual(cohortRetentionRule("retained_2d", 7), { retentionDays: 2, minDays: 5, recommendedRange: "7d", tooShort: false });
-  assert.deepEqual(cohortRetentionRule("retained_4d", 6), { retentionDays: 4, minDays: 7, recommendedRange: "7d", tooShort: true });
-  assert.deepEqual(cohortRetentionRule("retained_4d", 7), { retentionDays: 4, minDays: 7, recommendedRange: "7d", tooShort: false });
-  assert.deepEqual(cohortRetentionRule("had_freeze", 1), { retentionDays: undefined, minDays: 0, recommendedRange: "7d", tooShort: false });
+  assert.deepEqual(cohortRetentionRule("retained_2d", 1), { retentionDays: 2, followUpDays: 3, minDays: 5, recommendedRange: "7d", tooShort: true });
+  assert.deepEqual(cohortRetentionRule("retained_2d", 7), { retentionDays: 2, followUpDays: 3, minDays: 5, recommendedRange: "7d", tooShort: false });
+  assert.deepEqual(cohortRetentionRule("retained_4d", 6), { retentionDays: 4, followUpDays: 5, minDays: 7, recommendedRange: "7d", tooShort: true });
+  assert.deepEqual(cohortRetentionRule("retained_4d", 7), { retentionDays: 4, followUpDays: 5, minDays: 7, recommendedRange: "7d", tooShort: false });
+  assert.deepEqual(cohortRetentionRule("had_freeze", 1), { retentionDays: undefined, followUpDays: 0, minDays: 0, recommendedRange: "7d", tooShort: false });
 });
 
 test("cohort scoring uses Fisher exact for sparse cells, Holm-Bonferroni adjustment, and null lift for empty groups", () => {

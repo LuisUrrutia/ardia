@@ -42,7 +42,7 @@ function PulseCell({
     <Link
       to={to}
       search={range === "7d" ? {} : { range }}
-      className="group grid content-start gap-1 px-4 py-3.5 transition-colors duration-150 hover:bg-surface-weak first:rounded-tl-xl last:rounded-br-xl"
+      className="group grid content-start gap-1 bg-card px-4 py-3.5 transition-colors duration-150 hover:bg-surface-weak"
     >
       <span className="text-xs text-muted-foreground group-hover:text-foreground">{label}</span>
       <span className="text-[1.4rem] leading-tight font-semibold text-foreground tnum">{value}</span>
@@ -127,7 +127,7 @@ function OverviewPage() {
                   Some figures could not load ({d.unavailable.join(", ")}) and show as “–”. They retry with the next refresh.
                 </p>
               ) : null}
-              <div className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card sm:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
+              <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-3 lg:grid-cols-6">
                 <PulseCell
                   label="Daily active"
                   value={p.dau !== null ? formatExact(p.dau) : "–"}

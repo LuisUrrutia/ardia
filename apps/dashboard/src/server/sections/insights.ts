@@ -2,6 +2,7 @@ import type { CohortOutcomeId, CorrelationMetricId, SegmentId } from "../../lib/
 import { windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions } from "../../lib/versions";
 import { num, query, recentQueryStats, str } from "../clickhouse";
+import { floorDay } from "../series";
 import { OTEL_APP_SOURCE, OTEL_MAC, OTEL_SITE, otelDateSpan, otelLogs } from "../sql";
 import { correlateCohorts } from "./correlations";
 import { freezesBySignature } from "./freezes";
@@ -261,6 +262,11 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     });
   }
 
+  const todayUtc = floorDay(Date.now());
+  const dauSpark = (users?.days ?? [])
+    .map((day, index) => ({ day, dau: users?.measured[index] ?? null }))
+    .filter((point): point is { day: number; dau: number } => point.day < todayUtc && point.dau !== null)
+    .slice(-14);
   const warm = perf?.launch.find((g) => g.group === "warm") ?? null;
   const first = perf?.launch.find((g) => g.group === "first") ?? null;
   const d1Ready = retention ? retention.cohorts.filter((c) => c.d1 !== null) : [];
@@ -292,8 +298,8 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       wau: users?.wau.value ?? null,
       mau: users?.mau.value ?? null,
       stickiness: users?.stickiness?.value ?? null,
-      dauSpark: (users?.measured ?? []).slice(-14).map((v) => v ?? 0),
-      daysSpark: (users?.days ?? []).slice(-14),
+      dauSpark: dauSpark.map((point) => point.dau),
+      daysSpark: dauSpark.map((point) => point.day),
       newInstalls: users?.installs.newInstalls.value ?? null,
       newInstallsCompleteDays: users?.installs.completeDays.value ?? null,
       prevNewInstallsCompleteDays: users?.installs.completeDays.previous ?? null,
@@ -307,7 +313,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       d1Retention: d1Rate,
       d7Retention: d7Rate,
       d7Historical: d7Rate !== null && d7Historical,
-      d1People: d1Size,
+      d1People: retention ? d1Size : null,
       warmLaunchMs: warm?.p50 ?? null,
       warmLaunchP90: warm?.p90 ?? null,
       firstLaunchMs: first?.p50 ?? null,

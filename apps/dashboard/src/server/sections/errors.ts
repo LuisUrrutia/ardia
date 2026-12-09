@@ -130,7 +130,7 @@ export async function errorsLogs(range: RangeKey, signal?: AbortSignal) {
   const w = windowFor(range);
   const rows = await query(
     `SELECT toString(ServiceName), toString(SeverityText), substring(Body, 1, 240) AS text, count(), max(toUnixTimestamp64Milli(Timestamp))
-     FROM telemetry.otel_logs FINAL
+     FROM telemetry.otel_logs
      WHERE Event = '' AND ServiceName NOT IN ('ardia-selftest', 'netnyahoo-selftest') AND ServiceVersion != '0.0.0-selftest' AND ${otelDateSpan(w.start)}
      GROUP BY ServiceName, SeverityText, text
      ORDER BY 4 DESC, 5 DESC, 1, 2, text

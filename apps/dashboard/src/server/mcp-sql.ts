@@ -33,6 +33,7 @@ const FORBIDDEN_FUNCTIONS = [
   "filecluster",
   "input",
   "dictionary",
+  "meilisearch",
   "oss",
   "cosn",
   "timeseriesdata",
@@ -163,6 +164,8 @@ function stripCommentsAndStrings(input: string): Stripped {
   return { unquoted: trimmedUnquoted, bare: trimEnd(bare), clean: trimEnd(clean), hasSemicolonInside: trimmedUnquoted.includes(";") };
 }
 
+const forbiddenKeyword = (kw: string) => `Forbidden SQL keyword: ${kw}. If it is a column or alias name, quote it with backticks`;
+
 export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (typeof rawSql !== "string") return { ok: false, error: "SQL must be a string" };
   const trimmed = rawSql.trim();
@@ -183,7 +186,7 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (/\bSETTINGS\s+[A-Za-z_][A-Za-z0-9_]*\s*=/i.test(unquoted)) {
     return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };
   }
-  if (/\bFORMAT\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(bare) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
+  if (/\bFORMAT\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(unquoted) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
     return { ok: false, error: "Omit FORMAT and INTO OUTFILE clauses; results are returned as structured JSON" };
   }
   const isShowCreate = /^\s*SHOW\s+CREATE\b/i.test(bare);
@@ -191,12 +194,12 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
     if (kw === "CREATE" && isShowCreate) {
       const rest = bare.replace(/^\s*SHOW\s+CREATE\b/i, "SHOW");
       if (new RegExp(`(?<!\\.\\s*)(?<!\\bAS\\s+)\\bCREATE\\b(?!\\s*[.(])`, "i").test(rest)) {
-        return { ok: false, error: "Forbidden SQL keyword: CREATE" };
+        return { ok: false, error: forbiddenKeyword("CREATE") };
       }
       continue;
     }
     const pattern = new RegExp(`(?<!\\.\\s*)(?<!\\bAS\\s+)\\b${kw}\\b(?!\\s*[.(])`, "i");
-    if (pattern.test(bare)) return { ok: false, error: `Forbidden SQL keyword: ${kw}` };
+    if (pattern.test(bare)) return { ok: false, error: forbiddenKeyword(kw) };
   }
 
   for (const call of unquoted.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
