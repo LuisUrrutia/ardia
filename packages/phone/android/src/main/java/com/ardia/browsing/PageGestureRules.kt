@@ -27,11 +27,14 @@ object PageSwipe {
         canScrollRight: Boolean,
         closesPastBack: Boolean = false,
         reopensPastForward: Boolean = false,
+        systemLeft: Float = 0f,
+        systemRight: Float = 0f,
     ): SwipeDirection? {
         if (abs(dx) <= abs(dy) * DOMINANCE) return null
+        if (startX < systemLeft || startX > width - systemRight) return null
         val wanted = if (dx > 0) SwipeDirection.Back else SwipeDirection.Forward
         if (edgesOnly) {
-            val fromEdge = if (wanted == SwipeDirection.Back) startX <= edge else startX >= width - edge
+            val fromEdge = if (wanted == SwipeDirection.Back) startX <= systemLeft + edge else startX >= width - systemRight - edge
             if (!fromEdge) return null
         }
         return when (wanted) {
