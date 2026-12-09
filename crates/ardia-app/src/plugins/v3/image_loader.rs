@@ -329,7 +329,7 @@ impl OwnerImageCache {
     fn retry_after_pass(
         &mut self,
         pass: u64,
-        windows: &HashSet<u64>,
+        idle_windows: &HashSet<u64>,
         now: Instant,
         min_age: Duration,
     ) -> Option<Duration> {
@@ -341,7 +341,7 @@ impl OwnerImageCache {
             .first_key_value()
             .and_then(|(_, oldest_key)| self.entries.get(oldest_key))?;
         let (window, drawn_pass) = oldest.drawn;
-        if drawn_pass >= pass || !windows.contains(&window) {
+        if drawn_pass >= pass || idle_windows.contains(&window) {
             return None;
         }
         let wait = min_age.saturating_sub(now.saturating_duration_since(oldest.last_used));
@@ -395,17 +395,23 @@ impl CachedPluginImages {
 }
 
 fn close_image_pass(cx: &mut App) {
+    let open_windows = cx.windows();
     let images = cx.default_global::<CachedPluginImages>();
     let pass = images.pass;
     images.pass += 1;
-    let windows = std::mem::take(&mut images.pass_windows);
+    let drew = std::mem::take(&mut images.pass_windows);
+    let idle_windows: HashSet<u64> = open_windows
+        .iter()
+        .map(|handle| handle.window_id().as_u64())
+        .filter(|window| !drew.contains(window))
+        .collect();
     let now = Instant::now();
     let retries: Vec<_> = images
         .by_owner
         .iter_mut()
         .filter_map(|(owner, cache)| {
             cache
-                .retry_after_pass(pass, &windows, now, MIN_IMAGE_EVICT_AGE)
+                .retry_after_pass(pass, &idle_windows, now, MIN_IMAGE_EVICT_AGE)
                 .map(|wait| (owner.clone(), wait))
         })
         .collect();
@@ -844,7 +850,7 @@ mod tests {
         let t0 = Instant::now();
         let min_age = Duration::from_secs(2);
         let window = 1;
-        let drawn_in = HashSet::from([window]);
+        let none_idle = HashSet::new();
         let mut cache = OwnerImageCache::default();
         assert!(matches!(
             cache.record(&src1, 2, t0, min_age, (window, 0)),
@@ -864,22 +870,31 @@ mod tests {
             cache.record(&src3, 2, t0, min_age, (window, 0)),
             RecordOutcome::Full
         ));
-        assert_eq!(cache.retry_after_pass(0, &drawn_in, t0, min_age), None);
+        assert_eq!(cache.retry_after_pass(0, &none_idle, t0, min_age), None);
 
         let t_swap = t0 + Duration::from_millis(500);
+        let other_window = 2;
+        assert!(matches!(
+            cache.record(&src3, 2, t_swap, min_age, (other_window, 1)),
+            RecordOutcome::Full
+        ));
+        assert_eq!(
+            cache.retry_after_pass(1, &HashSet::from([window]), t_swap, min_age),
+            None
+        );
         assert!(matches!(
             cache.record(&src3, 2, t_swap, min_age, (window, 1)),
             RecordOutcome::Full
         ));
         assert_eq!(
-            cache.retry_after_pass(1, &drawn_in, t_swap, min_age),
+            cache.retry_after_pass(1, &none_idle, t_swap, min_age),
             Some(Duration::from_millis(1500))
         );
         assert!(matches!(
             cache.record(&src3, 2, t_swap, min_age, (window, 2)),
             RecordOutcome::Full
         ));
-        assert_eq!(cache.retry_after_pass(2, &drawn_in, t_swap, min_age), None);
+        assert_eq!(cache.retry_after_pass(2, &none_idle, t_swap, min_age), None);
         assert!(!OwnerImageCache::default().retry_due(1));
         assert!(!cache.retry_due(2));
         assert!(cache.retry_due(1));
