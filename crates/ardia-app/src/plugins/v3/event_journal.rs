@@ -30,6 +30,7 @@ struct DiffState {
     last: Option<Arc<BrowserState>>,
     tab_urls: HashMap<String, String>,
     history_counts: HashMap<String, usize>,
+    history_urls: HashMap<String, BTreeSet<String>>,
     profiles: BTreeSet<String>,
 }
 
@@ -256,13 +257,20 @@ impl EventJournal {
             ));
         }
         if history_changed {
+            let mut next_urls: HashMap<String, BTreeSet<String>> =
+                HashMap::with_capacity(state.history.len());
             for (profile, history) in state.history.iter() {
                 let before = inner.diff.history_counts.get(profile).copied().unwrap_or(0);
                 let now = history.len();
-                if now < before {
-                    if now == 0 {
-                        purged_profiles.insert(profile.clone());
-                    }
+                let urls: BTreeSet<String> =
+                    history.entries().map(|entry| entry.url.clone()).collect();
+                let removed_any = inner
+                    .diff
+                    .history_urls
+                    .get(profile)
+                    .is_some_and(|prev| prev.iter().any(|url| !urls.contains(url)));
+                if now < before || removed_any {
+                    purged_profiles.insert(profile.clone());
                     produced.push((
                         "historyDeleted",
                         json!({
@@ -273,6 +281,7 @@ impl EventJournal {
                         }),
                     ));
                 }
+                next_urls.insert(profile.clone(), urls);
             }
             for (profile, before) in &inner.diff.history_counts {
                 if *before > 0 && !state.history.contains_key(profile) {
@@ -293,6 +302,7 @@ impl EventJournal {
                 .iter()
                 .map(|(profile, history)| (profile.clone(), history.len()))
                 .collect();
+            inner.diff.history_urls = next_urls;
         }
         if profiles_changed {
             let current: BTreeSet<String> = state
@@ -375,6 +385,16 @@ fn prime_diff(diff: &mut DiffState, state: &Arc<BrowserState>) {
         .history
         .iter()
         .map(|(profile, history)| (profile.clone(), history.len()))
+        .collect();
+    diff.history_urls = state
+        .history
+        .iter()
+        .map(|(profile, history)| {
+            (
+                profile.clone(),
+                history.entries().map(|entry| entry.url.clone()).collect(),
+            )
+        })
         .collect();
     diff.profiles = state
         .profiles
@@ -614,6 +634,94 @@ mod tests {
                 .iter()
                 .any(|event| event["type"] == json!("historyDeleted")),
             "deletion event stays recorded: {events:?}"
+        );
+    }
+
+    #[test]
+    fn removing_a_single_history_entry_purges_prior_navigations_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path(), true);
+        let store = ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("journal-single"),
+        );
+        let profile = ardia_state::ProfileId::new("p1");
+        store
+            .dispatch(ardia_state::Action::CreateProfileAs {
+                id: profile.clone(),
+                name: "Default".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+        let window = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(profile.clone()),
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let tab = store
+            .dispatch(ardia_state::Action::NewTab {
+                window,
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://keep.example".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        store
+            .dispatch(ardia_state::Action::RecordVisit {
+                profile: profile.clone(),
+                url: "https://keep.example".into(),
+                title: "Keep".into(),
+                favicon: None,
+            })
+            .unwrap();
+        store
+            .dispatch(ardia_state::Action::RecordVisit {
+                profile: profile.clone(),
+                url: "https://secret.example".into(),
+                title: "Secret".into(),
+                favicon: None,
+            })
+            .unwrap();
+        journal.prime(&store.snapshot());
+        store
+            .dispatch(ardia_state::Action::Navigate {
+                tab,
+                input: "https://secret.example".into(),
+            })
+            .unwrap();
+        journal.observe(&store.snapshot());
+        store
+            .dispatch(ardia_state::Action::RemoveHistory {
+                profile,
+                url: "https://secret.example".into(),
+            })
+            .unwrap();
+        journal.observe(&store.snapshot());
+
+        let reopened = EventJournal::open(dir.path(), true);
+        let all = reopened.since(0, 50, None);
+        let events = all["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|event| event["type"] != json!("navigation")),
+            "navigations must be purged even on partial history deletion: {events:?}"
+        );
+        assert!(
+            events.iter().any(|event| {
+                event["type"] == json!("historyDeleted")
+                    && event["payload"]["cleared"] == json!(false)
+            }),
+            "partial historyDeleted event should stay recorded: {events:?}"
         );
     }
 }

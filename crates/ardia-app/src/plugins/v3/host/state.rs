@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use ardia_shell::{HostModule, Signature};
 use ardia_state::model::{EffectiveLayout, TabPin};
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::{BrowserState, ProfileId, WindowId};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
@@ -203,38 +203,93 @@ pub fn state_snapshot(
         );
     }
     if wants("downloads") {
+        let downloads: Vec<_> = state
+            .downloads
+            .items()
+            .iter()
+            .filter(|download| private_windows || !download.is_private())
+            .collect();
         out.insert(
             "downloads".into(),
-            serde_json::to_value(state.downloads.items()).unwrap_or(Value::Null),
+            serde_json::to_value(downloads).unwrap_or(Value::Null),
         );
     }
     if wants("bookmarks") {
         let mut bookmarks = Map::new();
         for (profile, tree) in state.bookmarks.iter() {
-            bookmarks.insert(profile.clone(), tree.to_value());
+            if private_windows || !ProfileId::new(profile).is_incognito() {
+                bookmarks.insert(profile.clone(), tree.to_value());
+            }
         }
         out.insert("bookmarks".into(), Value::Object(bookmarks));
     }
     if wants("history") {
         let mut history = Map::new();
         for (profile, entries) in state.history.iter() {
-            let rows: Vec<_> = entries.entries().collect();
-            history.insert(
-                profile.clone(),
-                serde_json::to_value(rows).unwrap_or(Value::Null),
-            );
+            if private_windows || !ProfileId::new(profile).is_incognito() {
+                let rows: Vec<_> = entries.entries().collect();
+                history.insert(
+                    profile.clone(),
+                    serde_json::to_value(rows).unwrap_or(Value::Null),
+                );
+            }
         }
         out.insert("history".into(), Value::Object(history));
     }
     if wants("closed") {
+        let tabs: Vec<_> = state
+            .closed
+            .tabs
+            .iter()
+            .filter(|entry| private_windows || !entry.tab.profile_id.is_incognito())
+            .collect();
+        let windows: Vec<_> = state
+            .closed
+            .windows
+            .iter()
+            .filter(|entry| {
+                private_windows
+                    || (!entry
+                        .window
+                        .profile_id
+                        .as_ref()
+                        .is_some_and(|profile| profile.is_incognito())
+                        && !entry
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.snapshot.profile_id.is_incognito()))
+            })
+            .collect();
+        let groups: Vec<_> = state
+            .closed
+            .groups
+            .iter()
+            .filter(|entry| {
+                private_windows || !entry.tabs.iter().any(|tab| tab.profile_id.is_incognito())
+            })
+            .collect();
+        let deleted_groups: Vec<_> = state
+            .closed
+            .deleted_groups
+            .iter()
+            .filter(|entry| {
+                private_windows || !entry.tabs.iter().any(|tab| tab.profile_id.is_incognito())
+            })
+            .collect();
+        let cleaned_tabs: Vec<_> = state
+            .closed
+            .cleaned_tabs
+            .iter()
+            .filter(|entry| private_windows || !entry.tab.profile_id.is_incognito())
+            .collect();
         out.insert(
             "closed".into(),
             json!({
-                "tabs": state.closed.tabs,
-                "windows": state.closed.windows,
-                "groups": state.closed.groups,
-                "deletedGroups": state.closed.deleted_groups,
-                "cleanedTabs": state.closed.cleaned_tabs,
+                "tabs": tabs,
+                "windows": windows,
+                "groups": groups,
+                "deletedGroups": deleted_groups,
+                "cleanedTabs": cleaned_tabs,
             }),
         );
     }
@@ -625,4 +680,126 @@ pub fn module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
             "{ profile: string; beforeCount: number; afterCount: number; cleared: boolean }",
         )
         .event("profileDeleted", "{ profileId: string }")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ardia_state::closed::{
+        ClosedGroup, ClosedGroupHeader, ClosedKind, ClosedTab, ClosedWindow, ClosedWindowFrame,
+        ClosedWindowTab,
+    };
+    use ardia_state::ids::{EntryId, GroupId, TabId};
+    use ardia_state::tabs::TabSnapshot;
+
+    fn tab_snap(profile: &str, url: &str) -> TabSnapshot {
+        serde_json::from_value(json!({
+            "url": url,
+            "title": url,
+            "profileId": profile,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn closed_slice_filters_incognito_entries_unless_private_windows_granted() {
+        let mut state = BrowserState::default();
+        let private_profile =
+            ProfileId::incognito(&WindowId::new("w2"), &ProfileId::default_profile());
+        let closed = Arc::make_mut(&mut state.closed);
+        closed.tabs.push(ClosedTab {
+            kind: ClosedKind::Tab,
+            id: EntryId::new("c-normal"),
+            tab: tab_snap("default", "https://public.example"),
+            tab_id: Some(TabId::new("t1")),
+            restore_from: None,
+            close_batch: None,
+            window_id: WindowId::new("w1"),
+            index: 0,
+            profile_index: None,
+            group: None,
+            parents: Vec::new(),
+            closed_at: 1,
+            pinned_tile: false,
+            pin_key: None,
+            small: false,
+            extra: Default::default(),
+        });
+        closed.tabs.push(ClosedTab {
+            kind: ClosedKind::Tab,
+            id: EntryId::new("c-priv"),
+            tab: tab_snap(private_profile.as_str(), "https://secret.example"),
+            tab_id: Some(TabId::new("t2")),
+            restore_from: None,
+            close_batch: None,
+            window_id: WindowId::new("w2"),
+            index: 0,
+            profile_index: None,
+            group: None,
+            parents: Vec::new(),
+            closed_at: 2,
+            pinned_tile: false,
+            pin_key: None,
+            small: false,
+            extra: Default::default(),
+        });
+        closed.windows.push(ClosedWindow {
+            kind: ClosedKind::Window,
+            id: EntryId::new("cw-priv"),
+            window: ClosedWindowFrame {
+                profile_id: Some(private_profile.clone()),
+                ..ClosedWindowFrame::default()
+            },
+            tabs: vec![ClosedWindowTab {
+                snapshot: tab_snap(private_profile.as_str(), "https://secret-win.example"),
+                tab_id: None,
+                active: false,
+            }],
+            groups: Vec::new(),
+            splits: None,
+            closed_at: 3,
+            last_window: false,
+            active_pin: None,
+            extra: Default::default(),
+        });
+        closed.groups.push(ClosedGroup {
+            kind: ClosedKind::Group,
+            id: EntryId::new("cg-priv"),
+            group: ClosedGroupHeader {
+                id: GroupId::new("g1"),
+                name: "Private".into(),
+                icon: None,
+                color: None,
+                pinned: false,
+                parent_id: None,
+            },
+            tabs: vec![tab_snap(
+                private_profile.as_str(),
+                "https://secret-group.example",
+            )],
+            tab_ids: None,
+            nested: Vec::new(),
+            window_id: WindowId::new("w2"),
+            index: 0,
+            profile_index: None,
+            closed_at: 4,
+            extra: Default::default(),
+        });
+
+        let mut include = BTreeSet::new();
+        include.insert("closed".to_owned());
+        let filtered = state_snapshot(&state, false, Some(&include));
+        assert_eq!(filtered["closed"]["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            filtered["closed"]["tabs"][0]["tab"]["url"],
+            json!("https://public.example")
+        );
+        assert!(filtered["closed"]["windows"].as_array().unwrap().is_empty());
+        assert!(filtered["closed"]["groups"].as_array().unwrap().is_empty());
+
+        let granted = state_snapshot(&state, true, Some(&include));
+        assert_eq!(granted["closed"]["tabs"].as_array().unwrap().len(), 2);
+        assert_eq!(granted["closed"]["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(granted["closed"]["groups"].as_array().unwrap().len(), 1);
+    }
 }
