@@ -730,7 +730,13 @@ pub(super) fn image_policy(ctx: &PluginCtx) -> ardia_shell::ImagePolicy {
                 allow_ardia_data,
                 allow_arbitrary_fs,
             };
-            host::fs_guard::path_refusal(path, &roots).is_ok()
+            let Ok(real) = host::fs_guard::path_refusal(path, &roots) else {
+                return false;
+            };
+            std::fs::metadata(&real).is_ok_and(|meta| {
+                meta.is_file()
+                    && meta.len() <= ardia_shell::materialize::MAX_INLINE_IMAGE_BYTES as u64
+            })
         }
     })
 }

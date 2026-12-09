@@ -1327,6 +1327,124 @@ fn utility_placement(kind: UtilityWindowKind) -> ardia_ui::UtilityPlacement {
     ardia_ui::UtilityPlacement::centered([design[0] * scale, design[1] * scale])
 }
 
+const MAX_GPUI_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GPUI_IMAGE_DIM: u32 = 8192;
+const MAX_GPUI_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+const MAX_IN_FLIGHT_GPUI_HTTP: usize = 16;
+
+struct ImageFetchSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ImageFetchSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+struct BoundedImageHttpClient {
+    inner: Arc<dyn http_client::HttpClient>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    max_in_flight: usize,
+    max_bytes: usize,
+}
+
+impl BoundedImageHttpClient {
+    fn new(inner: Arc<dyn http_client::HttpClient>) -> Self {
+        Self::with_limits(inner, MAX_IN_FLIGHT_GPUI_HTTP, MAX_GPUI_IMAGE_BYTES)
+    }
+
+    fn with_limits(
+        inner: Arc<dyn http_client::HttpClient>,
+        max_in_flight: usize,
+        max_bytes: usize,
+    ) -> Self {
+        Self {
+            inner,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_in_flight,
+            max_bytes,
+        }
+    }
+
+    fn claim_slot(&self) -> anyhow::Result<ImageFetchSlot> {
+        let max = self.max_in_flight;
+        self.in_flight
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |current| (current < max).then_some(current + 1),
+            )
+            .map_err(|_| anyhow::anyhow!("too many concurrent image fetches"))?;
+        Ok(ImageFetchSlot(Arc::clone(&self.in_flight)))
+    }
+}
+
+fn check_decoded_image_dimensions(bytes: &[u8]) -> anyhow::Result<()> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    if reader.format().is_some() {
+        let (width, height) = reader.into_dimensions()?;
+        if width > MAX_GPUI_IMAGE_DIM
+            || height > MAX_GPUI_IMAGE_DIM
+            || u64::from(width).saturating_mul(u64::from(height)) > MAX_GPUI_IMAGE_PIXELS
+        {
+            anyhow::bail!("image dimensions {width}x{height} exceed limit");
+        }
+    }
+    Ok(())
+}
+
+impl http_client::HttpClient for BoundedImageHttpClient {
+    fn send(
+        &self,
+        req: http_client::Request<http_client::AsyncBody>,
+    ) -> futures::future::BoxFuture<
+        'static,
+        anyhow::Result<http_client::Response<http_client::AsyncBody>>,
+    > {
+        use futures::{AsyncReadExt as _, FutureExt as _};
+
+        let slot = self.claim_slot();
+        let inner = Arc::clone(&self.inner);
+        let max_bytes = self.max_bytes;
+        async move {
+            let _slot = slot?;
+            let response = inner.send(req).await?;
+            if let Some(len) = response
+                .headers()
+                .get(http_client::http::header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|text| text.trim().parse::<u64>().ok())
+                && len > max_bytes as u64
+            {
+                anyhow::bail!("image response exceeds byte limit");
+            }
+            let (parts, body) = response.into_parts();
+            let mut bytes = Vec::new();
+            body.take(max_bytes.saturating_add(1) as u64)
+                .read_to_end(&mut bytes)
+                .await?;
+            if bytes.len() > max_bytes {
+                anyhow::bail!("image response exceeds byte limit");
+            }
+            if parts.status.is_success() {
+                check_decoded_image_dimensions(&bytes)?;
+            }
+            Ok(http_client::Response::from_parts(
+                parts,
+                http_client::AsyncBody::from(bytes),
+            ))
+        }
+        .boxed()
+    }
+
+    fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
+        self.inner.user_agent()
+    }
+
+    fn proxy(&self) -> Option<&http_client::Url> {
+        self.inner.proxy()
+    }
+}
+
 pub fn install(
     cx: &mut App,
     coordinator: Arc<AppCoordinator>,
@@ -1335,7 +1453,7 @@ pub fn install(
 ) {
     let agent = format!("Ardia/{}", crate::cli::current_app_version());
     if let Ok(client) = reqwest_client::ReqwestClient::user_agent(&agent) {
-        cx.set_http_client(Arc::new(client));
+        cx.set_http_client(Arc::new(BoundedImageHttpClient::new(Arc::new(client))));
     }
     prewarm_ui_fonts(cx);
     if let Some(dir) = coordinator.config().data_dir.as_deref() {
@@ -2888,5 +3006,116 @@ mod tests {
             initial_rebuilds + 1,
             "flushed sync must not trigger another rebuild on the next pump"
         );
+    }
+
+    #[test]
+    fn bounded_image_http_client_enforces_size_concurrency_and_dimension_limits() {
+        use super::{BoundedImageHttpClient, check_decoded_image_dimensions};
+        use futures::FutureExt as _;
+        use http_client::{AsyncBody, HttpClient, Request, Response};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        struct StubClient {
+            body: Vec<u8>,
+            content_length: Option<u64>,
+        }
+
+        impl HttpClient for StubClient {
+            fn send(
+                &self,
+                _req: Request<AsyncBody>,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<Response<AsyncBody>>>
+            {
+                let body = self.body.clone();
+                let content_length = self.content_length;
+                async move {
+                    let mut builder = Response::builder().status(200);
+                    if let Some(len) = content_length {
+                        builder = builder.header("content-length", len.to_string());
+                    }
+                    Ok(builder.body(AsyncBody::from(body))?)
+                }
+                .boxed()
+            }
+
+            fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&http_client::Url> {
+                None
+            }
+        }
+
+        let oversized = BoundedImageHttpClient::with_limits(
+            Arc::new(StubClient {
+                body: vec![0u8; 64],
+                content_length: None,
+            }),
+            4,
+            32,
+        );
+        let req = Request::get("https://example.com/huge.bin")
+            .body(AsyncBody::empty())
+            .unwrap();
+        assert!(futures::executor::block_on(oversized.send(req)).is_err());
+
+        let header_oversized = BoundedImageHttpClient::with_limits(
+            Arc::new(StubClient {
+                body: vec![0u8; 8],
+                content_length: Some(100),
+            }),
+            4,
+            32,
+        );
+        let req = Request::get("https://example.com/header.bin")
+            .body(AsyncBody::empty())
+            .unwrap();
+        assert!(futures::executor::block_on(header_oversized.send(req)).is_err());
+
+        let mut tiny_png = Vec::new();
+        image::RgbaImage::new(16, 16)
+            .write_to(
+                &mut std::io::Cursor::new(&mut tiny_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert!(check_decoded_image_dimensions(&tiny_png).is_ok());
+
+        let mut bomb_png = tiny_png.clone();
+        bomb_png[16..20].copy_from_slice(&20_000u32.to_be_bytes());
+        bomb_png[20..24].copy_from_slice(&20_000u32.to_be_bytes());
+        let mut crc = 0xffff_ffffu32;
+        for &byte in &bomb_png[12..29] {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        bomb_png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        let bomb_err = check_decoded_image_dimensions(&bomb_png).unwrap_err();
+        assert!(
+            bomb_err.to_string().contains("exceed limit"),
+            "unexpected error: {bomb_err}"
+        );
+
+        let limited = BoundedImageHttpClient {
+            inner: Arc::new(StubClient {
+                body: tiny_png,
+                content_length: None,
+            }),
+            in_flight: Arc::new(AtomicUsize::new(1)),
+            max_in_flight: 1,
+            max_bytes: 1024,
+        };
+        let req = Request::get("https://example.com/busy.png")
+            .body(AsyncBody::empty())
+            .unwrap();
+        assert!(futures::executor::block_on(limited.send(req)).is_err());
     }
 }
