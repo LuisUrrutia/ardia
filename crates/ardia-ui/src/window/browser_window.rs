@@ -5609,10 +5609,6 @@ impl BrowserWindowView {
         let shown_toasts: Vec<&ardia_state::windows::Toast> =
             crate::popovers::toast::shown_toasts(&state, &browser).collect();
         let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
-        self.toast_stack.settle_clear_of_bar(
-            self.panel.is_open() && !self.panel.is_hero(),
-            !toast_ids.is_empty(),
-        );
         let toasts_sliding = self.toast_stack.sync(&toast_ids, still, now);
         let toasts_now = crate::sidebar::motion_clock::now_ms();
         let first_painted = self
@@ -6571,19 +6567,9 @@ impl BrowserWindowView {
             .when_some(menu, |this, (target, at)| {
                 this.child(context_menu_cached(&chrome, &state, &target, at))
             })
-            .when_some(
-                if self.toast_stack.at_bottom() {
-                    crate::popovers::toast::toasts_bottom(
-                        &chrome,
-                        page,
-                        crate::scale::points(window.viewport_size().height),
-                        &self.toast_stack,
-                    )
-                } else {
-                    toasts(&chrome, page, &self.toast_stack)
-                },
-                |this, toasts| this.child(deferred(toasts).with_priority(2)),
-            )
+            .when_some(toasts(&chrome, page, &self.toast_stack), |this, toasts| {
+                this.child(deferred(toasts).with_priority(2))
+            })
             .when_some(
                 crate::sidebar::tab_switcher::overlay(&chrome),
                 |this, switcher| this.child(deferred(switcher).with_priority(2)),

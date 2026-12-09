@@ -492,12 +492,6 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
         "the hint draws the shortcut as a keycap"
     );
     assert!(!b.shown(cx, "toast-action"), "the keycap is not a button");
-    let panel = b.rect(cx, "command-panel");
-    let below_bar = b.rect(cx, "toasts");
-    assert!(
-        below_bar.top() >= panel.bottom(),
-        "the hint stays clear of the open bar: {below_bar:?} under {panel:?}"
-    );
 
     b.rebind(cx, "copyUrl", "⌥⌘U");
     b.keys(cx, "cmd-c");
@@ -507,37 +501,6 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
         shortcut_hints(&b).iter().any(|(_, keys)| *keys == rebound),
         "the hint names the user's own binding: {:?}",
         shortcut_hints(&b)
-    );
-}
-
-#[gpui::test]
-fn a_toast_shown_under_the_open_bar_stays_put_when_the_bar_closes(cx: &mut TestAppContext) {
-    let b = H::open(cx);
-    b.push_toast(cx, mk_toast(1, "Before", 0, None));
-    b.redraw(cx);
-    let at_rest = b.rect(cx, "toasts");
-    b.act(
-        cx,
-        Action::DismissToast {
-            window: b.window.clone(),
-            id: 1,
-        },
-    );
-    b.keys(cx, "cmd-l");
-    b.keys(cx, "cmd-c");
-    b.redraw(cx);
-    let under_bar = b.rect(cx, "toasts");
-    assert!(
-        under_bar.top() > at_rest.top(),
-        "{under_bar:?} vs {at_rest:?}"
-    );
-    b.keys(cx, "escape");
-    assert!(!b.panel_open(cx));
-    b.redraw(cx);
-    assert_eq!(
-        b.rect(cx, "toasts"),
-        under_bar,
-        "no jump when the bar closes"
     );
 }
 
