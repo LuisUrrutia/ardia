@@ -189,6 +189,12 @@ fn dir_identity_match(a: &std::path::Path, b: &std::path::Path) -> Option<bool> 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContainerWork {
+    Clear,
+    Delete,
+}
+
 pub(crate) fn folder_known_missing(engine: &dyn ardia_engine::BrowserEngine, folder: &str) -> bool {
     engine
         .default_profile()
@@ -631,11 +637,31 @@ impl AppCoordinator {
                 }
             }
         }
+        drop(self.container_work(
+            ContainerWork::Delete,
+            profile,
+            folder,
+            engine_profile,
+            container,
+        ));
+    }
+
+    pub(crate) fn container_work(
+        &self,
+        work: ContainerWork,
+        profile: ProfileId,
+        folder: String,
+        engine_profile: Option<EngineProfileId>,
+        container: ardia_state::ContainerId,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let (answer, reply) = futures::channel::oneshot::channel();
         let Some(engine) = self.engine() else {
-            return;
+            let _ = answer.send(false);
+            return reply;
         };
         if engine_profile.is_none() && folder_known_missing(engine.as_ref(), &folder) {
-            return;
+            let _ = answer.send(true);
+            return reply;
         }
         let me = self.weak();
         self.spawn(async move {
@@ -644,31 +670,50 @@ impl AppCoordinator {
                 Some(profile) => Ok(profile),
                 None => engine.load_profile(&folder).await,
             };
-            match loaded {
-                Ok(engine_profile) => {
-                    let result = engine
-                        .delete_container(engine_profile, container.as_str())
-                        .await;
-                    if let Err(problem) = result {
-                        log::warn!("container data couldn't be removed: {problem}");
-                    }
-                    let still_unused = me
-                        .upgrade()
-                        .is_some_and(|me| me.engine_profile(&profile).is_none());
-                    if cleanup_only
-                        && still_unused
-                        && let Err(problem) = engine.release_profile(engine_profile)
-                    {
-                        log::warn!("a profile opened only to remove container data stayed loaded: {problem}");
-                    }
-                }
+            let engine_profile = match loaded {
+                Ok(engine_profile) => engine_profile,
                 Err(problem) => {
-                    log::warn!(
-                        "a deleted container's data couldn't be opened to remove it: {problem}"
-                    );
+                    log::warn!("a container's profile couldn't be opened: {problem}");
+                    let _ = answer.send(false);
+                    return;
                 }
+            };
+            let done = match work {
+                ContainerWork::Clear => {
+                    engine
+                        .clear_container(
+                            engine_profile,
+                            container.as_str(),
+                            &[
+                                ardia_engine::BrowsingDataKind::SiteData,
+                                ardia_engine::BrowsingDataKind::Cache,
+                            ],
+                            None,
+                            None,
+                        )
+                        .await
+                }
+                ContainerWork::Delete => {
+                    engine
+                        .delete_container(engine_profile, container.as_str())
+                        .await
+                }
+            };
+            if let Err(problem) = &done {
+                log::warn!("container {work:?} failed: {problem}");
             }
+            let still_unused = me
+                .upgrade()
+                .is_some_and(|me| me.engine_profile(&profile).is_none());
+            if cleanup_only
+                && still_unused
+                && let Err(problem) = engine.release_profile(engine_profile)
+            {
+                log::warn!("a profile opened only for container data stayed loaded: {problem}");
+            }
+            let _ = answer.send(done.is_ok());
         });
+        reply
     }
 
     pub(crate) fn delete_engine_profile(&self, engine_profile: EngineProfileId) {

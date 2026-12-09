@@ -133,6 +133,10 @@ fn removing_a_container_dispatches_delete(cx: &mut TestAppContext) {
     let victim = found.containers[1].id.as_str().to_owned();
     let sel = format!("container-remove:{victim}");
     scroll_to(&mut v, &sel);
+    host.set_confirm_answer(false);
+    click(&mut v, &sel);
+    assert_eq!(names(&host).len(), 4, "declining keeps the container");
+    host.set_confirm_answer(true);
     click(&mut v, &sel);
     let after = host.store().snapshot();
     let left = &after

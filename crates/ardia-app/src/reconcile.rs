@@ -4425,6 +4425,43 @@ mod little_frame_tests {
     }
 
     #[test]
+    fn clearing_a_container_of_a_profile_no_window_uses_succeeds() {
+        let (app, engine) = coordinator_with_mock();
+        let side = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Side".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("a profile");
+        assert!(app.engine_profile(&side).is_none());
+        let banking = first_container_of(&app, &side);
+        let answer = app.clear_container_data_for(side, banking);
+        pump_settled(&app);
+        assert_eq!(futures::executor::block_on(answer), Ok(true));
+        let home = app.store().snapshot().profile_order[0].clone();
+        let foreign = first_container_of(&app, &home);
+        let other = app
+            .store()
+            .snapshot()
+            .profile_order
+            .iter()
+            .find(|p| **p != home)
+            .cloned()
+            .expect("the side profile");
+        let refused = app.clear_container_data_for(other, foreign);
+        assert_eq!(futures::executor::block_on(refused), Ok(false));
+        assert!(
+            !engine
+                .calls()
+                .iter()
+                .any(|call| matches!(call, MockCall::ContainerClear(..)))
+        );
+    }
+
+    #[test]
     fn clearing_profile_data_uses_the_base_profile_for_its_partitions() {
         let (app, engine) = coordinator_with_mock();
         let window = app.store().snapshot().window_order[0].clone();

@@ -35,6 +35,7 @@ const SAVE: &str = "settings:containerSave";
 const EDIT: &str = "settings:containerEdit:";
 const COLOR: &str = "settings:containerColor:";
 const CLEAR: &str = "settings:containerClear:";
+const REMOVE: &str = "settings:containerRemove:";
 pub const COMMAND_PREFIX: &str = "settings:container";
 
 pub struct ContainerSheet {
@@ -62,7 +63,7 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let mut rows: Vec<AnyElement> = found
         .containers
         .iter()
-        .map(|container| container_row(view, &profile, container, supported))
+        .map(|container| container_row(view, container, supported))
         .collect();
     if !supported {
         rows.push(
@@ -111,20 +112,12 @@ fn row_button(key: String, button: PushButton) -> AnyElement {
         .into_any_element()
 }
 
-fn container_row(
-    view: &SettingsWindowView,
-    profile: &ProfileId,
-    container: &Container,
-    supported: bool,
-) -> AnyElement {
+fn container_row(view: &SettingsWindowView, container: &Container, supported: bool) -> AnyElement {
     let p = view.look.p;
     let id = container.id.as_str().to_owned();
     let row_id = format!("container:{id}");
     let debug = row_id.clone();
-    let remove = Msg::Store(Action::DeleteContainer {
-        profile: profile.clone(),
-        container: container.id.clone(),
-    });
+    let remove = Msg::Command(SharedString::from(format!("{REMOVE}{id}")));
     div()
         .id(SharedString::from(row_id))
         .debug_selector(move || debug)
@@ -340,6 +333,8 @@ impl SettingsWindowView {
             self.open_container_sheet(Some(id), window, cx);
         } else if let Some(id) = command.strip_prefix(CLEAR) {
             self.confirm_clear_container(id, window, cx);
+        } else if let Some(id) = command.strip_prefix(REMOVE) {
+            self.confirm_remove_container(id, window, cx);
         } else if let Some(key) = command.strip_prefix(COLOR) {
             self.pick_container_color(key, cx);
         } else if command == ICON {
@@ -351,16 +346,39 @@ impl SettingsWindowView {
         }
     }
 
-    fn confirm_clear_container(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(profile) = panes::selected_profile(self) else {
+    fn chosen_container(&self, id: &str) -> Option<(ProfileId, Container)> {
+        let profile = panes::selected_profile(self)?;
+        let container = self
+            .state
+            .profile(profile.as_str())?
+            .containers
+            .iter()
+            .find(|c| c.id.as_str() == id)?
+            .clone();
+        Some((profile, container))
+    }
+
+    fn confirm_remove_container(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((profile, container)) = self.chosen_container(id) else {
             return;
         };
-        let Some(container) = self
-            .state
-            .profile(profile.as_str())
-            .and_then(|owner| owner.containers.iter().find(|c| c.id.as_str() == id))
-            .cloned()
-        else {
+        let answer =
+            self.host
+                .confirm_attached(window, cx, remove_container_question(&container.name));
+        let host = self.host.clone();
+        cx.spawn(async move |_, _| {
+            if answer.await.unwrap_or(false) {
+                host.dispatch(Action::DeleteContainer {
+                    profile,
+                    container: container.id,
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn confirm_clear_container(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((profile, container)) = self.chosen_container(id) else {
             return;
         };
         let answer =
@@ -556,6 +574,15 @@ pub fn clear_container_question(name: &str) -> crate::host::Confirmation {
         title: format!("Clear data for \u{201c}{name}\u{201d}?"),
         message: "Sites in this container will forget their cookies, storage, and cached files. Its tabs and your other containers stay as they are.".to_owned(),
         confirm: "Clear Data".to_owned(),
+        destructive: true,
+    }
+}
+
+pub fn remove_container_question(name: &str) -> crate::host::Confirmation {
+    crate::host::Confirmation {
+        title: format!("Remove \u{201c}{name}\u{201d}?"),
+        message: "Its cookies, storage, and cached files are deleted. Its open tabs stay open with the profile\u{2019}s regular data.".to_owned(),
+        confirm: "Remove Container".to_owned(),
         destructive: true,
     }
 }

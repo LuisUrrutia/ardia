@@ -1787,11 +1787,7 @@ impl AppCoordinator {
                 folder,
                 engine_profile,
                 shared_engine,
-                containers,
             } => {
-                for container in containers {
-                    self.delete_container_data(container);
-                }
                 self.advance_webkit_profile_binding_epoch(&profile);
                 self.forget_webkit_cookie_profile(&webkit_store);
                 self.forget_profile_binding(&profile);
@@ -2358,7 +2354,10 @@ impl AppCoordinator {
             |candidate: &Action| same_tabs(&self.pages_closed_by(candidate).all(), expected);
         if matches!(
             action,
-            Action::SwitchProfile { .. } | Action::ShareProfileData { .. }
+            Action::SwitchProfile { .. }
+                | Action::ShareProfileData { .. }
+                | Action::MoveTabToContainer { .. }
+                | Action::DeleteContainer { .. }
         ) {
             return (staying.is_empty() && matches_expected(&action)).then_some(action);
         }
@@ -4036,7 +4035,6 @@ enum Intent {
         folder: String,
         engine_profile: Option<EngineProfileId>,
         shared_engine: Option<EngineProfileId>,
-        containers: Vec<ContainerData>,
     },
     DeleteContainer(ContainerData),
     ShareProfileData {
@@ -4101,21 +4099,7 @@ impl Intent {
                         }))
                 });
                 let current_engine = current_engine.map(|(_, id)| id);
-                let containers = state
-                    .profiles
-                    .get(profile)
-                    .map(|owner| {
-                        owner
-                            .containers
-                            .iter()
-                            .map(|container| {
-                                coordinator.container_data(&state, profile, &container.id)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 Intent::DeleteProfile {
-                    containers,
                     profile: profile.clone(),
                     webkit_store: state.engine_profile(profile),
                     folder,
@@ -7091,6 +7075,48 @@ mod tests {
             app.closing_after_asking(gone, std::slice::from_ref(&page), &[], false),
             None
         );
+    }
+
+    #[test]
+    fn a_page_that_stays_cancels_a_container_change_instead_of_closing_its_siblings() {
+        let (app, _) = plain_app();
+        let window = app.focused_window().unwrap();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let work = app.store().snapshot().profiles[&home].containers[1]
+            .id
+            .clone();
+        let asks = background_tab(&app, &window, "https://form.example/");
+        let quiet = background_tab(&app, &window, "https://quiet.example/");
+        for tab in [&asks, &quiet] {
+            app.dispatch_action(Action::MoveTabToContainer {
+                tab: tab.clone(),
+                container: Some(work.clone()),
+            })
+            .unwrap();
+        }
+        let delete = Action::DeleteContainer {
+            profile: home,
+            container: work.clone(),
+        };
+        let mut both = vec![asks.clone(), quiet.clone()];
+        both.sort();
+        assert_eq!(app.pages_closed_by(&delete).unloaded, both);
+        assert_eq!(
+            app.closing_after_asking(
+                delete.clone(),
+                std::slice::from_ref(&quiet),
+                std::slice::from_ref(&asks),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            app.closing_after_asking(delete.clone(), &both, &[], false),
+            Some(delete)
+        );
+        let snapshot = app.store().snapshot();
+        assert!(snapshot.tab(quiet.as_str()).is_some());
+        assert_eq!(snapshot.tabs[&quiet].container_id, Some(work));
     }
 
     #[test]

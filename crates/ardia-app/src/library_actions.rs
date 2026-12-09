@@ -934,33 +934,23 @@ impl AppCoordinator {
         profile: ProfileId,
         container: ardia_state::ContainerId,
     ) -> oneshot::Receiver<bool> {
-        let (answer, reply) = oneshot::channel();
-        let owned = self.store().read(|s| {
-            s.profiles
-                .get(&profile)
-                .is_some_and(|owner| owner.container(&container).is_some())
-        });
-        let engine_side = self.engine().zip(self.engine_profile(&profile));
-        let Some((engine, engine_profile)) = engine_side.filter(|_| owned) else {
+        let state = self.store().snapshot();
+        let owned = state
+            .profiles
+            .get(&profile)
+            .is_some_and(|owner| owner.container(&container).is_some());
+        if !owned {
+            let (answer, reply) = oneshot::channel();
             let _ = answer.send(false);
             return reply;
-        };
-        self.spawn(async move {
-            let cleared = engine
-                .clear_container(
-                    engine_profile,
-                    container.as_str(),
-                    &[BrowsingDataKind::SiteData, BrowsingDataKind::Cache],
-                    None,
-                    None,
-                )
-                .await;
-            if let Err(problem) = &cleared {
-                log::warn!("container data wasn't cleared: {problem}");
-            }
-            let _ = answer.send(cleared.is_ok());
-        });
-        reply
+        }
+        self.container_work(
+            crate::idle_profiles::ContainerWork::Clear,
+            profile.clone(),
+            crate::reconcile::canonical_profile_folder(&state, &profile),
+            self.engine_profile(&profile),
+            container,
+        )
     }
 
     pub fn clear_browsing_data_for(
