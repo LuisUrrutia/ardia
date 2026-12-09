@@ -892,7 +892,7 @@ impl AppCoordinator {
                 .iter()
                 .filter(|(profile, key)| {
                     !profile.is_incognito()
-                        && (!state.profile_known(profile)
+                        && (!state.profiles.contains_key(*profile)
                             || canonical_profile_folder(state, profile)
                                 != chromium_profile_folder(key))
                 })
@@ -975,6 +975,11 @@ impl AppCoordinator {
                             tab,
                             bridge.tab_profiles.get(*tab).copied(),
                         )
+                        || bridge.tab_containers.get(*tab).is_some_and(|bound| {
+                            current
+                                .tab(tab.as_str())
+                                .is_some_and(|listed| listed.container_id != *bound)
+                        })
                 })
                 .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
                 .collect()
@@ -1868,7 +1873,7 @@ impl AppCoordinator {
                 },
             });
         }
-        self.clear_profile_failures(&listed.engine_profile_id());
+        self.clear_profile_failures(&listed.profile_id);
         {
             let mut bridge = self.bridge.lock();
             if ignore_cache {
@@ -1878,10 +1883,10 @@ impl AppCoordinator {
             }
         }
         if let Some(engine) = self.engine().filter(|engine| engine.is_started()) {
-            if let Some(engine_profile) = self.engine_profile(&listed.engine_profile_id())
+            if let Some(engine_profile) = self.engine_profile(&listed.profile_id)
                 && engine_profile_gone(engine.as_ref(), engine_profile)
             {
-                self.recover_stale_engine_profile(engine_profile, &listed.engine_profile_id());
+                self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
             }
             if listed.profile_id.is_incognito() {
                 let original = listed.profile_id.incognito_original();
@@ -1983,7 +1988,7 @@ impl AppCoordinator {
             let bridge = self.bridge.lock();
             bridge.profiles.iter().find_map(|(other, id)| {
                 (!other.is_incognito()
-                    && state.profile_known(other)
+                    && state.profiles.contains_key(other)
                     && canonical_profile_folder(state, other) == canonical_folder)
                     .then_some((other.clone(), id))
             })
@@ -2057,7 +2062,7 @@ impl AppCoordinator {
                 },
             )
         } else {
-            if !state.profile_known(profile) {
+            if !state.profiles.contains_key(profile) {
                 return None;
             }
             let folder = state.engine_profile(profile);
@@ -2180,7 +2185,7 @@ impl AppCoordinator {
             let bridge = self.bridge.lock();
             bridge.profiles.iter().any(|(_, id)| id == engine_profile)
                 || bridge.profile_waits.keys().any(|waiting| {
-                    state.profile_known(waiting)
+                    state.profiles.contains_key(waiting)
                         && canonical_profile_folder(&state, waiting) == folder
                 })
         };
@@ -2272,7 +2277,7 @@ impl AppCoordinator {
                     let mut bridge = self.bridge.lock();
                     let still_matches = match &expected {
                         ExpectedProfile::Regular(folder) => {
-                            current.profile_known(profile)
+                            current.profiles.contains_key(profile)
                                 && canonical_profile_folder(&current, profile)
                                     == chromium_profile_folder(folder)
                         }
@@ -2389,21 +2394,21 @@ impl AppCoordinator {
             }
         }
         let listed = state.tab(tab.as_str())?;
-        let profile = self.resolve_profile(&listed.engine_profile_id())?;
+        let profile = self.resolve_profile(&listed.profile_id)?;
         let restore = listed
             .page
             .pending_restore()
             .filter(|_| !listed.is_incognito())
             .map(str::to_owned);
         if let Some(key) = restore {
-            self.restore_through_engine(tab, &key, &listed.engine_profile_id(), engine);
+            self.restore_through_engine(tab, &key, &listed.profile_id, engine);
             return None;
         }
         if self.restore_saved_history(listed, engine) {
             return None;
         }
-        if self.engine_profile(&listed.engine_profile_id()) != Some(profile) {
-            let _ = self.resolve_profile(&listed.engine_profile_id());
+        if self.engine_profile(&listed.profile_id) != Some(profile) {
+            let _ = self.resolve_profile(&listed.profile_id);
             return None;
         }
         let url = listed
@@ -2429,7 +2434,7 @@ impl AppCoordinator {
             Ok(engine_tab) => {
                 self.bind_tab_in(tab, engine_tab, window, Some(profile));
                 self.note_page_opened(listed);
-                self.tag_for_restore(tab, engine_tab, &listed.engine_profile_id(), engine);
+                self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
                 if let Some(page) = internal {
                     self.show_internal_page(tab, &page);
                 }
@@ -2437,12 +2442,7 @@ impl AppCoordinator {
             }
             Err(problem) => {
                 log::warn!("{tab} couldn't open its page: {problem}");
-                self.handle_stale_profile(
-                    engine.as_ref(),
-                    profile,
-                    &listed.engine_profile_id(),
-                    &problem,
-                );
+                self.handle_stale_profile(engine.as_ref(), profile, &listed.profile_id, &problem);
                 None
             }
         }
@@ -2521,7 +2521,7 @@ impl AppCoordinator {
         }
         let (Some(engine_window), Some(profile)) = (
             self.engine_window(&listed.window_id),
-            self.engine_profile(&listed.engine_profile_id()),
+            self.engine_profile(&listed.profile_id),
         ) else {
             self.mark_dirty();
             return false;
@@ -2547,7 +2547,7 @@ impl AppCoordinator {
                     if self.handle_stale_profile(
                         engine.as_ref(),
                         profile,
-                        &listed.engine_profile_id(),
+                        &listed.profile_id,
                         &problem,
                     ) {
                         return false;
@@ -2602,7 +2602,7 @@ impl AppCoordinator {
                     self.handle_stale_profile(
                         engine.as_ref(),
                         profile,
-                        &listed.engine_profile_id(),
+                        &listed.profile_id,
                         &problem,
                     );
                     None
@@ -2622,7 +2622,7 @@ impl AppCoordinator {
                     into_empty_strip && restored.is_none(),
                 );
             }
-            self.tag_for_restore(tab, engine_tab, &listed.engine_profile_id(), &engine);
+            self.tag_for_restore(tab, engine_tab, &listed.profile_id, &engine);
             if reopening && internal.is_none() {
                 self.bridge
                     .lock()
@@ -2735,6 +2735,12 @@ impl AppCoordinator {
             let prev = bridge.tabs.by_left(tab).copied();
             bridge.tabs.insert(tab.clone(), engine_tab);
             bridge.tab_homes.insert(tab.clone(), window.clone());
+            if prev != Some(engine_tab) || !bridge.tab_containers.contains_key(tab) {
+                bridge.tab_containers.insert(
+                    tab.clone(),
+                    listed.and_then(|listed| listed.container_id.clone()),
+                );
+            }
             match profile {
                 Some(profile) => {
                     bridge.tab_profiles.insert(tab.clone(), profile);
@@ -2771,14 +2777,12 @@ impl AppCoordinator {
             if confirmed_open
                 && let Some(listed) = listed
                 && profile.is_some()
-                && bridge.profiles.engine_of(&listed.engine_profile_id()) == profile
+                && bridge.profiles.engine_of(&listed.profile_id) == profile
                 && state
                     .window(listed.window_id.as_str())
                     .is_some_and(|w| shown_tabs(&state, w).contains(tab))
             {
-                bridge
-                    .stale_profile_recoveries
-                    .remove(&listed.engine_profile_id());
+                bridge.stale_profile_recoveries.remove(&listed.profile_id);
             }
             bridge.pending_restores.remove(tab);
             if replaced || woke {
@@ -2885,6 +2889,7 @@ impl AppCoordinator {
             bridge.engine_new_tabs.remove(tab);
             bridge.tab_homes.remove(tab);
             bridge.tab_profiles.remove(tab);
+            bridge.tab_containers.remove(tab);
             bridge.tab_engine_profiles.remove(tab);
             bridge.applied.remove(tab);
             bridge.media.waiting_for_wake.remove(tab);
@@ -2972,7 +2977,7 @@ impl AppCoordinator {
         let (Some(source_tab), Some(engine_window), Some(profile)) = (
             self.engine_tab(&live),
             self.engine_window(&listed.window_id),
-            self.engine_profile(&listed.engine_profile_id()),
+            self.engine_profile(&listed.profile_id),
         ) else {
             return;
         };
@@ -3156,10 +3161,10 @@ fn changed_profile(
 ) -> bool {
     bound.is_some_and(|bound| {
         state.tab(tab.as_str()).is_some_and(|listed| {
-            if let Some(target) = profiles.engine_of(&listed.engine_profile_id()) {
+            if let Some(target) = profiles.engine_of(&listed.profile_id) {
                 target != bound
             } else {
-                let wanted = canonical_profile_folder(state, &listed.engine_profile_id());
+                let wanted = canonical_profile_folder(state, &listed.profile_id);
                 !profile_keys.iter().any(|(other, key)| {
                     !other.is_incognito()
                         && chromium_profile_folder(key) == wanted
@@ -4362,12 +4367,22 @@ mod little_frame_tests {
             home_engine,
             Some(container.to_string()),
         )));
+        let walled_page = app.engine_tab(&tab).expect("container page");
         app.dispatch_action(Action::MoveTabToContainer {
             tab: tab.clone(),
             container: None,
         })
         .unwrap();
         pump_settled(&app);
+        let plain_page = app.engine_tab(&tab).expect("default page");
+        assert_ne!(
+            plain_page, walled_page,
+            "the page reopened outside the container"
+        );
+        assert!(
+            engine.tab_info(walled_page).is_ok_and(|info| info.closed)
+                || engine.tab_info(walled_page).is_err()
+        );
         assert_eq!(
             engine_profile_of_tab(&app, &engine, &tab),
             Some(home_engine)

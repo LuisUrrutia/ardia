@@ -929,6 +929,40 @@ impl AppCoordinator {
         alert.show(parent.as_ref())
     }
 
+    pub fn clear_container_data_for(
+        &self,
+        profile: ProfileId,
+        container: ardia_state::ContainerId,
+    ) -> oneshot::Receiver<bool> {
+        let (answer, reply) = oneshot::channel();
+        let owned = self.store().read(|s| {
+            s.profiles
+                .get(&profile)
+                .is_some_and(|owner| owner.container(&container).is_some())
+        });
+        let engine_side = self.engine().zip(self.engine_profile(&profile));
+        let Some((engine, engine_profile)) = engine_side.filter(|_| owned) else {
+            let _ = answer.send(false);
+            return reply;
+        };
+        self.spawn(async move {
+            let cleared = engine
+                .clear_container(
+                    engine_profile,
+                    container.as_str(),
+                    &[BrowsingDataKind::SiteData, BrowsingDataKind::Cache],
+                    None,
+                    None,
+                )
+                .await;
+            if let Err(problem) = &cleared {
+                log::warn!("container data wasn't cleared: {problem}");
+            }
+            let _ = answer.send(cleared.is_ok());
+        });
+        reply
+    }
+
     pub fn clear_browsing_data_for(
         &self,
         profile: ProfileId,

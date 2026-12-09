@@ -38,33 +38,28 @@ pub fn unloadable(engine_profile: &str) -> bool {
 }
 
 pub fn shown_engine_profiles(state: &BrowserState) -> HashSet<String> {
-    let windows = state.windows.values().filter_map(|window| {
-        let profile = if window.profile_id.is_incognito() {
-            window.profile_id.incognito_original()
-        } else {
-            window.profile_id.clone()
-        };
-        state
-            .profiles
-            .contains_key(&profile)
-            .then(|| crate::reconcile::canonical_profile_folder(state, &profile))
-    });
-    let containers = crate::reader::shown_tabs(state)
-        .into_iter()
-        .filter_map(|tab| {
-            let listed = state.tab(tab.as_str())?;
-            listed.container_id.is_some().then(|| {
-                crate::reconcile::canonical_profile_folder(state, &listed.engine_profile_id())
-            })
-        });
-    windows.chain(containers).collect()
+    state
+        .windows
+        .values()
+        .filter_map(|window| {
+            let profile = if window.profile_id.is_incognito() {
+                window.profile_id.incognito_original()
+            } else {
+                window.profile_id.clone()
+            };
+            state
+                .profiles
+                .contains_key(&profile)
+                .then(|| crate::reconcile::canonical_profile_folder(state, &profile))
+        })
+        .collect()
 }
 
 pub fn cli_held_engine_profiles(state: &BrowserState) -> HashSet<String> {
     crate::control_tabs::holds_left()
         .into_iter()
         .filter_map(|held| state.tab(held.tab.as_str()))
-        .map(|tab| crate::reconcile::canonical_profile_folder(state, &tab.engine_profile_id()))
+        .map(|tab| crate::reconcile::canonical_profile_folder(state, &tab.profile_id))
         .collect()
 }
 
@@ -76,8 +71,8 @@ pub fn profiles_in_use(state: &BrowserState) -> HashSet<String> {
 
 pub fn engine_profile_count(state: &BrowserState) -> usize {
     state
-        .engine_profile_ids()
-        .iter()
+        .profiles
+        .keys()
         .map(|profile| crate::reconcile::canonical_profile_folder(state, profile))
         .collect::<HashSet<_>>()
         .len()
@@ -252,17 +247,17 @@ impl AppCoordinator {
     ) -> Vec<(ProfileId, EngineProfileId)> {
         let folder = crate::reconcile::chromium_profile_folder(folder);
         state
-            .engine_profile_ids()
-            .into_iter()
+            .profiles
+            .keys()
             .filter(|profile| crate::reconcile::canonical_profile_folder(state, profile) == folder)
-            .filter_map(|profile| self.engine_profile(&profile).map(|id| (profile, id)))
+            .filter_map(|profile| self.engine_profile(profile).map(|id| (profile.clone(), id)))
             .collect()
     }
 
     fn loaded_engine_profiles(&self, state: &BrowserState) -> HashSet<String> {
         state
-            .engine_profile_ids()
-            .iter()
+            .profiles
+            .keys()
             .filter(|profile| self.engine_profile(profile).is_some())
             .map(|profile| crate::reconcile::canonical_profile_folder(state, profile))
             .collect()
@@ -272,7 +267,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         let Some(profile) = state
             .tab(tab.as_str())
-            .map(|listed| listed.engine_profile_id())
+            .map(|listed| listed.profile_id.clone())
         else {
             return;
         };
@@ -460,9 +455,10 @@ impl AppCoordinator {
             return UnloadOutcome::Busy("hidden".into());
         }
         let profiles: HashSet<ProfileId> = state
-            .engine_profile_ids()
-            .into_iter()
+            .profiles
+            .keys()
             .filter(|profile| crate::reconcile::canonical_profile_folder(&state, profile) == folder)
+            .cloned()
             .collect();
         {
             let bridge = self.bridge.lock();
@@ -486,7 +482,7 @@ impl AppCoordinator {
             .filter(|(tab, _)| {
                 state
                     .tab(tab.as_str())
-                    .is_some_and(|listed| profiles.contains(&listed.engine_profile_id()))
+                    .is_some_and(|listed| profiles.contains(&listed.profile_id))
             })
             .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
             .collect();
@@ -605,6 +601,7 @@ impl AppCoordinator {
         container: &ardia_state::ContainerId,
     ) -> crate::coordinator::ContainerData {
         crate::coordinator::ContainerData {
+            profile: profile.clone(),
             folder: crate::reconcile::canonical_profile_folder(state, profile),
             engine_profile: self.engine_profile(profile),
             container: container.clone(),
@@ -621,6 +618,7 @@ impl AppCoordinator {
 
     pub(crate) fn delete_container_data(&self, container: crate::coordinator::ContainerData) {
         let crate::coordinator::ContainerData {
+            profile,
             container,
             folder,
             engine_profile,
@@ -639,7 +637,9 @@ impl AppCoordinator {
         if engine_profile.is_none() && folder_known_missing(engine.as_ref(), &folder) {
             return;
         }
+        let me = self.weak();
         self.spawn(async move {
+            let cleanup_only = engine_profile.is_none();
             let loaded = match engine_profile {
                 Some(profile) => Ok(profile),
                 None => engine.load_profile(&folder).await,
@@ -651,6 +651,15 @@ impl AppCoordinator {
                         .await;
                     if let Err(problem) = result {
                         log::warn!("container data couldn't be removed: {problem}");
+                    }
+                    let still_unused = me
+                        .upgrade()
+                        .is_some_and(|me| me.engine_profile(&profile).is_none());
+                    if cleanup_only
+                        && still_unused
+                        && let Err(problem) = engine.release_profile(engine_profile)
+                    {
+                        log::warn!("a profile opened only to remove container data stayed loaded: {problem}");
                     }
                 }
                 Err(problem) => {
@@ -698,19 +707,19 @@ impl AppCoordinator {
                 if let Some(listed) = state.tab(tab.as_str()) {
                     in_use.insert(crate::reconcile::canonical_profile_folder(
                         state,
-                        &listed.engine_profile_id(),
+                        &listed.profile_id,
                     ));
                 }
             }
             for waiting in bridge.profile_waits.keys() {
-                if state.profile_known(waiting) {
+                if state.profiles.contains_key(waiting) {
                     in_use.insert(crate::reconcile::canonical_profile_folder(state, waiting));
                 }
             }
         }
         let hidden_busy: HashSet<String> = state
-            .engine_profile_ids()
-            .iter()
+            .profiles
+            .keys()
             .filter(|profile| {
                 self.engine_profile(profile)
                     .is_some_and(|engine_profile| self.hidden_profile_busy(engine_profile))
@@ -725,7 +734,7 @@ impl AppCoordinator {
                 .iter()
                 .filter(|(profile, _)| {
                     !profile.is_incognito()
-                        && state.profile_known(profile)
+                        && state.profiles.contains_key(*profile)
                         && in_use
                             .contains(&crate::reconcile::canonical_profile_folder(state, profile))
                 })

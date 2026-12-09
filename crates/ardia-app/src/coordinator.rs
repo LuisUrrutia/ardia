@@ -271,6 +271,7 @@ pub struct Bridge {
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
     pub tab_profiles: HashMap<TabId, EngineProfileId>,
+    pub tab_containers: HashMap<TabId, Option<ardia_state::ContainerId>>,
     pub tab_engine_profiles: HashMap<TabId, (EngineProfileId, Option<u64>)>,
     pub profiles: ProfileMap,
     pub profile_keys: HashMap<ProfileId, String>,
@@ -1770,11 +1771,6 @@ impl AppCoordinator {
                 }
             }
             Intent::Navigate(tab) => self.load_navigation(&tab),
-            Intent::RecreateTab(tab) => {
-                if let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab)) {
-                    self.retire_engine_tab(&tab, engine_tab, &engine);
-                }
-            }
             Intent::NavigateIfMoved => {
                 if let Some(tab) = &outcome.tab {
                     self.load_navigation(tab);
@@ -2001,6 +1997,32 @@ impl AppCoordinator {
                 };
             }
             return ClosingPages::default();
+        }
+        let reloaded_elsewhere: Option<Vec<TabId>> = match action {
+            Action::MoveTabToContainer { tab, container } => Some(self.store.read(|s| {
+                s.tab(tab.as_str())
+                    .filter(|listed| listed.container_id != *container)
+                    .map(|listed| vec![listed.id.clone()])
+                    .unwrap_or_default()
+            })),
+            Action::DeleteContainer { profile, container } => Some(self.store.read(|s| {
+                s.tabs
+                    .values()
+                    .filter(|listed| {
+                        listed.profile_id == *profile
+                            && listed.container_id.as_ref() == Some(container)
+                    })
+                    .map(|listed| listed.id.clone())
+                    .collect()
+            })),
+            _ => None,
+        };
+        if let Some(mut unloaded) = reloaded_elsewhere {
+            unloaded.sort();
+            return ClosingPages {
+                unloaded,
+                ..ClosingPages::default()
+            };
         }
         let closes = match action {
             Action::CloseTabs { .. }
@@ -2967,7 +2989,7 @@ impl AppCoordinator {
             .store
             .snapshot()
             .tab(tab.as_str())
-            .map(|t| t.engine_profile_id())?;
+            .map(|t| t.profile_id.clone())?;
         self.engine_profile(&profile)
     }
 
@@ -3996,6 +4018,7 @@ pub struct Owner {
 }
 
 pub(crate) struct ContainerData {
+    pub profile: ProfileId,
     pub container: ardia_state::ContainerId,
     pub folder: String,
     pub engine_profile: Option<EngineProfileId>,
@@ -4006,7 +4029,6 @@ enum Intent {
     None,
     Navigate(TabId),
     NavigateIfMoved,
-    RecreateTab(TabId),
     Duplicate(TabId),
     DeleteProfile {
         profile: ProfileId,
@@ -4031,18 +4053,6 @@ impl Intent {
     fn of(action: &Action, coordinator: &AppCoordinator) -> Self {
         match action {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
-            Action::MoveTabToContainer { tab, container } => {
-                let current = coordinator
-                    .store
-                    .snapshot()
-                    .tab(tab.as_str())
-                    .and_then(|listed| listed.container_id.clone());
-                if current.as_ref() != container.as_ref() {
-                    Intent::RecreateTab(tab.clone())
-                } else {
-                    Intent::None
-                }
-            }
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
@@ -5568,6 +5578,14 @@ impl UiHost for AppCoordinator {
         request: ardia_ui::ClearBrowsingData,
     ) -> futures::channel::oneshot::Receiver<bool> {
         self.clear_browsing_data_for(profile_id, request)
+    }
+
+    fn clear_container_data(
+        &self,
+        profile_id: ProfileId,
+        container: ardia_state::ContainerId,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.clear_container_data_for(profile_id, container)
     }
 
     fn show_menu(
