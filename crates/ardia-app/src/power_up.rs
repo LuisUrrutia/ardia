@@ -283,7 +283,7 @@ mod metal {
         DRAWING.try_lock_for(EXIT_WAIT)
     }
 
-    extern "C" fn stop_drawing_once_the_gpu_is_done() {
+    pub(super) extern "C" fn stop_drawing_once_the_gpu_is_done() {
         EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(last_frame_drawn());
     }
@@ -1504,6 +1504,39 @@ mod glow_timing {
         drop(exiting);
         assert_eq!(drawn.recv_timeout(RENDER_DEADLINE), Ok(true));
         renderer.join().expect("the held back frame draws");
+    }
+
+    const AFTER_EXIT: &str = "ARDIA_POWER_UP_AFTER_EXIT";
+
+    #[test]
+    fn no_glow_pass_reaches_the_gpu_once_the_exit_hook_ran() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "power_up::glow_timing::after_exit_case",
+                "--test-threads=1",
+            ])
+            .env(AFTER_EXIT, "1")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&ran.stdout).into_owned()
+            + &String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{report}");
+        assert!(report.contains("1 passed"), "{report}");
+    }
+
+    #[test]
+    fn after_exit_case() {
+        if std::env::var_os(AFTER_EXIT).is_none() {
+            return;
+        }
+        let request = request("glow-after-exit");
+        assert!(metal::delivered_page_image(&request, 0.5).is_some());
+        metal::stop_drawing_once_the_gpu_is_done();
+        assert!(
+            metal::delivered_page_image(&request, 0.5).is_none(),
+            "a glow pass reached the GPU after the exit hook ran"
+        );
     }
 
     #[test]
