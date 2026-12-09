@@ -7,7 +7,8 @@ use ardia_state::settings::PressMotion;
 use ardia_theme::motion::Spring;
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
-    MouseButton, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, canvas,
+    MouseButton, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    canvas,
 };
 
 use crate::primitives::controls::hover_fill_tween;
@@ -76,6 +77,26 @@ pub fn bounce_dip(pressed_scale: f32) -> f32 {
 
 pub fn release_delay(held: Duration) -> Duration {
     press_motion::SHORTEST_PRESS.saturating_sub(held)
+}
+
+pub fn press_scaled<E: InteractiveElement>(element: E, scale: f32) -> E {
+    if crate::sidebar::motion_clock::still() {
+        element
+    } else {
+        element.active(move |style| style.scale(scale))
+    }
+}
+
+pub fn group_press_scaled<E: InteractiveElement>(
+    element: E,
+    group: impl Into<SharedString>,
+    scale: f32,
+) -> E {
+    if crate::sidebar::motion_clock::still() {
+        element
+    } else {
+        element.group_active(group, move |style| style.scale(scale))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -619,5 +640,67 @@ mod tests {
         visual.run_until_parked();
         assert!(!visual.update(|_, cx| state.read(cx).pressed()));
         assert_eq!(clicks.get(), 1);
+    }
+
+    fn raw_press_scales(text: &str) -> usize {
+        let product = crate::sidebar::motion_clock::production_code(text);
+        let mut found = 0;
+        for (at, _) in product.match_indices("active(") {
+            let mut depth = 0;
+            let mut call = String::new();
+            for ch in product[at + "active".len()..].chars() {
+                call.push(ch);
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            if call.contains(".scale(") {
+                found += 1;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn press_scales_go_through_the_helper_that_honours_reduce_motion() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![src.clone()];
+        let mut raw = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the ui source") {
+                let path = entry.expect("a source entry").path();
+                let relative = path.strip_prefix(&src).expect("under src");
+                if path.is_dir() {
+                    if relative != std::path::Path::new("tests") {
+                        pending.push(path);
+                    }
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs")
+                    || relative == std::path::Path::new("primitives/hover_fill.rs")
+                    || relative == std::path::Path::new("settings/panes.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("a source file");
+                if raw_press_scales(&text) > 0 {
+                    raw.push(relative.display().to_string());
+                }
+            }
+        }
+        raw.sort();
+        assert!(
+            raw.is_empty(),
+            "{raw:?} scale on press with .active()/.group_active() directly; use hover_fill::press_scaled or group_press_scaled so Reduce Motion keeps the element still"
+        );
+        assert_eq!(
+            raw_press_scales(".active(|s| s.scale(0.96))\n.group_active(\"g\", |s| {\n    s.scale(0.98)\n})\n.active(|s| s.bg(red()))\n.scale(1.0)\n"),
+            2
+        );
     }
 }

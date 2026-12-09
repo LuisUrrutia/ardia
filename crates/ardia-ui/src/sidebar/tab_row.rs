@@ -641,7 +641,12 @@ fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
         .flex_none()
         .opacity(frame.presence)
         .scale(frame.scale())
-        .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
+        .map(|this| {
+            crate::primitives::hover_fill::press_scaled(
+                this,
+                crate::primitives::tokens::press_scale::ICON,
+            )
+        })
         .into_any_element()
     } else {
         div()
@@ -1631,7 +1636,12 @@ fn pane_speaker(
         .flex_none()
         .opacity(frame.presence)
         .scale(frame.scale())
-        .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
+        .map(|this| {
+            crate::primitives::hover_fill::press_scaled(
+                this,
+                crate::primitives::tokens::press_scale::ICON,
+            )
+        })
         .into_any_element()
     } else {
         div()

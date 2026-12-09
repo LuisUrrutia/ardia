@@ -806,8 +806,12 @@ fn row(c: &Chrome, key: &str, tab: &Tab, session: &Session, r: Reveal, want: boo
                 .items_center()
                 .justify_center()
                 .tooltip(tooltip("Back to Tab".into(), c.p))
-                .group_active(SharedString::from(format!("{key}:row-press")), |s| {
-                    s.scale(crate::primitives::tokens::press_scale::CONTROL)
+                .map(|this| {
+                    crate::primitives::hover_fill::group_press_scaled(
+                        this,
+                        SharedString::from(format!("{key}:row-press")),
+                        crate::primitives::tokens::press_scale::CONTROL,
+                    )
                 })
                 .map(|this| match art {
                     Some(image) => this.child(
