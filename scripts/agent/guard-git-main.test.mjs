@@ -57,7 +57,7 @@ test("a push that would land another branch on main is refused with how to push 
 
 test("a push under the branch's own name, or from main, is not held by the main rule", () => {
   const { tree, side } = trackingMainFixture();
-  for (const command of ["git push -u origin HEAD:feat/test", "git push origin HEAD", "git push origin HEAD:refs/heads/feat/test", "git push origin main"]) {
+  for (const command of ["git push -u origin HEAD:feat/test", "git push origin HEAD", "git push origin HEAD:refs/heads/feat/test", "git push origin main", "git push --all origin", "git push origin --branches", "git push --mirror origin"]) {
     assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
   }
   rustGit(tree, "switch", "-q", "main");

@@ -1783,8 +1783,11 @@ def push_lands_on_main(top, remote, refspec):
     return f"branch {branch}"
 
 
-def main_push_in_command(top, remote, refspecs):
-    if main_push_allowed():
+SAME_NAME_PUSHES = ("--all", "--branches", "--mirror")
+
+
+def main_push_in_command(top, remote, refspecs, args):
+    if main_push_allowed() or any(arg in SAME_NAME_PUSHES for arg in args):
         return None
     for refspec in refspecs or [""]:
         source = push_lands_on_main(top, remote, refspec)
@@ -1849,7 +1852,7 @@ def unchecked_push():
             try:
                 top = checkout_of(directory)
                 commits = pushed_commits(top, refspecs) if top else []
-                onto_main = main_push_in_command(top, remote, refspecs) if top else None
+                onto_main = main_push_in_command(top, remote, refspecs, args) if top else None
             except UnresolvedCheckout as unresolved:
                 return unresolved_message(unresolved)
             except Exception as error:

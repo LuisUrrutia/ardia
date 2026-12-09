@@ -124,14 +124,16 @@ test("the main checkout keeps its config and a main branch keeps its upstream", 
   assert.equal(fs.existsSync(path.join(main, ".git", "config.worktree")), false);
 });
 
-test("a non-main branch in the main checkout that tracks main loses that upstream", (t) => {
+test("a non-main branch in the main checkout keeps its main upstream", (t) => {
   const { base, main } = fixture();
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   ok(main, "checkout", "-q", "-B", "feat/root", "origin/main");
-  const { result } = guarded(main);
-  assert.deepEqual(result.cleared, { branch: "feat/root", remote: "origin" });
-  assert.equal(git(main, "config", "--get", "branch.feat/root.merge").status, 1);
-  assert.equal(ok(main, "config", "--get", "push.default"), "upstream");
+  const configBefore = fs.readFileSync(path.join(main, ".git", "config"), "utf8");
+  const { result, lines } = guarded(main);
+  assert.equal(result.cleared, null);
+  assert.deepEqual(lines, []);
+  assert.equal(ok(main, "config", "--get", "branch.feat/root.merge"), "refs/heads/main");
+  assert.equal(fs.readFileSync(path.join(main, ".git", "config"), "utf8"), configBefore);
 });
 
 test("a branch that tracks its own remote branch keeps its upstream", (t) => {

@@ -66,7 +66,7 @@ export function guardPushes(worktreeArg, { log = console.log } = {}) {
   const [gitDir, commonDir] = dirs.out.split("\n");
   const linked = realOrSelf(gitDir) !== realOrSelf(commonDir);
   const config = linked ? configureWorktree(worktree) : { configured: false, reason: "the main checkout keeps its own push config" };
-  const cleared = clearMainUpstream(worktree);
+  const cleared = linked ? clearMainUpstream(worktree) : null;
   const settings = WORKTREE_PUSH_CONFIG.map(([key, value]) => `${key}=${value}`).join(", ");
   if (config.configured) log(`worktree-setup: pushes from this worktree go to a same-named branch (${settings} in its own config${config.enabledExtension ? "; turned on extensions.worktreeConfig" : ""})`);
   else if (linked) log(`worktree-setup: left push config alone: ${config.reason}`);
