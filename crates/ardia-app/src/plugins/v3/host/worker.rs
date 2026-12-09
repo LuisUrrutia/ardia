@@ -38,16 +38,15 @@ impl Worker {
 #[derive(Default)]
 struct Book {
     live: HashMap<u64, Worker>,
-    starting: usize,
-    stopping: usize,
+    active: usize,
 }
 
-struct StoppingGuard<'a>(&'a Mutex<Book>);
+struct WorkerSlot(Arc<Workers>);
 
-impl Drop for StoppingGuard<'_> {
+impl Drop for WorkerSlot {
     fn drop(&mut self) {
-        let mut book = self.0.lock();
-        book.stopping = book.stopping.saturating_sub(1);
+        let mut book = self.0.book.lock();
+        book.active = book.active.saturating_sub(1);
     }
 }
 
@@ -58,25 +57,18 @@ struct Workers {
 }
 
 impl Workers {
-    fn reserve(&self) -> bool {
+    fn reserve(self: &Arc<Self>) -> Option<WorkerSlot> {
         let mut book = self.book.lock();
-        if book.live.len() + book.starting + book.stopping >= MAX_WORKERS {
-            return false;
+        if book.active >= MAX_WORKERS {
+            return None;
         }
-        book.starting += 1;
-        true
+        book.active += 1;
+        Some(WorkerSlot(Arc::clone(self)))
     }
 
-    fn settle(
-        &self,
-        started: Option<(u64, Worker)>,
-        alive: impl FnOnce() -> bool,
-    ) -> Option<Worker> {
+    fn settle(&self, id: u64, worker: Worker, alive: impl FnOnce() -> bool) -> Option<Worker> {
         let mut book = self.book.lock();
-        book.starting = book.starting.saturating_sub(1);
-        let (id, worker) = started?;
         if !alive() {
-            book.stopping += 1;
             return Some(worker);
         }
         book.live.insert(id, worker);
@@ -84,17 +76,9 @@ impl Workers {
     }
 
     fn stop(&self, id: u64) -> bool {
-        let worker = {
-            let mut book = self.book.lock();
-            let removed = book.live.remove(&id);
-            if removed.is_some() {
-                book.stopping += 1;
-            }
-            removed
-        };
+        let worker = self.book.lock().live.remove(&id);
         match worker {
             Some(worker) => {
-                let _guard = StoppingGuard(&self.book);
                 worker.shutdown();
                 true
             }
@@ -103,14 +87,14 @@ impl Workers {
     }
 
     fn stop_all(&self) {
-        let all: Vec<Worker> = {
-            let mut book = self.book.lock();
-            let all: Vec<Worker> = book.live.drain().map(|(_, worker)| worker).collect();
-            book.stopping += all.len();
-            all
-        };
+        let all: Vec<Worker> = self
+            .book
+            .lock()
+            .live
+            .drain()
+            .map(|(_, worker)| worker)
+            .collect();
         for worker in all {
-            let _guard = StoppingGuard(&self.book);
             worker.shutdown();
         }
     }
@@ -148,7 +132,7 @@ fn self_module(ctx: &Arc<PluginCtx>, id: u64) -> HostModule {
         .event("message", "unknown")
 }
 
-fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> {
+fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str, slot: WorkerSlot) -> Result<Worker, String> {
     let worker_ctx = ctx.for_worker();
     {
         let weak_worker = Arc::downgrade(&worker_ctx);
@@ -169,7 +153,8 @@ fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> 
             turn_budget: WORKER_TURN_BUDGET,
             ..EngineLimits::default()
         })
-        .host_module(self_module(ctx, id));
+        .host_module(self_module(ctx, id))
+        .on_exit(move || drop(slot));
     for module in &modules {
         config = config.host_module(module.clone());
     }
@@ -208,19 +193,12 @@ fn start(ctx: &Arc<PluginCtx>, workers: &Arc<Workers>, args: &[Value]) -> Result
             "module must be a relative .ts, .tsx, .js or .jsx path inside the plugin".into(),
         );
     }
-    if !workers.reserve() {
+    let Some(slot) = workers.reserve() else {
         return Err(format!("a plugin runs at most {MAX_WORKERS} workers"));
-    }
-    let id = workers.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let worker = match launch(ctx, id, &entry) {
-        Ok(worker) => worker,
-        Err(problem) => {
-            workers.settle(None, || false);
-            return Err(problem);
-        }
     };
-    if let Some(refused) = workers.settle(Some((id, worker)), || ctx.alive()) {
-        let _guard = StoppingGuard(&workers.book);
+    let id = workers.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let worker = launch(ctx, id, &entry, slot)?;
+    if let Some(refused) = workers.settle(id, worker, || ctx.alive()) {
         refused.shutdown();
         return Err(STOPPED.into());
     }
@@ -288,31 +266,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn starting_workers_hold_their_slot_and_a_failed_start_gives_it_back() {
-        let workers = Workers::default();
+    fn worker_slots_stay_reserved_until_their_thread_exits() {
+        let workers = Arc::new(Workers::default());
+        let mut slots = Vec::new();
         for _ in 0..MAX_WORKERS {
-            assert!(workers.reserve());
+            slots.push(workers.reserve().expect("slot under cap"));
         }
         assert!(
-            !workers.reserve(),
-            "starts still loading count against the cap"
+            workers.reserve().is_none(),
+            "running and stopping workers count against the cap"
         );
-        assert!(workers.settle(None, || true).is_none());
-        assert!(workers.reserve(), "a failed start frees its slot");
-        assert_eq!(workers.book.lock().starting, MAX_WORKERS);
-    }
-
-    #[test]
-    fn stopping_workers_hold_their_slot_until_shutdown_completes() {
-        let workers = Workers::default();
-        workers.book.lock().stopping = MAX_WORKERS;
+        slots.pop();
         assert!(
-            !workers.reserve(),
-            "workers still shutting down count against the cap"
+            workers.reserve().is_some(),
+            "releasing a slot on thread exit frees capacity"
         );
-        {
-            let _guard = StoppingGuard(&workers.book);
-        }
-        assert!(workers.reserve(), "finished shutdown releases its slot");
+        assert_eq!(workers.book.lock().active, MAX_WORKERS - 1);
     }
 }

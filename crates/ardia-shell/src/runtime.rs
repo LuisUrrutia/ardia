@@ -516,6 +516,16 @@ impl EventSink {
     }
 }
 
+struct OnExit(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for OnExit {
+    fn drop(&mut self) {
+        if let Some(callback) = self.0.take() {
+            callback();
+        }
+    }
+}
+
 pub struct RuntimeConfig {
     pub limits: EngineLimits,
     pub palette: Arc<ThemePalette>,
@@ -526,6 +536,7 @@ pub struct RuntimeConfig {
     pub thread_name: String,
     pub diagnostics: Arc<Diagnostics>,
     carry: Option<Carry>,
+    on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl RuntimeConfig {
@@ -540,6 +551,7 @@ impl RuntimeConfig {
             thread_name: "ardia-shell".to_owned(),
             diagnostics: Arc::new(Diagnostics::new()),
             carry: None,
+            on_exit: None,
         }
     }
 
@@ -583,10 +595,16 @@ impl RuntimeConfig {
         self.image_loader = Some(loader);
         self
     }
+
+    pub fn on_exit(mut self, callback: impl FnOnce() + Send + 'static) -> Self {
+        self.on_exit = Some(Box::new(callback));
+        self
+    }
 }
 
 struct Inner {
     queue: Queue,
+    cancelled: Arc<AtomicBool>,
     pending_events: Arc<AtomicUsize>,
     next_seq: Arc<AtomicU64>,
     stats: Arc<RuntimeStats>,
@@ -601,6 +619,7 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
         let _ = self.queue.send(WorkerMsg::Shutdown);
     }
 }
@@ -626,6 +645,8 @@ impl ShellRuntime {
             config.carry.as_ref().map(|carry| Arc::clone(&carry.stamp)),
         );
         let carry = config.carry.clone();
+        let on_exit = config.on_exit;
+        let cancelled = Arc::new(AtomicBool::new(false));
         let timer_origin = Instant::now();
         let env = EngineEnv {
             limits: config.limits,
@@ -643,6 +664,7 @@ impl ShellRuntime {
             epoch: 0,
             diagnostics: config.diagnostics.clone(),
             timer_origin,
+            cancelled: Arc::clone(&cancelled),
         };
         let stats = Arc::new(RuntimeStats::default());
         let pending_events = Arc::new(AtomicUsize::new(0));
@@ -654,6 +676,7 @@ impl ShellRuntime {
             .name(config.thread_name)
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
+                let _on_exit = OnExit(on_exit);
                 Worker {
                     env,
                     carry,
@@ -684,6 +707,7 @@ impl ShellRuntime {
         Ok(Self {
             inner: Arc::new(Inner {
                 queue,
+                cancelled,
                 pending_events,
                 next_seq: Arc::new(AtomicU64::new(0)),
                 stats,
@@ -836,6 +860,7 @@ impl ShellRuntime {
     }
 
     pub fn shutdown(&self, timeout: Duration) -> bool {
+        self.inner.cancelled.store(true, Ordering::Release);
         self.send(WorkerMsg::Shutdown);
         let Some(thread) = self.inner.thread.lock().take() else {
             return true;
@@ -1021,7 +1046,9 @@ impl Worker {
         due.sort_by_key(|&(deadline, id)| (deadline, id));
         let batch_started = Instant::now();
         for (_, id) in due.into_iter().take(MAX_TIMERS_PER_TICK) {
-            if batch_started.elapsed() >= MAX_TIMER_BATCH_TIME {
+            if self.env.cancelled.load(Ordering::Acquire)
+                || batch_started.elapsed() >= MAX_TIMER_BATCH_TIME
+            {
                 break;
             }
             let Some(entry) = self.timers.remove(&id) else {
@@ -1067,6 +1094,9 @@ impl Worker {
         let _closes = ClosesBudget(Arc::clone(&self.budget));
         let mut batch = Vec::with_capacity(MAX_BATCH);
         loop {
+            if self.env.cancelled.load(Ordering::Acquire) {
+                break;
+            }
             let received = match self.next_timer_deadline() {
                 Some(deadline) => {
                     let wait = deadline.saturating_duration_since(Instant::now());
@@ -1110,13 +1140,16 @@ impl Worker {
                     running = self.deliver(&stamp, |worker| worker.handle(message));
                     drop(held);
                     last = Some(stamp);
-                    if !running {
+                    if !running || self.env.cancelled.load(Ordering::Acquire) {
+                        running = false;
                         break;
                     }
                 }
-                self.after_turn(&last.flatten());
+                if running {
+                    self.after_turn(&last.flatten());
+                }
             }
-            if running {
+            if running && !self.env.cancelled.load(Ordering::Acquire) {
                 self.fire_due_timers();
             }
             for barrier in self.barriers.drain(..) {
@@ -1765,5 +1798,41 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Link, "{}", error.message);
         assert!(runtime.shutdown(Duration::from_secs(30)));
         assert!(!runtime.barrier(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn shutdown_interrupts_a_long_turn_and_runs_on_exit() {
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
+        let (entered_tx, entered_rx) = sync_channel(1);
+        let source = MemorySource::new();
+        source.insert(
+            "spin.js",
+            r#"import { entered } from "test/probe"; entered(); while (true) {}"#,
+        );
+        let probe =
+            HostModule::new("test/probe").sync_fn("entered", crate::Signature::new(), move |_| {
+                let _ = entered_tx.send(());
+                Ok(JsonValue::Null)
+            });
+        let config = RuntimeConfig::memory(source)
+            .host_module(probe)
+            .limits(EngineLimits {
+                turn_budget: Duration::from_secs(10),
+                ..EngineLimits::default()
+            })
+            .on_exit(move || {
+                exited_flag.store(true, Ordering::Release);
+            });
+        let runtime = ShellRuntime::spawn(config).unwrap();
+        let loader = runtime.clone();
+        let handle =
+            std::thread::spawn(move || loader.load_blocking("spin.js", Duration::from_secs(10)));
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let started = Instant::now();
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(exited.load(Ordering::Acquire));
+        let _ = handle.join();
     }
 }

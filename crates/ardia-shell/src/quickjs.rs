@@ -366,7 +366,10 @@ impl QuickJsEngine {
         runtime.set_max_stack_size(env.limits.max_stack_bytes);
         let watchdog = Arc::new(Watchdog::new());
         let interrupt = watchdog.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || interrupt.should_interrupt())));
+        let cancelled = Arc::clone(&env.cancelled);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            cancelled.load(Ordering::Relaxed) || interrupt.should_interrupt()
+        })));
         let last_transpile_error = Arc::new(Mutex::new(None));
         let load_root = Arc::new(Mutex::new(None));
         runtime.set_loader(

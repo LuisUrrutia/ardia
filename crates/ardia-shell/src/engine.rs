@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::diagnostics::Diagnostics;
@@ -97,6 +98,7 @@ pub struct EngineEnv {
     pub epoch: Epoch,
     pub diagnostics: Arc<Diagnostics>,
     pub timer_origin: std::time::Instant,
+    pub cancelled: Arc<AtomicBool>,
 }
 
 pub trait ScriptEngine {
