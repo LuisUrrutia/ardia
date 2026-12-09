@@ -425,8 +425,8 @@ pub fn www_guess(text: &str) -> Option<String> {
     .then(|| format!("https://www.{word}.com"))
 }
 
-fn inserted_many(before: &str, after: &str) -> bool {
-    after.chars().count() > before.chars().count() + 1
+fn inserted_many(before: &str, after: &str, inserted: usize) -> bool {
+    inserted > 1 || after.chars().count() > before.chars().count() + 1
 }
 
 impl CommandPanel {
@@ -769,6 +769,7 @@ impl CommandPanel {
         state: &BrowserState,
         window: &WindowId,
         deleting: bool,
+        inserted: usize,
         now: i64,
         cx: &mut gpui::App,
     ) {
@@ -810,7 +811,7 @@ impl CommandPanel {
         if !self.remote_fits_typed() || self.remote_request(state, window).is_none() {
             self.forget_remote();
         }
-        let prevent = deleting || inserted_many(&before, &self.typed);
+        let prevent = deleting || inserted_many(&before, &self.typed, inserted);
         self.rebuild(state, window, prevent, now, &indexed, cx);
     }
 
@@ -2260,9 +2261,20 @@ mod tests {
 
     #[test]
     fn pasting_several_characters_suppresses_inline_completion() {
-        assert!(inserted_many("", "git"));
-        assert!(!inserted_many("gi", "git"));
-        assert!(!inserted_many("git", "gi"));
+        assert!(inserted_many("", "git", 0));
+        assert!(inserted_many("", "git", 3));
+        assert!(!inserted_many("gi", "git", 1));
+        assert!(!inserted_many("git", "gi", 0));
+    }
+
+    #[test]
+    fn pasting_over_a_longer_selection_suppresses_inline_completion() {
+        let address = "https://example.com/a/current/page/that/is/long/enough";
+        let link = "https://github.com/ardia-browser/ardia/issues/23";
+        assert!(link.len() < address.len());
+        assert!(inserted_many(address, link, link.chars().count()));
+        assert!(inserted_many(address, address, address.chars().count()));
+        assert!(!inserted_many(address, "g", 1));
     }
 
     #[gpui::test]
@@ -2311,7 +2323,7 @@ mod tests {
                 panel
                     .input
                     .update(cx, |input, cx| input.set_text(text.to_owned(), false, cx));
-                panel.refresh(state, &win, false, 20_000, cx);
+                panel.refresh(state, &win, false, 0, 20_000, cx);
             });
         };
 
@@ -2444,7 +2456,7 @@ mod tests {
                 panel
                     .input
                     .update(cx, |input, cx| input.set_text(host.to_owned(), false, cx));
-                panel.refresh(state, &win, false, 20_000, cx);
+                panel.refresh(state, &win, false, 0, 20_000, cx);
                 panel.offered.as_ref().map(|scope| scope.host.clone())
             })
         };
@@ -2604,7 +2616,7 @@ mod tests {
                 panel
                     .input
                     .update(cx, |input, cx| input.set_text(host.to_owned(), false, cx));
-                panel.refresh(state, &win, false, 20_000, cx);
+                panel.refresh(state, &win, false, 0, 20_000, cx);
                 panel.offered.as_ref().map(|scope| scope.host.clone())
             })
         };

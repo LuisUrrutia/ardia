@@ -540,7 +540,7 @@ impl LittleArdiaWindowView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Changed { deleting } => {
+            InputEvent::Changed { deleting, inserted } => {
                 let state = Arc::clone(&self.state);
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(
                     self.host.as_ref(),
@@ -551,6 +551,7 @@ impl LittleArdiaWindowView {
                     &state,
                     &self.window_id,
                     *deleting,
+                    *inserted,
                     ardia_state::store::now_ms(),
                     cx,
                 );

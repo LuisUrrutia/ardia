@@ -64,6 +64,7 @@ mod page_focus_wait;
 mod pages;
 mod pane_animations;
 mod pane_drop_release;
+mod paste_over_address;
 mod peek_backdrop;
 mod peek_colour_space;
 mod peek_expand_back;
