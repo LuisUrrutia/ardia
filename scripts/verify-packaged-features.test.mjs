@@ -544,6 +544,19 @@ test("a control call nobody answers fails with the timeout code, so a poll can t
   }
 });
 
+test("a control call after the connection closed fails at once with the closed code instead of waiting out its budget", async () => {
+  const ardia = await fakeArdia({ hello: { app: "Ardia" } });
+  const control = await connectControl(ardia.path);
+  try {
+    assert.deepEqual(await control.call("hello"), { app: "Ardia" });
+    control.close();
+    await assert.rejects(control.call("features.status", {}, 60_000), { message: /features.status: closed/, code: "closed" });
+  } finally {
+    control.close();
+    await ardia.close();
+  }
+});
+
 test("connectFirst skips endpoints it can't open and uses the first free one", async () => {
   const ardia = await fakeArdia({ hello: { app: "Ardia" } });
   const dead = process.platform === "win32" ? `\\\\.\\pipe\\features-dead-${process.pid}` : join(tmpdir(), `features-dead-${process.pid}.sock`);
@@ -892,6 +905,22 @@ test("the extensions page probe ends at the shared deadline with no extra floor"
     assert.equal(report.results[0].symptom, null, "no DevTools is never the known symptom");
     assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
   } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("extensions.listed asks once when Ardia answers unknown_method, not until the deadline", async () => {
+  const ardia = await fakeArdia({});
+  const control = await connectControl(ardia.path);
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  try {
+    const report = await runFeatureChecks({ control, cdpPort: 1, platform: "macos", out, only: ["extensions.listed"], timeoutSeconds: 30 });
+    assert.deepEqual(report.results.map((result) => [result.id, result.status]), [["extensions.listed", "FAIL"]]);
+    assert.match(report.results[0].detail, /extensions.list didn't answer: .*unknown_method/);
+    assert.deepEqual(ardia.calls, ["extensions.list"]);
+  } finally {
+    control.close();
+    await ardia.close();
     rmSync(out, { recursive: true, force: true });
   }
 });

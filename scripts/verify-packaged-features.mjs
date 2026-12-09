@@ -26,7 +26,9 @@ features.md and a screenshot of any page check that failed to --out:
 A check named in KNOWN_GAPS for the platform (an open issue) that fails while the probe got an answer is reported
 as XFAIL and doesn't fail the run; a probe that got no answer (a closed socket, a timeout, no DevTools) is a FAIL
 even then. A known gap that passes is XPASS and fails the run until it leaves KNOWN_GAPS, so a fix can't go
-unnoticed. Every probe shares one deadline (--timeout-seconds) and retries transient DevTools errors within it.
+unnoticed. Every probe shares one deadline (--timeout-seconds) and retries transient DevTools and control errors
+within it; a control error that can't change (unknown_method, bad_request, refused, a closed connection) ends the
+probe at once.
 
 Launch mode starts a hidden scratch instance of --app (ARDIA_BACKGROUND=1, a scratch ARDIA_DATA_DIR, and on Linux a
 scratch HOME and XDG folders so no launcher can open the real profile; the debugging port is ARDIA_REMOTE_DEBUGGING_PORT
@@ -354,6 +356,7 @@ export function connectControl(path, { connectTimeoutMs = 10_000 } = {}) {
     }, connectTimeoutMs);
     let buffer = "";
     let nextId = 1;
+    let closed = false;
     const pending = new Map();
     socket.setEncoding("utf8");
     socket.on("data", (chunk) => {
@@ -376,6 +379,7 @@ export function connectControl(path, { connectTimeoutMs = 10_000 } = {}) {
       }
     });
     socket.on("close", () => {
+      closed = true;
       for (const waiter of pending.values()) waiter({ error: { code: "closed", message: "the control connection closed" } });
       pending.clear();
     });
@@ -386,6 +390,7 @@ export function connectControl(path, { connectTimeoutMs = 10_000 } = {}) {
     socket.once("connect", () => {
       clearTimeout(timer);
       const call = (method, params = {}, timeoutMs = 20_000) => {
+        if (closed) return Promise.reject(codedError(`${method}: closed - the control connection closed`, "closed"));
         const id = nextId;
         nextId += 1;
         return new Promise((done, fail) => {
@@ -401,7 +406,13 @@ export function connectControl(path, { connectTimeoutMs = 10_000 } = {}) {
           socket.write(`${JSON.stringify({ id, method, params })}\n`);
         });
       };
-      resolveClient({ call, close: () => socket.destroy() });
+      resolveClient({
+        call,
+        close: () => {
+          closed = true;
+          socket.destroy();
+        },
+      });
     });
   });
 }
