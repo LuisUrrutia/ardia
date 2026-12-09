@@ -2761,9 +2761,14 @@ impl AppCoordinator {
                 | Action::CreateGroup { .. }
                 | Action::GroupTabs { .. }
                 | Action::MoveTab { .. }
-                | Action::MoveTabs { .. }
                 | Action::MoveTabsToProfile { .. }
                 | Action::DropTabsInProfile { .. }
+                | Action::MoveGroupToWindow { .. }
+                | Action::MoveGroupToProfile { .. }
+                | Action::SplitTabs { .. }
+                | Action::ReplaceSplitPane { .. }
+                | Action::PutTabInPane { .. }
+                | Action::RemoveClosedPin { .. }
         ) || REMOVAL_CONFIRMED.with(std::cell::Cell::get)
             || crate::sync_engine::pin_choices::writing_from_sync()
         {
