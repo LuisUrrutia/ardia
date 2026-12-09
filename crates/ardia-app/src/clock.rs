@@ -85,6 +85,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::task::Context;
 
+    const BEYOND_ANY_STALL: Duration = Duration::from_secs(24 * 60 * 60);
+
     #[test]
     fn a_set_clock_is_read_by_every_copy() {
         let clock = Clock::default();
@@ -109,13 +111,17 @@ mod tests {
         let woken = Arc::new(AtomicU64::new(0));
         let waker = Waker::from(Arc::new(CountWakes(woken.clone())));
         let mut cx = Context::from_waker(&waker);
-        let mut sleep = Box::pin(clock.sleep("clock-test", Duration::from_secs(4)));
+        let due = BEYOND_ANY_STALL.as_millis() as u64;
+        let mut sleep = Box::pin(clock.sleep("clock-test", BEYOND_ANY_STALL));
         assert!(sleep.as_mut().poll(&mut cx).is_pending());
-        passed.store(3_999, Ordering::Relaxed);
+        assert_eq!(clock.0.sleepers.lock().len(), 1);
+        passed.store(due - 1, Ordering::Relaxed);
         clock.moved();
+        assert!(clock.0.sleepers.lock().is_empty());
         assert_eq!(woken.load(Ordering::Relaxed), 1);
         assert!(sleep.as_mut().poll(&mut cx).is_pending());
-        passed.store(4_000, Ordering::Relaxed);
+        assert_eq!(clock.0.sleepers.lock().len(), 1);
+        passed.store(due, Ordering::Relaxed);
         clock.moved();
         assert_eq!(woken.load(Ordering::Relaxed), 2);
         assert!(matches!(sleep.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
@@ -126,7 +132,7 @@ mod tests {
         let clock = Clock::default();
         let waker = Waker::from(Arc::new(CountWakes(Arc::default())));
         let mut cx = Context::from_waker(&waker);
-        let mut sleep = Box::pin(clock.sleep("clock-test", Duration::from_secs(60)));
+        let mut sleep = Box::pin(clock.sleep("clock-test", BEYOND_ANY_STALL));
         assert!(sleep.as_mut().poll(&mut cx).is_pending());
         assert!(sleep.as_mut().poll(&mut cx).is_pending());
         assert!(clock.0.sleepers.lock().is_empty());
