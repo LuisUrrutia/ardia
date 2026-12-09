@@ -1361,7 +1361,11 @@ impl MetalRenderer {
     /// headless benchmark rendering, where the produced pixels are never
     /// inspected.
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
-    pub fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()> {
+    pub fn render_scene(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
         if size.width.0 <= 0 || size.height.0 <= 0 {
             anyhow::bail!("Invalid size for render_scene: {:?}", size);
         }
@@ -1398,7 +1402,7 @@ impl MetalRenderer {
             // Commit without waiting, mirroring presentation to a real window where
             // the CPU doesn't block on the GPU.
             command_buffer.commit();
-            Ok(())
+            Ok(command_buffer)
         })
     }
 
@@ -2882,6 +2886,16 @@ fn erased_opacity(opacity: f32) -> f32 {
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 pub struct MetalHeadlessRenderer {
     renderer: MetalRenderer,
+    frame_on_gpu: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+}
+
+#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+impl Drop for MetalHeadlessRenderer {
+    fn drop(&mut self) {
+        if let Some(frame) = self.frame_on_gpu.take() {
+            frame.waitUntilCompleted();
+        }
+    }
 }
 
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -2889,7 +2903,10 @@ impl MetalHeadlessRenderer {
     pub fn new() -> Result<Self> {
         let instance_buffer_pool = Arc::new(Mutex::new(InstanceBufferPool::default()));
         let renderer = MetalRenderer::new_headless(instance_buffer_pool)?;
-        Ok(Self { renderer })
+        Ok(Self {
+            renderer,
+            frame_on_gpu: None,
+        })
     }
 
     #[allow(missing_docs)]
@@ -2909,7 +2926,8 @@ impl gpui::PlatformHeadlessRenderer for MetalHeadlessRenderer {
     }
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
-        self.renderer.render_scene(scene, size)
+        self.frame_on_gpu = Some(self.renderer.render_scene(scene, size)?);
+        Ok(())
     }
 
     fn render_scene_to_float_image(
