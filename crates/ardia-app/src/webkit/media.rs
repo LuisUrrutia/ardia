@@ -2144,9 +2144,10 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 const source = readFileSync(process.argv[1], "utf8");
 class MediaElement { addEventListener() {} }
-const artworkOf = (artwork, poster) => {
+const artworkOf = (artwork, poster, posterAttribute) => {
   const timers = [], listeners = {}, posted = [];
   const video = Object.assign(new MediaElement(), { tagName: "VIDEO", isConnected: true, paused: false, ended: false, muted: false, volume: 1, currentTime: 30, duration: 120, playbackRate: 1, videoWidth: 640, poster });
+  if (posterAttribute !== undefined) video.getAttribute = (name) => (name === "poster" ? posterAttribute : null);
   const document = { readyState: "complete", addEventListener: (name, run) => (listeners[name] ??= []).push(run), removeEventListener() {}, querySelectorAll: (s) => (s === "video" || s === "video, audio" ? [video] : []), body: null, documentElement: {} };
   const mediaSession = { playbackState: "playing", metadata: artwork && { title: "Clip", artist: "", album: "", artwork } };
   const window = { document, addEventListener() {}, location: { protocol: "https:", hostname: "example.test", origin: "https://example.test" }, navigator: { mediaSession }, performance: { now: () => 0 }, setTimeout: (fn) => timers.push(fn), requestAnimationFrame() {}, EventTarget: class { addEventListener() {} }, HTMLMediaElement: MediaElement, HTMLVideoElement: MediaElement, webkit: { messageHandlers: { ardia: { postMessage: (m) => posted.push(m) } } } };
@@ -2173,6 +2174,11 @@ process.stdout.write(JSON.stringify([
   artworkOf([oversized, small], poster),
   artworkOf([oversized], poster),
   artworkOf(null, `https://example.test/${"p".repeat(2048)}.jpg`),
+  artworkOf([{ src: large.src, sizes: "16x16\t512x512" }, { src: cover.src, sizes: "256x256" }], poster),
+  artworkOf([{ src: large.src, sizes: "16x16\n512x512" }, { src: cover.src, sizes: "256x256" }], poster),
+  artworkOf(null, "https://example.test/watch", ""),
+  artworkOf(null, "https://example.test/watch", "   "),
+  artworkOf(null, poster, "thumbs/clip.jpg"),
 ]));
 "#;
 
@@ -2206,7 +2212,12 @@ process.stdout.write(JSON.stringify([
                 "https://cdn.example.test/cover-512.jpg",
                 small,
                 poster,
-                null
+                null,
+                "https://cdn.example.test/cover-512.jpg",
+                "https://cdn.example.test/cover-512.jpg",
+                null,
+                null,
+                poster
             ])
         );
     }

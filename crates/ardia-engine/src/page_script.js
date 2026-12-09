@@ -270,17 +270,50 @@
       return null;
     }
   };
+  const isSizeGap = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+  const largestSide = (sizes) => {
+    const text = typeof sizes === "string" ? sizes : "";
+    let best = 0;
+    let side = 0;
+    let leading = true;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (isSizeGap(c)) {
+        side = 0;
+        leading = true;
+      } else if (leading && c >= "0" && c <= "9") {
+        side = side > 100000 ? side : side * 10 + +c;
+        if (side > best) best = side;
+      } else {
+        leading = false;
+      }
+    }
+    return best;
+  };
+  const isBlank = (text) => {
+    for (let i = 0; i < text.length; i++) if (text[i] > " ") return false;
+    return true;
+  };
+  const readAttribute = typeof Element === "function" ? Element.prototype.getAttribute : null;
+  const posterAttribute = (m) => {
+    try {
+      return readAttribute ? apply(readAttribute, m, ["poster"]) : null;
+    } catch {
+      return null;
+    }
+  };
   const ARTWORK_URL_MAX_LENGTH = 2048;
   const isFetchable = (src) => typeof src === "string" && src.length <= ARTWORK_URL_MAX_LENGTH && apply(matchesPattern, /^https?:/i, [src]);
   const artworkOf = (metadata) => {
     const art = metadata && metadata.artwork;
     if (!art || !art.length) return null;
-    const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(" ").map((s) => parseInt(s, 10) || 0));
-    const ranked = [...art].sort((a, b) => size(b) - size(a)).map((a) => absolute(a.src));
+    const ranked = [...art].sort((a, b) => largestSide(b.sizes) - largestSide(a.sizes)).map((a) => absolute(a.src));
     return ranked.find(isFetchable) || ranked[0];
   };
   const posterOf = (m) => {
     if (!m || m.tagName !== "VIDEO" || typeof m.poster !== "string" || !m.poster) return null;
+    const named = posterAttribute(m);
+    if (typeof named === "string" && isBlank(named)) return null;
     const src = absolute(m.poster);
     return isFetchable(src) ? src : null;
   };

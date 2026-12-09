@@ -981,7 +981,7 @@ test("a Widevine probe refused without a click stays quiet", async () => {
   assert.deepEqual(drmReports(env), []);
 });
 
-const playingVideo = (env, { poster } = {}) => {
+const playingVideo = (env, { poster, posterAttribute } = {}) => {
   const video = shownVideo(env);
   video.tagName = "VIDEO";
   video.muted = false;
@@ -989,6 +989,7 @@ const playingVideo = (env, { poster } = {}) => {
   video.ended = false;
   video.duration = 120;
   if (poster !== undefined) video.poster = poster;
+  if (posterAttribute !== undefined) video.setAttribute("poster", posterAttribute);
   video._paused = false;
   env.setPageMedia([video]);
   env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("playing", video));
@@ -1090,6 +1091,35 @@ test("the largest fetchable Media Session artwork wins whatever its place in the
   const env = loadPageScript({ overrides: withSessionArtworks([{ src: "https://cdn.example/cover-512.jpg", sizes: "512x512" }, { src: "https://cdn.example/cover-96.jpg", sizes: "96x96" }]) });
   playingVideo(env, { poster: "/thumbs/clip.jpg" });
   assert.equal(nowPlayingReports(env).at(-1).artwork, "https://cdn.example/cover-512.jpg");
+});
+
+test("Media Session artwork sizes split on any ASCII whitespace, even when the page overrides RegExp.prototype.exec", () => {
+  for (const gap of ["\t", "\n", "\r", "\f"]) {
+    for (const override of ["", ...REGEXP_EXEC_OVERRIDES]) {
+      const env = loadPageScript({
+        overrides: withSessionArtworks([
+          { src: "https://cdn.example/cover-512.jpg", sizes: `16x16${gap}512x512` },
+          { src: "https://cdn.example/cover-256.jpg", sizes: "256x256" },
+        ]),
+      });
+      if (override) vm.runInContext(override, env.context);
+      playingVideo(env, { poster: "" });
+      assert.equal(nowPlayingReports(env).at(-1).artwork, "https://cdn.example/cover-512.jpg", JSON.stringify(gap) + override);
+    }
+  }
+});
+
+test("an empty or blank poster attribute is no artwork, though the reflected poster is the page's own address", () => {
+  for (const posterAttribute of ["", "   ", "\t\n"]) {
+    const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+    playingVideo(env, { poster: "https://site.example/dir/page", posterAttribute });
+    const reports = nowPlayingReports(env);
+    assert.ok(reports.length > 0, JSON.stringify(posterAttribute));
+    assert.equal(reports.at(-1).artwork, null, JSON.stringify(posterAttribute));
+  }
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  playingVideo(env, { poster: "https://site.example/dir/thumb.jpg", posterAttribute: "thumb.jpg" });
+  assert.equal(nowPlayingReports(env).at(-1).artwork, "https://site.example/dir/thumb.jpg", "a relative poster still stands in");
 });
 
 test("a video poster still stands in as artwork when the page overrides RegExp.prototype.exec", () => {
