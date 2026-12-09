@@ -17,6 +17,7 @@ pub const FILES_FOLDER: &str = "files";
 pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_STORE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FILE_READ_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_STORAGE_FILES_BYTES: u64 = 256 * 1024 * 1024;
 const TEMP_FILE_PREFIX: &str = ".ardia-tmp-";
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -141,6 +142,60 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         set_private_dir(parent);
+    }
+    Ok(())
+}
+
+fn dir_files_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|text| text.starts_with(TEMP_FILE_PREFIX))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.file_type().is_dir() {
+            total = total.saturating_add(dir_files_bytes(&path));
+        }
+    }
+    total
+}
+
+fn check_files_budget(
+    files_root: &Path,
+    target: &Path,
+    incoming_bytes: u64,
+    append: bool,
+    limit: u64,
+) -> Result<(), String> {
+    let current = dir_files_bytes(files_root);
+    let existing = if append {
+        0
+    } else {
+        std::fs::symlink_metadata(target)
+            .ok()
+            .filter(|meta| meta.file_type().is_file())
+            .map_or(0, |meta| meta.len())
+    };
+    let next = current
+        .saturating_sub(existing)
+        .saturating_add(incoming_bytes);
+    if next > limit {
+        return Err(format!(
+            "plugin file storage is limited to {} MB per scope",
+            limit / 1024 / 1024
+        ));
     }
     Ok(())
 }
@@ -297,6 +352,7 @@ pub struct ScopedStores {
     base: PathBuf,
     stores: Mutex<HashMap<Option<String>, Arc<KvStore>>>,
     gate: Arc<ProfileStoreGate>,
+    global_lock: Mutex<()>,
 }
 
 impl ScopedStores {
@@ -309,6 +365,7 @@ impl ScopedStores {
             base,
             stores: Mutex::new(HashMap::new()),
             gate,
+            global_lock: Mutex::new(()),
         }
     }
 
@@ -341,6 +398,7 @@ impl ScopedStores {
             }
             run()
         } else {
+            let _guard = self.global_lock.lock();
             run()
         }
     }
@@ -528,8 +586,17 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let text = text_arg(&args, 1, "text")?;
                     let profile = profile_option(&args, 2)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let files_root =
+                            scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        check_files_budget(
+                            &files_root,
+                            &path,
+                            text.len() as u64,
+                            false,
+                            MAX_STORAGE_FILES_BYTES,
+                        )?;
                         ensure_private_parent(&path)?;
                         let staged = unique_temp_path(&path);
                         let written = std::fs::write(&staged, text.as_bytes()).and_then(|()| {
@@ -558,8 +625,17 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let text = text_arg(&args, 1, "text")?;
                     let profile = profile_option(&args, 2)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let files_root =
+                            scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        check_files_budget(
+                            &files_root,
+                            &path,
+                            text.len() as u64,
+                            true,
+                            MAX_STORAGE_FILES_BYTES,
+                        )?;
                         ensure_private_parent(&path)?;
                         let mut file = std::fs::OpenOptions::new()
                             .create(true)
@@ -743,5 +819,14 @@ mod tests {
         assert_ne!(temp_a, report_tmp);
         assert_ne!(temp_a, temp_b);
         assert!(resolve_storage_file(dir.path(), None, ".ardia-tmp-1-0").is_err());
+
+        let files_root = dir.path().join(FILES_FOLDER);
+        std::fs::create_dir_all(&files_root).unwrap();
+        let log_file = files_root.join("log.txt");
+        std::fs::write(&log_file, vec![b'a'; 600]).unwrap();
+        assert!(check_files_budget(&files_root, &log_file, 400, true, 1024).is_ok());
+        assert!(check_files_budget(&files_root, &log_file, 500, true, 1024).is_err());
+        assert!(check_files_budget(&files_root, &log_file, 900, false, 1024).is_ok());
+        assert!(check_files_budget(&files_root, &log_file, 1100, false, 1024).is_err());
     }
 }

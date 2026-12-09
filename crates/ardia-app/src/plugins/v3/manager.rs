@@ -105,6 +105,7 @@ pub struct Manager {
     journal_watch: Mutex<Option<super::env::Guard>>,
     profile_gate: Arc<host::storage::ProfileStoreGate>,
     file_image_limiter: Arc<crate::shell::ImageFetchLimiter>,
+    image_budgets: Mutex<BTreeMap<String, Arc<super::image_loader::PluginImageBudget>>>,
     cdp_routes: Arc<host::cdp::Routes>,
     pillar_shared: Arc<pillars::Shared>,
     safe_mode: Mutex<Option<super::safe_mode::SafeModeReason>>,
@@ -173,6 +174,7 @@ impl Manager {
             file_image_limiter: crate::shell::ImageFetchLimiter::new(
                 super::image_loader::MAX_CONCURRENT_FILE_IMAGE_LOADS,
             ),
+            image_budgets: Mutex::new(BTreeMap::new()),
             cdp_routes: Arc::default(),
             pillar_shared,
             safe_mode: Mutex::new(None),
@@ -530,10 +532,21 @@ impl Manager {
                 Vec::new()
             },
         });
+        let image_budget = Arc::clone(
+            self.image_budgets
+                .lock()
+                .entry(id.to_owned())
+                .or_insert_with(|| {
+                    super::image_loader::PluginImageBudget::new(
+                        super::image_loader::MAX_PLUGIN_IMAGE_DECODED_BYTES,
+                    )
+                }),
+        );
         let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(dir.clone())))
             .widgets(Arc::new(widgets))
             .image_loader(super::image_loader::plugin_image_loader(
                 &ctx,
+                image_budget,
                 Arc::clone(&self.file_image_limiter),
             ))
             .carry(crate::counted::stamp, crate::counted::deliver_stamped);

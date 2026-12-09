@@ -1186,7 +1186,29 @@ impl NativeWidget for FaviconWidget {
         let side = finite(cx.prop_f64("size"), 8.0, 128.0, 16.0);
         let palette = crate::alert::default_palette(window.appearance());
         let resolved = crate::primitives::favicon::favicon_of(url, favicon, icon, title);
-        let rendered = crate::primitives::favicon::render_favicon(&resolved, side, &palette);
+        let rendered = match (&resolved, cx.image_loader) {
+            (crate::primitives::favicon::Favicon::Remote { url: icon_url, .. }, Some(loader)) => {
+                match loader(ardia_shell::ImageKind::Uri(gpui::SharedUri::from(
+                    icon_url.clone(),
+                ))) {
+                    Some(source) => {
+                        let fallback = resolved.clone();
+                        gpui::img(source)
+                            .size(px(side))
+                            .rounded(px((side * 0.2).clamp(2.0, 4.0)))
+                            .object_fit(gpui::ObjectFit::Contain)
+                            .with_fallback(move || {
+                                crate::primitives::favicon::render_favicon(
+                                    &fallback, side, &palette,
+                                )
+                            })
+                            .into_any_element()
+                    }
+                    None => crate::primitives::favicon::render_favicon(&resolved, side, &palette),
+                }
+            }
+            _ => crate::primitives::favicon::render_favicon(&resolved, side, &palette),
+        };
         styled(
             div()
                 .debug_selector(|| "shell-favicon".to_owned())

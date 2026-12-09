@@ -81,6 +81,7 @@ pub struct WidgetContext<'a> {
     pub palette: &'a ThemePalette,
     pub emitter: WidgetEmitter,
     pub children: Vec<AnyElement>,
+    pub image_loader: Option<&'a crate::materialize::ImageLoader>,
 }
 
 impl WidgetContext<'_> {
