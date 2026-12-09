@@ -3228,7 +3228,7 @@ mod tests {
             .context("allocating a deep color target")?;
         let command_buffer = renderer.encode_scene_into(&scene, &drawn_before_the_switch)?;
         command_buffer.commit();
-        command_buffer.waitUntilCompleted();
+        wait_until_rendered(&command_buffer)?;
         assert_eq!(
             renderer.drawable_format(),
             drawable_pixel_format(false),
@@ -3872,8 +3872,7 @@ mod tests {
         }
         blit.endEncoding();
         command_buffer.commit();
-        command_buffer.waitUntilCompleted();
-        assert_eq!(command_buffer.status(), MTLCommandBufferStatus::Completed);
+        wait_until_rendered(&command_buffer)?;
 
         let bytes = unsafe {
             slice::from_raw_parts(readback.contents().as_ptr().cast::<u8>(), bytes_per_row * 8)
@@ -4125,8 +4124,8 @@ mod tests {
         scene.finish();
         renderer
             .draw(&scene)
-            .context("the swatch frame")?
-            .waitUntilCompleted();
+            .context("the swatch frame")
+            .and_then(|frame| wait_until_rendered(&frame))?;
 
         let descriptor = MTLTextureDescriptor::new();
         unsafe {
@@ -4173,7 +4172,7 @@ mod tests {
             .commandBuffer()
             .context("a command buffer")?;
         done.commit();
-        done.waitUntilCompleted();
+        wait_until_rendered(&done)?;
         let pixels = read_texture_to_float_image(&target)?;
         let [red, green, blue, _] = pixels.get_pixel(4, 4).0;
         Ok([red, green, blue])
@@ -4423,7 +4422,7 @@ mod tests {
         assert_eq!(renderer.transaction_presents_handed_off(), 1);
         let rendered = rendered.context("the frame was submitted")?;
         releaser.join().unwrap();
-        rendered.waitUntilCompleted();
+        wait_until_rendered(&rendered)?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while presents.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
@@ -4475,7 +4474,7 @@ mod tests {
         assert!(renderer.take_deferred_present().is_none());
         assert!(!deferred.is_ready());
         stall.release();
-        rendered.waitUntilCompleted();
+        wait_until_rendered(&rendered)?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while readied.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
@@ -4651,8 +4650,7 @@ mod tests {
         drop(scene);
         drop(renderer);
         command_buffer.commit();
-        command_buffer.waitUntilCompleted();
-        assert_eq!(command_buffer.status(), MTLCommandBufferStatus::Completed);
+        wait_until_rendered(&command_buffer).unwrap();
         assert_eq!(read_texture_to_image(&target_texture).unwrap(), image);
     }
 

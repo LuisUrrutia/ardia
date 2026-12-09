@@ -1233,7 +1233,10 @@ mod tests {
         // the state under test.
         let link = CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), layer);
         renderer.set_display_link_attached(true);
-        renderer.draw(&gpui::Scene::default());
+        assert!(
+            renderer.draw(&gpui::Scene::default()).is_none(),
+            "an attached renderer waits for the link's drawable"
+        );
 
         link.invalidate();
         renderer.set_display_link_attached(false);
