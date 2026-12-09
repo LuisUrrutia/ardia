@@ -326,7 +326,7 @@ void TabChangedPictureInPicture(ArdiaCoreTab *tab, NSDictionary *state) {
   const BOOL document = [state[@"kind"] isEqual:@"document"];
   if (!active && !document && source.inPictureInPicture) [source holdAutoPictureInPictureAfterEnd:[state[@"closedBy"] isEqual:@"app"]];
   [source setInPictureInPicture:active];
-  if (active) source.showsDocument = document;
+  source.showsDocument = active && document;
   NoteGesture(@"pip %@ kind=%@ by=%@ auto=%d appActive=%d seenByUser=%d", active ? @"opened" : @"closed", document ? @"document" : @"video",
               active ? @"-" : state[@"closedBy"] ?: @"unknown", [state[@"auto"] boolValue], NSApp.isActive, source.seenByUser);
   ACPiPStamp *stamp = source.requestStamp ?: ACPiPStamp.begin;
