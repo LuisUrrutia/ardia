@@ -109,8 +109,10 @@ const ENGINE_PROMPT_WAIT: Duration = Duration::from_secs(150);
 
 #[cfg(not(target_os = "macos"))]
 fn evaluate(engine: &SyncEngine, reason: &str) -> bool {
-    let answer = engine.host().engine_call(
-        &ardia_state::ProfileId::default_profile(),
+    let host = engine.host();
+    let profile = host.state().last_active_profile();
+    let answer = host.engine_call(
+        &profile,
         "ac_device_reauth",
         serde_json::json!({}),
         ENGINE_PROMPT_WAIT,

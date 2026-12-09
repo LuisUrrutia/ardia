@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn linux_asks_the_engine_to_confirm_the_owner_before_showing_the_words() {
+    fn linux_asks_the_engine_to_confirm_the_owner_before_showing_the_words_and_the_code() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use ardia_state::persistence::session::{LoadOptions, SessionData};
@@ -654,12 +654,12 @@ mod tests {
             ardia_state::ids::IdGen::with_launch("owner-check"),
         ));
         let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
         let granted = Arc::new(AtomicBool::new(true));
         {
             let (asked, granted) = (asked.clone(), granted.clone());
-            mock.set_service_handler("ac_device_reauth", move |_, _| {
-                asked.fetch_add(1, Ordering::SeqCst);
+            mock.set_service_handler("ac_device_reauth", move |profile_dir, _| {
+                asked.lock().push(profile_dir.to_owned());
                 Ok(serde_json::json!({ "granted": granted.load(Ordering::SeqCst) }))
             });
         }
@@ -707,13 +707,53 @@ mod tests {
             matches!(&shown, SyncAnswer::Words(Some(words)) if words.len() == 24),
             "{shown:?}"
         );
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(asked.lock().len(), 1);
+        let default_dir = asked.lock()[0].clone();
+
+        let code = pumped(SyncAction::RecoveryQrCode);
+        assert!(matches!(code, SyncAnswer::Image(Some(_))), "{code:?}");
+        assert_eq!(asked.lock().len(), 1, "a grant lasts a minute");
 
         owner_check::revoke();
         granted.store(false, Ordering::SeqCst);
         let refused = pumped(SyncAction::RecoveryWords);
         assert!(matches!(refused, SyncAnswer::Words(None)), "{refused:?}");
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        let refused = pumped(SyncAction::RecoveryQrCode);
+        assert!(matches!(refused, SyncAnswer::Image(None)), "{refused:?}");
+        assert_eq!(asked.lock().len(), 3, "a refusal is asked again");
+
+        let work = ardia_state::ProfileId::new("work");
+        app.dispatch_action(Action::CreateProfileAs {
+            id: work.clone(),
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap();
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: Some(work.clone()),
+            url: Some("https://example.com/".to_owned()),
+            frame: None,
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.service_profile_dir(&work).is_none() {
+            assert!(std::time::Instant::now() < deadline, "work never loaded");
+            app.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let work_dir = app.service_profile_dir(&work).unwrap();
+        assert_ne!(work_dir, default_dir);
+        owner_check::revoke();
+        granted.store(true, Ordering::SeqCst);
+        let shown = pumped(SyncAction::RecoveryWords);
+        assert!(matches!(shown, SyncAnswer::Words(Some(_))), "{shown:?}");
+        assert_eq!(
+            asked.lock().last(),
+            Some(&work_dir),
+            "the prompt goes through the profile the person is using, not always the default"
+        );
         owner_check::revoke();
     }
 

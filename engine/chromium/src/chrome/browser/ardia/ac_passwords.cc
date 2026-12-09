@@ -361,10 +361,6 @@ AC_PROFILE_CALL(ac_passwords_unlock) {
       }));
 }
 
-// Asks the person to prove they are the device owner (polkit or the login
-// password on Linux, Touch ID or the password on macOS) and answers
-// {"granted": bool}. It always prompts: unlike ac_passwords_unlock it doesn't
-// skip the prompt when the profile has no saved passwords.
 AC_PROFILE_CALL(ac_device_reauth) {
   if (!ardia::ReauthAvailable()) {
     return call.TakeReply().Error(
