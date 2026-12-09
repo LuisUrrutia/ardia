@@ -127,7 +127,7 @@ export async function allPeople(signal?: AbortSignal): Promise<PersonRow[]> {
   const span = otelDateSpan(DATA_START_MS);
   const [core, details] = await Promise.all([
     query(`SELECT ${PEOPLE_CORE_COLUMNS} FROM ${from} WHERE ${PERSON_EVENTS} AND ${span} GROUP BY DistinctId`, signal, PEOPLE_CACHE),
-    query(`SELECT ${PEOPLE_DETAIL_COLUMNS} FROM ${from} WHERE ${PERSON_EVENTS} AND ${PEOPLE_DETAIL_EVENTS} AND ${span} GROUP BY DistinctId`, signal, PEOPLE_CACHE),
+    query(`SELECT ${PEOPLE_DETAIL_COLUMNS} FROM ${from} WHERE ${PERSON_EVENTS} AND (${PEOPLE_DETAIL_EVENTS} OR ${CLI_SOURCE}) AND ${span} GROUP BY DistinctId`, signal, PEOPLE_CACHE),
   ]);
   return mergePersonRows(core, details).map(personRow);
 }

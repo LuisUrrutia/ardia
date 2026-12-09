@@ -166,28 +166,33 @@ export function interpretCorrelation(r: number | null, n: number): { strength: s
 export function pearsonWithCount(xs: readonly (number | null)[], ys: readonly (number | null)[]): { r: number | null; n: number } {
   const len = Math.min(xs.length, ys.length);
   if (len < 3) return { r: null, n: 0 };
-  let sx = 0;
-  let sy = 0;
-  let sxx = 0;
-  let syy = 0;
-  let sxy = 0;
-  let count = 0;
+  const px: number[] = [];
+  const py: number[] = [];
   for (let i = 0; i < len; i++) {
     const x = xs[i];
     const y = ys[i];
     if (x === undefined || y === undefined || x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
-    sx += x;
-    sy += y;
-    sxx += x * x;
-    syy += y * y;
-    sxy += x * y;
-    count++;
+    px.push(x);
+    py.push(y);
   }
+  const count = px.length;
   if (count < 3) return { r: null, n: count };
-  const num = count * sxy - sx * sy;
-  const den = Math.sqrt((count * sxx - sx * sx) * (count * syy - sy * sy));
+  if (px.every((v) => v === px[0]) || py.every((v) => v === py[0])) return { r: null, n: count };
+  const meanX = px.reduce((s, v) => s + v, 0) / count;
+  const meanY = py.reduce((s, v) => s + v, 0) / count;
+  let sxx = 0;
+  let syy = 0;
+  let sxy = 0;
+  for (let i = 0; i < count; i++) {
+    const dx = px[i]! - meanX;
+    const dy = py[i]! - meanY;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+  }
+  const den = Math.sqrt(sxx * syy);
   if (!Number.isFinite(den) || den <= 0) return { r: null, n: count };
-  return { r: Math.max(-1, Math.min(1, num / den)), n: count };
+  return { r: Math.max(-1, Math.min(1, sxy / den)), n: count };
 }
 
 export function pearson(xs: readonly (number | null)[], ys: readonly (number | null)[]): number | null {

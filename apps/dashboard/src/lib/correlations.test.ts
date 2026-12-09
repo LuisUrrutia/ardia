@@ -30,6 +30,10 @@ test("pearson skips unpaired days and reports paired counts", () => {
   assert.deepEqual(pearsonWithCount(left, right), { r: 1, n: 5 });
   assert.equal(pearson([1, null, 3], [1, 2, null]), null);
   assert.equal(pearson([1, 1, 1, 1], [1, 2, 3, 4]), null);
+  assert.equal(pearson([0.1, 0.1, 0.1], [1, 2, 3]), null);
+  const offset = 1e8;
+  const r = pearson([offset + 1, offset + 2, offset + 3, offset + 4, offset + 5], [2, 4, 6, 8, 11]);
+  assert.ok(r !== null && Math.abs(r - 0.99589) < 1e-4, `large offsets keep precision, got ${r}`);
 });
 
 test("small slopes keep their signal instead of rounding to +0", () => {
