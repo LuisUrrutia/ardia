@@ -241,6 +241,7 @@ pub struct ScopedStores {
     base: PathBuf,
     stores: Mutex<HashMap<Option<String>, Arc<KvStore>>>,
     revoked_profiles: Mutex<std::collections::HashSet<String>>,
+    profile_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl ScopedStores {
@@ -249,10 +250,22 @@ impl ScopedStores {
             base,
             stores: Mutex::new(HashMap::new()),
             revoked_profiles: Mutex::new(std::collections::HashSet::new()),
+            profile_locks: Mutex::new(HashMap::new()),
         }
     }
 
+    fn profile_lock(&self, profile: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.profile_locks.lock();
+        Arc::clone(
+            locks
+                .entry(profile.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     pub fn drop_profile(&self, profile: &str) {
+        let lock = self.profile_lock(profile);
+        let _guard = lock.lock();
         self.revoked_profiles.lock().insert(profile.to_owned());
         let removed = self.stores.lock().remove(&Some(profile.to_owned()));
         if let Some(store) = removed {
@@ -269,21 +282,32 @@ impl ScopedStores {
         Ok(())
     }
 
-    fn store(&self, profile: Option<&str>) -> Result<Arc<KvStore>, String> {
-        self.ensure_active(profile)?;
-        let dir = scope_dir(&self.base, profile)?;
-        let key = profile.map(str::to_owned);
-        let mut stores = self.stores.lock();
-        if let Some(profile) = profile
-            && self.revoked_profiles.lock().contains(profile)
-        {
-            return Err("that profile was deleted".into());
+    fn with_profile_lock<T>(
+        &self,
+        profile: Option<&str>,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(profile) = profile {
+            let lock = self.profile_lock(profile);
+            let _guard = lock.lock();
+            self.ensure_active(Some(profile))?;
+            run()
+        } else {
+            run()
         }
-        Ok(Arc::clone(
-            stores
-                .entry(key)
-                .or_insert_with(|| Arc::new(KvStore::new(&dir))),
-        ))
+    }
+
+    fn store(&self, profile: Option<&str>) -> Result<Arc<KvStore>, String> {
+        self.with_profile_lock(profile, || {
+            let dir = scope_dir(&self.base, profile)?;
+            let key = profile.map(str::to_owned);
+            let mut stores = self.stores.lock();
+            Ok(Arc::clone(
+                stores
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(KvStore::new(&dir))),
+            ))
+        })
     }
 }
 
@@ -403,18 +427,23 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 read_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let profile = profile_option(&args, 1);
-                    ctx.stores.ensure_active(profile.as_deref())?;
-                    let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
-                    match crate::plugins::folders::read_regular_capped(&path, MAX_FILE_READ_BYTES) {
-                        Ok(text) => Ok(Value::String(text)),
-                        Err(crate::plugins::folders::ReadProblem::Missing) => Ok(Value::Null),
-                        Err(crate::plugins::folders::ReadProblem::TooLarge) => {
-                            Err("file exceeds read cap".to_owned())
+                    ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let path =
+                            resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        match crate::plugins::folders::read_regular_capped(
+                            &path,
+                            MAX_FILE_READ_BYTES,
+                        ) {
+                            Ok(text) => Ok(Value::String(text)),
+                            Err(crate::plugins::folders::ReadProblem::Missing) => Ok(Value::Null),
+                            Err(crate::plugins::folders::ReadProblem::TooLarge) => {
+                                Err("file exceeds read cap".to_owned())
+                            }
+                            Err(crate::plugins::folders::ReadProblem::Unreadable) => {
+                                Err("file could not be read".to_owned())
+                            }
                         }
-                        Err(crate::plugins::folders::ReadProblem::Unreadable) => {
-                            Err("file could not be read".to_owned())
-                        }
-                    }
+                    })
                 });
             },
         )
@@ -430,19 +459,21 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
                     let profile = profile_option(&args, 2);
-                    ctx.stores.ensure_active(profile.as_deref())?;
-                    let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
-                    ensure_private_parent(&path)?;
-                    let staged = unique_temp_path(&path);
-                    let written = std::fs::write(&staged, text.as_bytes()).and_then(|()| {
-                        set_private_file(&staged);
-                        std::fs::rename(&staged, &path)
-                    });
-                    if written.is_err() {
-                        let _ = std::fs::remove_file(&staged);
-                    }
-                    written.map_err(|error| error.to_string())?;
-                    Ok(Value::Null)
+                    ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let path =
+                            resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        ensure_private_parent(&path)?;
+                        let staged = unique_temp_path(&path);
+                        let written = std::fs::write(&staged, text.as_bytes()).and_then(|()| {
+                            set_private_file(&staged);
+                            std::fs::rename(&staged, &path)
+                        });
+                        if written.is_err() {
+                            let _ = std::fs::remove_file(&staged);
+                        }
+                        written.map_err(|error| error.to_string())?;
+                        Ok(Value::Null)
+                    })
                 });
             },
         )
@@ -458,18 +489,20 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
                     let profile = profile_option(&args, 2);
-                    ctx.stores.ensure_active(profile.as_deref())?;
-                    let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
-                    ensure_private_parent(&path)?;
-                    let mut file = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                        .map_err(|error| error.to_string())?;
-                    set_private_file(&path);
-                    file.write_all(text.as_bytes())
-                        .map_err(|error| error.to_string())?;
-                    Ok(Value::Null)
+                    ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let path =
+                            resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        ensure_private_parent(&path)?;
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&path)
+                            .map_err(|error| error.to_string())?;
+                        set_private_file(&path);
+                        file.write_all(text.as_bytes())
+                            .map_err(|error| error.to_string())?;
+                        Ok(Value::Null)
+                    })
                 });
             },
         )
@@ -481,23 +514,25 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 list_files_ctx.io(responder, move |ctx| {
                     let profile = profile_option(&args, 0);
-                    ctx.stores.ensure_active(profile.as_deref())?;
-                    let dir = scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
-                    if !dir.is_dir() {
-                        return Ok(Value::Array(Vec::new()));
-                    }
-                    let mut names = Vec::new();
-                    for entry in std::fs::read_dir(&dir)
-                        .map_err(|error| error.to_string())?
-                        .flatten()
-                    {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        if !name.starts_with(TEMP_FILE_PREFIX) {
-                            names.push(name);
+                    ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let dir =
+                            scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
+                        if !dir.is_dir() {
+                            return Ok(Value::Array(Vec::new()));
                         }
-                    }
-                    names.sort();
-                    Ok(Value::Array(names.into_iter().map(Value::String).collect()))
+                        let mut names = Vec::new();
+                        for entry in std::fs::read_dir(&dir)
+                            .map_err(|error| error.to_string())?
+                            .flatten()
+                        {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if !name.starts_with(TEMP_FILE_PREFIX) {
+                                names.push(name);
+                            }
+                        }
+                        names.sort();
+                        Ok(Value::Array(names.into_iter().map(Value::String).collect()))
+                    })
                 });
             },
         )
@@ -511,15 +546,17 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 remove_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let profile = profile_option(&args, 1);
-                    ctx.stores.ensure_active(profile.as_deref())?;
-                    let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => Ok(Value::Bool(true)),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            Ok(Value::Bool(false))
+                    ctx.stores.with_profile_lock(profile.as_deref(), || {
+                        let path =
+                            resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => Ok(Value::Bool(true)),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                Ok(Value::Bool(false))
+                            }
+                            Err(error) => Err(error.to_string()),
                         }
-                        Err(error) => Err(error.to_string()),
-                    }
+                    })
                 });
             },
         )
@@ -530,9 +567,10 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("string"),
             move |args| {
                 let profile = profile_option(&args, 0);
-                path_ctx.stores.ensure_active(profile.as_deref())?;
-                let dir = scope_dir(&path_ctx.storage_dir, profile.as_deref())?;
-                Ok(json!(dir.to_string_lossy()))
+                path_ctx.stores.with_profile_lock(profile.as_deref(), || {
+                    let dir = scope_dir(&path_ctx.storage_dir, profile.as_deref())?;
+                    Ok(json!(dir.to_string_lossy()))
+                })
             },
         )
 }
@@ -608,6 +646,8 @@ mod tests {
         stores.drop_profile("work");
         assert_eq!(store.get("secret"), Value::Null);
         assert!(store.set("resurrect", json!("nope")).is_err());
+        assert!(stores.store(Some("work")).is_err());
+        assert!(stores.with_profile_lock(Some("work"), || Ok(())).is_err());
 
         let report_tmp = resolve_storage_file(dir.path(), None, "report.tmp").unwrap();
         let report_json = resolve_storage_file(dir.path(), None, "report.json").unwrap();

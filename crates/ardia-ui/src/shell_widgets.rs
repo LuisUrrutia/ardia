@@ -1393,11 +1393,17 @@ impl AnimChannel {
         }
         match easing {
             EasingKind::Spring => {
-                let dt = dt.clamp(0.001, 0.05);
-                let force = -stiffness * (self.current - self.target);
-                let drag = -damping * self.velocity;
-                self.velocity += (force + drag) * dt;
-                self.current += self.velocity * dt;
+                let mut remaining = dt.clamp(0.001, 0.05);
+                let stiffness = stiffness.clamp(1.0, 2000.0);
+                let damping = damping.clamp(0.0, 500.0);
+                while remaining > 0.0 {
+                    let step = remaining.min(1.0 / 120.0);
+                    let denom = 1.0 + damping * step + stiffness * step * step;
+                    self.velocity =
+                        (self.velocity + stiffness * (self.target - self.current) * step) / denom;
+                    self.current += self.velocity * step;
+                    remaining -= step;
+                }
                 if (self.current - self.target).abs() <= 0.01 && self.velocity.abs() <= 0.05 {
                     self.current = self.target;
                     self.velocity = 0.0;
@@ -1928,5 +1934,15 @@ mod tests {
         assert!(eased.current > 0.5 && eased.current < 1.0);
         assert!(!eased.step(0.10, EasingKind::EaseOut, 0.18, 320.0, 28.0));
         assert_eq!(eased.current, 1.0);
+
+        let mut overdamped = AnimChannel::new(0.0);
+        overdamped.set_target(100.0);
+        for _ in 0..400 {
+            overdamped.step(1.0 / 60.0, EasingKind::Spring, 0.18, 1000.0, 200.0);
+            assert!(overdamped.current.is_finite());
+            assert!(overdamped.velocity.is_finite());
+            assert!(overdamped.current >= -1.0 && overdamped.current <= 105.0);
+        }
+        assert!((overdamped.current - 100.0).abs() <= 0.1);
     }
 }

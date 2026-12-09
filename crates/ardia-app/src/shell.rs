@@ -1333,6 +1333,10 @@ pub fn install(
     mut wakes: UnboundedReceiver<()>,
     mode: ShellMode,
 ) {
+    let agent = format!("Ardia/{}", crate::cli::current_app_version());
+    if let Ok(client) = reqwest_client::ReqwestClient::user_agent(&agent) {
+        cx.set_http_client(Arc::new(client));
+    }
     prewarm_ui_fonts(cx);
     if let Some(dir) = coordinator.config().data_dir.as_deref() {
         crate::symbols::warm_from_last_launch(dir);
