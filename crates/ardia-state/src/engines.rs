@@ -269,7 +269,7 @@ pub fn driven_by_chrome(state: &BrowserState, tab: &Tab, depth: usize) -> bool {
 fn engine_of(state: &BrowserState, tab: &Tab, depth: usize) -> PageEngine {
     let settings = &state.settings;
     let url = page_url(tab);
-    if needs_chromium(url) {
+    if tab.container_id.is_some() || needs_chromium(url) {
         return PageEngine::Chromium;
     }
     let only = single_engine(settings);

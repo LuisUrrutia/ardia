@@ -286,3 +286,24 @@ fn a_container_from_another_profile_cannot_be_applied_to_a_tab() {
     });
     assert!(matches!(result, Err(ActionError::NoContainer(_))));
 }
+
+#[test]
+fn a_container_tab_stays_on_chromium_even_when_webkit_is_the_only_engine() {
+    use ardia_state::engines::tab_engine;
+    use ardia_state::model::PageEngine;
+    let mut w = World::new();
+    let window = w.open();
+    let home = w.default_profile();
+    let work = first_container(&w, &home, "Work");
+    w.act(Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("engineMode", "webkit"),
+        from_sync: false,
+    });
+    let tab = w.open_tab(&window, "https://mail.example/");
+    assert_eq!(tab_engine(&w.state, tab.as_str()), PageEngine::Webkit);
+    w.act(Action::MoveTabToContainer {
+        tab: tab.clone(),
+        container: Some(work),
+    });
+    assert_eq!(tab_engine(&w.state, tab.as_str()), PageEngine::Chromium);
+}
