@@ -233,7 +233,6 @@ static RENDERERS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 fn work(inbox: std::sync::mpsc::Receiver<Job>) {
     #[cfg(test)]
     RENDERERS_MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    metal::finish_the_gpu_frame_before_exit();
     let renderer = metal::Renderer::new();
     for job in inbox {
         match &renderer {
@@ -289,7 +288,7 @@ mod metal {
         }
     }
 
-    pub(super) fn finish_the_gpu_frame_before_exit() {
+    fn finish_the_gpu_frame_before_exit() {
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         REGISTERED.call_once(|| unsafe {
             libc::atexit(hold_the_gpu_through_exit);
@@ -348,6 +347,7 @@ mod metal {
 
     impl Renderer {
         pub(super) fn new() -> Option<Self> {
+            finish_the_gpu_frame_before_exit();
             let device = MTLCreateSystemDefaultDevice()?;
             let queue = device.newCommandQueue()?;
             let library = device
