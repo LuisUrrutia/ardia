@@ -306,10 +306,8 @@ export function reopenLastClosed(data: TabsData, now: number, only?: number): { 
   if (!group || (only !== undefined && !isLastClosed(data, only))) return { change: unchanged(data), reopened: [] };
   let next: TabsData = { ...data, undo: data.undo.slice(0, -1) };
   const reopened: BrowserTab[] = [];
-  let selection: string | null = null;
   const stamps = freshStamps(group, now);
   for (const closed of group.tabs) {
-    if (closed.wasSelected) selection = closed.tab.id;
     if (next.open.some((t) => t.id === closed.tab.id)) continue;
     const current = data.archive?.find((t) => t.id === closed.tab.id) ?? closed.tab;
     const clash = next.open.some((t) => t.position === closed.tab.position);
@@ -318,7 +316,7 @@ export function reopenLastClosed(data: TabsData, now: number, only?: number): { 
     next = { ...unarchive(next, [tab]), open: insertSorted(next.open, tab) };
     reopened.push(tab);
   }
-  const target = selection ?? mostRecent(reopened)?.id ?? null;
+  const target = [...stamps.keys()].at(-1) ?? null;
   const selected = target ? selectTab(next, target, now) : unchanged(next);
   const open = selected.data.open.map((tab) => {
     const lastActive = stamps.get(tab.id);
