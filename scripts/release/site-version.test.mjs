@@ -99,3 +99,21 @@ test("the site builds its Windows links from release.json's windows version", ()
     assert.ok(source.includes(`\${DOWNLOADS}/v\${WINDOWS_VERSION}/Ardia-\${WINDOWS_VERSION}-windows-${cpu}-setup.exe`), cpu);
   }
 });
+
+const hardCodedWindowsNightly = {
+  "apps/site/src/components/DownloadButton.astro": [/meta: "Nightly/, /pc \|\| nightly/],
+  "apps/site/src/components/Header.astro": [/version: "nightly"/, /windows-only"><span>Nightly/],
+  "apps/site/src/components/PcNote.astro": [/"data-track-(?:version|channel)": "nightly"/, /A nightly, and not signed yet/],
+  "apps/site/src/pages/downloads.astro": [/data-track-(?:version|channel)="nightly"/, /version-badge">Nightly</],
+};
+
+test("a stable Windows release is not shown or reported as a nightly", () => {
+  const release = readFileSync(join(root, "apps/site/src/data/release.ts"), "utf8");
+  assert.ok(release.includes('export const WINDOWS_NIGHTLY = WINDOWS_VERSION.includes("-nightly.");'));
+  for (const [file, patterns] of Object.entries(hardCodedWindowsNightly)) {
+    const page = readFileSync(join(root, file), "utf8");
+    const source = file.endsWith("downloads.astro") ? page.slice(page.indexOf('data-platform="windows"'), page.indexOf('data-platform="linux"')) : page;
+    assert.ok(source.includes("WINDOWS_NIGHTLY") || source.includes("WINDOWS_VERSION"), `${file} must follow the Windows version`);
+    for (const pattern of patterns) assert.doesNotMatch(source, pattern, `${file} hard-codes the Windows nightly channel`);
+  }
+});
