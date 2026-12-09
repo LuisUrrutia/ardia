@@ -26,6 +26,7 @@ pub const SWITCHER_ICON_CELL: f32 = 26.0;
 pub const SWITCHER_ICON: f32 = 11.0;
 pub const FOOTER_BOTTOM_GAP: f32 = 3.0;
 pub const DOT_TOOLTIP_LIFT: f32 = 18.25;
+pub const DOT_TOOLTIP_WIDTH: f32 = 280.0;
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
 pub const DOT_DRAG_START: f32 = 4.0;
@@ -307,14 +308,25 @@ fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyE
     let total = delay + TOOLTIP_FADE.as_secs_f32();
     div()
         .absolute()
-        .left(px(cell / 2.0 - 140.0))
-        .w(px(280.0))
+        .left(px(cell / 2.0 - DOT_TOOLTIP_WIDTH / 2.0))
+        .w(px(DOT_TOOLTIP_WIDTH))
         .bottom(px(sidebar::SWITCHER_BAND_HEIGHT / 2.0 + DOT_TOOLTIP_LIFT))
         .flex()
         .justify_center()
-        .child(crate::primitives::controls::tooltip_above_plate_raw(
-            name, &p,
-        ))
+        .child(
+            crate::primitives::controls::tooltip_above_plate_raw(name.clone(), &p)
+                .relative()
+                .children(crate::sidebar::paint_log::probe(|| {
+                    crate::sidebar::paint_log::Probe {
+                        mark: crate::sidebar::paint_log::Mark::ProfileTooltip,
+                        key: name.clone(),
+                        text: name,
+                        icon: false,
+                        active: false,
+                        stand_in: false,
+                    }
+                })),
+        )
         .with_animation(
             ElementId::Name(SharedString::from(key)),
             Animation::new(Duration::from_secs_f32(total)),
@@ -754,6 +766,9 @@ pub fn footer_height(c: &Chrome) -> f32 {
     stock_height(c) + plugin_band(c)
 }
 
+pub const TIP_ROOM_ABOVE: f32 = 2.0 * sidebar::FOOTER_HEIGHT;
+pub const TIP_ROOM_ASIDE: f32 = DOT_TOOLTIP_WIDTH / 2.0;
+
 pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
     let band = plugin_band(c);
     if band <= 0.0 {
@@ -762,20 +777,26 @@ pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
     let stock = stock_footer(c, position);
     Some(
         div()
-            .debug_selector(|| "sidebar-footer-slot".into())
             .flex_none()
-            .flex()
-            .flex_col()
-            .mx(px(-sidebar::INSET))
-            .px(px(sidebar::INSET))
-            .h(px(stock_height(c) + band))
+            .mt(px(-TIP_ROOM_ABOVE))
+            .pt(px(TIP_ROOM_ABOVE))
+            .mx(px(-(sidebar::INSET + TIP_ROOM_ASIDE)))
+            .px(px(TIP_ROOM_ASIDE))
             .overflow_hidden()
-            .child(crate::chrome_slots::compose(
-                SlotId::SidebarFooter,
-                c.window.id.as_str(),
-                c.active.map(|tab| tab.id.as_str()),
-                || stock.unwrap_or_else(|| div().into_any_element()),
-            ))
+            .child(
+                div()
+                    .debug_selector(|| "sidebar-footer-slot".into())
+                    .flex()
+                    .flex_col()
+                    .px(px(sidebar::INSET))
+                    .h(px(stock_height(c) + band))
+                    .child(crate::chrome_slots::compose(
+                        SlotId::SidebarFooter,
+                        c.window.id.as_str(),
+                        c.active.map(|tab| tab.id.as_str()),
+                        || stock.unwrap_or_else(|| div().into_any_element()),
+                    )),
+            )
             .into_any_element(),
     )
 }

@@ -2885,3 +2885,71 @@ fn a_sidebar_footer_replacement_takes_the_stock_footer_as_its_inner(cx: &mut Tes
     opened.settle(cx);
     assert!(opened.bounds(cx, "plugin-footer-shell").is_none());
 }
+
+fn a_long_named_second_profile(host: &MockUiHost) {
+    host.dispatch(Action::CreateProfile {
+        name: "Quarterly Planning Workspace".into(),
+        color: None,
+        icon: None,
+    });
+}
+
+fn footer_note(
+    cx: &mut TestAppContext,
+    mode: Composition,
+    height: f32,
+) -> chrome_slots::SlotHandle {
+    cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "footer-note",
+                SlotId::SidebarFooter,
+                mode,
+                cx.new(|_| FooterNote { height }).into(),
+            ),
+            cx,
+        )
+    })
+}
+
+#[gpui::test]
+fn the_profile_name_tooltip_is_not_clipped_by_a_sidebar_footer_view(cx: &mut TestAppContext) {
+    use ardia_ui::sidebar::paint_log::{self, Mark};
+    let opened = Opened::open(cx, a_long_named_second_profile);
+    let mount = footer_note(cx, Composition::Append, 24.0);
+    opened.settle(cx);
+    let switcher = opened
+        .bounds(cx, "sidebar-footer")
+        .expect("two profiles show the switcher");
+    let other = opened.state().profile_order[1].clone();
+    let dot = opened
+        .bounds(cx, &format!("profile-dot:{other}"))
+        .expect("the other profile's dot");
+    paint_log::record(true);
+    opened
+        .visual(cx)
+        .simulate_mouse_move(dot.center(), None, Modifiers::none());
+    opened.settle(cx);
+    let painted = paint_log::take();
+    paint_log::record(false);
+    let tip = painted
+        .iter()
+        .rev()
+        .find(|painted| painted.mark == Mark::ProfileTooltip)
+        .expect("hovering a dot paints its profile name");
+    assert!(
+        tip.bounds.top() < switcher.top(),
+        "the name rises above the switcher: {:?} over {switcher:?}",
+        tip.bounds
+    );
+    let viewport = opened.visual(cx).update(|window, _| window.viewport_size());
+    let window_rect = Bounds::new(point(px(0.0), px(0.0)), viewport);
+    assert_eq!(
+        tip.clip.intersect(&tip.bounds),
+        window_rect.intersect(&tip.bounds),
+        "only the window edge may cut the name, clip {:?}",
+        tip.clip
+    );
+    cx.update(|cx| assert!(mount.dispose(cx)));
+    opened.settle(cx);
+}

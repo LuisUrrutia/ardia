@@ -109,7 +109,8 @@ window today:
   Arc address field. While a contribution is shown, the footer grows by one 41 pt band and the tab
   list shrinks to match. `prepend` and `append` views sit above or below the profile switcher,
   `wrap` and `replace` get the stock footer as their inner element, and anything taller than the
-  footer is clipped. With no contribution the footer is unchanged.
+  footer is clipped, while the profile switcher's name tooltips still draw whole above it. With no
+  contribution the footer is unchanged.
 - `sidebar.root` and `tabStrip.root`, as `NativeSlot` portals inside a replaced `window.root`.
 
 The other declared slots are accepted but not rendered yet (#8079).
