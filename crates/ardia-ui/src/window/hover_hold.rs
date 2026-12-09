@@ -201,11 +201,11 @@ pub fn address_field_hovered(c: &Chrome) -> bool {
     c.ui.url_hover || address_field_held(c)
 }
 
-pub fn native_menu_opened() {
+fn native_menu_opened() {
     NATIVE_MENUS.with(|n| n.set(n.get() + 1));
 }
 
-pub fn native_menu_closed() {
+fn native_menu_closed() {
     NATIVE_MENUS.with(|n| n.set(n.get().saturating_sub(1)));
 }
 
@@ -266,9 +266,14 @@ pub fn holders_of(c: &Chrome) -> Holders {
     }
 }
 
-pub fn note(c: &Chrome) {
+pub fn note(c: &Chrome) -> bool {
     let held = holders_of(c).hold_hover();
-    HELD.with(|h| h.borrow_mut().insert(c.window.id.as_str().to_owned(), held));
+    let prev = HELD.with(|h| {
+        h.borrow_mut()
+            .insert(c.window.id.as_str().to_owned(), held)
+            .unwrap_or(false)
+    });
+    !prev && held
 }
 
 pub fn set(window: &str, held: bool) {
