@@ -432,6 +432,81 @@ fn the_keyboard_reaches_every_chip_and_stack_row_and_enter_or_space_switches(
     crate::sidebar::motion_clock::run_freely();
 }
 
+fn wait_past_collapse(browser: &Browser, cx: &mut TestAppContext) {
+    for _ in 0..4 {
+        crate::sidebar::motion_clock::advance(Duration::from_millis(200));
+        browser.redraw(cx);
+    }
+}
+
+fn stays_open(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser.bounds(cx, "sidebar-player-stack-0").is_some()
+        && near(
+            height(browser.bounds(cx, "sidebar-player").expect("card")),
+            EXPANDED_HEIGHT,
+        )
+}
+
+#[gpui::test]
+fn a_focused_stack_row_holds_the_card_open_until_focus_leaves(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    playing_in_background(cx, &browser, 2, |_| None);
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    let card = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, card.center());
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-stack-0"),
+        "focus order reaches a stack row on the open card"
+    );
+
+    press(&browser, cx, "shift");
+    wait_past_collapse(&browser, cx);
+    assert!(
+        stays_open(&browser, cx),
+        "keyboard input drops the pointer hover, but the focused row keeps the stack open"
+    );
+
+    let order = primary(&browser);
+    press(&browser, cx, "enter");
+    assert_eq!(
+        primary(&browser)[0],
+        order[1],
+        "Enter on the held row switches"
+    );
+    wait_past_collapse(&browser, cx);
+    assert!(
+        stays_open(&browser, cx),
+        "the row keeps focus after a switch"
+    );
+    press(&browser, cx, "space");
+    assert_eq!(
+        primary(&browser)[0],
+        order[0],
+        "Space on the held row switches back"
+    );
+
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    wait_past_collapse(&browser, cx);
+    assert!(
+        browser.bounds(cx, "sidebar-player-stack-0").is_none(),
+        "once focus leaves, the stack folds away"
+    );
+    assert!(near(
+        height(browser.bounds(cx, "sidebar-player").expect("card")),
+        ROW_HEIGHT
+    ));
+    crate::sidebar::motion_clock::run_freely();
+}
+
 #[gpui::test]
 fn every_session_can_be_reached_from_the_open_card(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::step_by_hand();

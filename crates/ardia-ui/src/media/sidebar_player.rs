@@ -71,6 +71,7 @@ const SWITCH_FROM: f32 = 0.4;
 pub struct Motion {
     hovered: bool,
     trailing_hovered: bool,
+    held_rows: u8,
     expanded: bool,
     slot_expanded: bool,
     collapse_from: Option<Instant>,
@@ -91,6 +92,7 @@ impl Default for Motion {
         Motion {
             hovered: false,
             trailing_hovered: false,
+            held_rows: 0,
             expanded: false,
             slot_expanded: false,
             collapse_from: None,
@@ -256,6 +258,30 @@ impl Motion {
 
     pub fn set_trailing_hovered(&mut self, hovered: bool) {
         self.trailing_hovered = hovered;
+    }
+
+    pub fn hold_row(&mut self, index: usize, focused: bool) -> bool {
+        let bit = u32::try_from(index)
+            .ok()
+            .and_then(|shift| 1u8.checked_shl(shift))
+            .unwrap_or(0);
+        let before = self.held_rows;
+        if focused {
+            self.held_rows |= bit;
+        } else {
+            self.held_rows &= !bit;
+        }
+        before != self.held_rows
+    }
+
+    pub fn keep_rows(&mut self, rows: usize) {
+        for index in rows..u8::BITS as usize {
+            self.hold_row(index, false);
+        }
+    }
+
+    pub fn row_focused(&self) -> bool {
+        self.held_rows != 0
     }
 }
 
@@ -746,12 +772,19 @@ struct KeyboardSwitch {
     enabled: bool,
     corner: f32,
     ring: Hsla,
+    holds: Option<(String, usize)>,
 }
 
 impl RenderOnce for KeyboardSwitch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = keyboard_focus(&self.id, self.enabled, window, cx);
-        let ringed = self.enabled && focus.is_focused(window);
+        let focused = focus.is_focused(window);
+        if let Some((motion_key, index)) = &self.holds
+            && with_motion(motion_key, |m| m.hold_row(*index, focused))
+        {
+            window.request_animation_frame();
+        }
+        let ringed = self.enabled && focused;
         keyboard_only(self.element, &focus).when(ringed, |this| {
             this.child(focus_ring(self.ring, self.corner, false))
         })
@@ -764,6 +797,7 @@ fn keyboard_switch(
     element: gpui::Stateful<gpui::Div>,
     enabled: bool,
     corner: f32,
+    holds: Option<(String, usize)>,
 ) -> AnyElement {
     KeyboardSwitch {
         id,
@@ -771,6 +805,7 @@ fn keyboard_switch(
         enabled,
         corner,
         ring: c.p.form_accent,
+        holds,
     }
     .into_any_element()
 }
@@ -823,7 +858,7 @@ fn chip(
                     run(window, cx);
                 })
         });
-    keyboard_switch(c, id, element, enabled, CHIP / 2.0)
+    keyboard_switch(c, id, element, enabled, CHIP / 2.0, None)
 }
 
 fn overflow_chip(
@@ -878,7 +913,7 @@ fn overflow_chip(
                     run(window, cx);
                 })
         });
-    keyboard_switch(c, id, element, enabled, CHIP / 2.0)
+    keyboard_switch(c, id, element, enabled, CHIP / 2.0, None)
 }
 
 fn state_glyph(c: &Chrome, tab: &Tab, session: &Session) -> AnyElement {
@@ -986,7 +1021,14 @@ fn stack_row(
                     run(window, cx);
                 })
         });
-    keyboard_switch(c, id, element, enabled, radius::panel())
+    keyboard_switch(
+        c,
+        id,
+        element,
+        enabled,
+        radius::panel(),
+        Some((motion_key.to_owned(), index)),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1467,7 +1509,7 @@ struct Stepped {
 fn stepped(key: &str, motion_key: &str, now: Instant) -> Stepped {
     let seeking = seek_dragging(&format!("{key}:seek"));
     with_motion(motion_key, |m| {
-        let want = m.hovered || seeking;
+        let want = m.hovered || seeking || m.row_focused();
         m.step(want, now);
         Stepped {
             p: m.progress(now),
@@ -1492,13 +1534,14 @@ fn card(
     visible: bool,
 ) -> AnyElement {
     let now = crate::sidebar::motion_clock::now();
-    let step = stepped(key, &motion_key, now);
     let mut players = players.into_iter();
     let Some((tab_id, tab, session)) = players.next() else {
         return div().into_any_element();
     };
     let others: Vec<Player> = players.collect();
     let siblings = Siblings::of(others.len(), card_width(c));
+    with_motion(&motion_key, |m| m.keep_rows(siblings.stacked));
+    let step = stepped(key, &motion_key, now);
     let Stepped {
         p,
         pin,
@@ -1906,6 +1949,23 @@ mod tests {
             unpinned, 0.0,
             "the trailing control lets go at once, without the unpin fade"
         );
+    }
+
+    #[test]
+    fn a_focused_stack_row_is_held_until_it_blurs_or_its_row_goes_away() {
+        let mut m = Motion::default();
+        assert!(!m.row_focused());
+        assert!(m.hold_row(1, true));
+        assert!(!m.hold_row(1, true), "holding again changes nothing");
+        assert!(m.row_focused());
+        assert!(m.hold_row(1, false));
+        assert!(!m.row_focused(), "a blurred row lets the card collapse");
+        m.hold_row(2, true);
+        m.keep_rows(3);
+        assert!(m.row_focused(), "a row still shown keeps its hold");
+        m.keep_rows(2);
+        assert!(!m.row_focused(), "a row no longer shown drops its hold");
+        assert!(!m.hold_row(usize::MAX, true));
     }
 
     #[test]
