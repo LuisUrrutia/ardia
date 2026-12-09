@@ -4254,12 +4254,12 @@ impl AppCoordinator {
             let Some(engine) = me.engine() else {
                 return;
             };
-            let outcome = if let Some(container) = container {
+            let outcome = if let Some(container_id) = container.as_deref() {
                 match me.engine_profile(&profile) {
                     Some(engine_profile) => match engine
                         .clear_container(
                             engine_profile,
-                            &container,
+                            container_id,
                             &[ardia_engine::BrowsingDataKind::SiteData],
                             None,
                             Some(&origin),
@@ -4298,10 +4298,13 @@ impl AppCoordinator {
                 log::warn!("site data for {origin} was only partially cleared");
             }
             let now = me.store.snapshot();
-            let same = now
-                .tab(tab.as_str())
-                .and_then(|t| ardia_ui::content::toolbar_menus::site_origin(&t.url))
-                .is_some_and(|o| o == origin);
+            let same = now.tab(tab.as_str()).is_some_and(|t| {
+                let current_container = t.container_id.as_ref().map(ToString::to_string);
+                t.profile_id == profile
+                    && current_container.as_deref() == container.as_deref()
+                    && ardia_ui::content::toolbar_menus::site_origin(&t.url)
+                        .is_some_and(|current_origin| current_origin == origin)
+            });
             if same {
                 if outcome.is_some() {
                     me.reload(tab.clone(), false);
