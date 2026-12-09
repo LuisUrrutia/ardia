@@ -267,7 +267,7 @@ pub fn load_direct(home: &Path) -> Result<SafariData, String> {
     match bookmarks(&bookmarks_file) {
         Ok(tree) => out.bookmarks = Some(tree),
         Err(problem) => {
-            if std::fs::symlink_metadata(&bookmarks_file).is_ok() {
+            if !super::confirmed_absent(&bookmarks_file) {
                 out.bookmarks_problem = Some(problem.clone());
             }
             out.warnings.push(problem);
@@ -454,6 +454,11 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
     Ok(out)
 }
 
+fn unread_bookmarks_problem(file_name: &str, error: &std::io::Error) -> Option<String> {
+    (names_bookmarks(file_name) && error.kind() != std::io::ErrorKind::NotFound)
+        .then(|| format!("Couldn't read {file_name}: {error}"))
+}
+
 pub fn load_export(path: &Path) -> Result<SafariData, String> {
     let name = path
         .file_name()
@@ -481,11 +486,11 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
                     let file_name = entry.file_name().to_string_lossy().into_owned();
                     match std::fs::read(&file) {
                         Ok(bytes) => files.push((file_name, bytes)),
-                        Err(e) if names_bookmarks(&file_name) => {
-                            unread_bookmarks
-                                .get_or_insert_with(|| format!("Couldn't read {file_name}: {e}"));
+                        Err(e) => {
+                            if let Some(problem) = unread_bookmarks_problem(&file_name, &e) {
+                                unread_bookmarks.get_or_insert(problem);
+                            }
                         }
-                        Err(_) => {}
                     }
                 }
             }
@@ -507,8 +512,10 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
         }
     }
     let mut data = parse_export(files)?;
-    if data.bookmarks.is_none() && data.bookmarks_problem.is_none() {
-        data.bookmarks_problem = unread_bookmarks;
+    if let Some(problem) = unread_bookmarks {
+        data.bookmarks = None;
+        data.warnings.push(problem.clone());
+        data.bookmarks_problem = Some(problem);
     }
     Ok(data)
 }
@@ -649,6 +656,7 @@ mod tests {
         std::fs::write(&file, b"<!DOCTYPE NETSCAPE-Bookmark-file-1>").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read(&file).is_ok() {
+            eprintln!("skipped: a file stays readable with no permissions (running as root?)");
             return;
         }
         let data = load_export(dir.path()).unwrap();
@@ -656,6 +664,45 @@ mod tests {
         assert!(data.bookmarks_problem.is_some());
         std::fs::remove_file(&file).unwrap();
         let data = load_export(dir.path()).unwrap();
+        assert!(data.bookmarks_problem.is_none());
+    }
+
+    #[test]
+    fn a_bookmarks_file_gone_mid_read_is_no_problem_but_an_unreadable_one_is() {
+        let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(unread_bookmarks_problem("Bookmarks.html", &gone), None);
+        assert!(unread_bookmarks_problem("Bookmarks.html", &denied).is_some());
+        assert_eq!(unread_bookmarks_problem("Passwords.csv", &denied), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_bookmarks_file_fails_beside_one_that_loads() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Bookmarks-Personal.html"),
+            b"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>",
+        )
+        .unwrap();
+        let work = dir.path().join("Bookmarks-Work.html");
+        std::fs::write(&work, b"<!DOCTYPE NETSCAPE-Bookmark-file-1>").unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&work).is_ok() {
+            eprintln!("skipped: a file stays readable with no permissions (running as root?)");
+            return;
+        }
+        let data = load_export(dir.path()).unwrap();
+        assert!(data.bookmarks.is_none());
+        assert!(
+            data.bookmarks_problem
+                .as_deref()
+                .is_some_and(|p| p.contains("Bookmarks-Work.html"))
+        );
+        std::fs::remove_file(&work).unwrap();
+        let data = load_export(dir.path()).unwrap();
+        assert!(data.bookmarks.is_some_and(|b| b.link_count() == 1));
         assert!(data.bookmarks_problem.is_none());
     }
 

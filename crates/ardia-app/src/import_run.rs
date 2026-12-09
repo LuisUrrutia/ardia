@@ -641,7 +641,7 @@ fn read_arc_extras(
     if wants(plan, "linkRules") {
         let file = folder.join(arc_extras::ROUTING_FILE);
         read.arc_routing = if_present(
-            || std::fs::symlink_metadata(&file).is_ok(),
+            || !crate::import_readers::confirmed_absent(&file),
             || {
                 arc_sidebar::bounded_read(&file, &folder, arc_extras::ROUTING_BYTES)
                     .ok_or_else(|| "No readable Arc Air Traffic Control rules".to_owned())
@@ -4220,6 +4220,142 @@ mod tests {
             assert!(matches!(stage.state, StageState::Failed(_)), "{kind} fails");
             assert!(stage.done > 0, "the other profile's {kind} still land");
         }
+    }
+
+    #[cfg(unix)]
+    fn locked(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = std::fs::read_dir(dir).is_err();
+        if !shut {
+            eprintln!(
+                "skipped: {} stays readable with no permissions (running as root?)",
+                dir.display()
+            );
+        }
+        shut
+    }
+
+    #[cfg(unix)]
+    fn unlock(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_confirmed_missing_file_counts_as_absent() {
+        let root = tempfile::tempdir().unwrap();
+        let shut = root.path().join("shut");
+        std::fs::create_dir_all(&shut).unwrap();
+        std::fs::write(shut.join("Bookmarks"), b"{}").unwrap();
+        assert!(crate::import_readers::confirmed_absent(
+            &root.path().join("missing")
+        ));
+        assert!(!crate::import_readers::confirmed_absent(
+            &shut.join("Bookmarks")
+        ));
+        if !locked(&shut) {
+            unlock(&shut);
+            return;
+        }
+        let unreadable = !crate::import_readers::confirmed_absent(&shut.join("Bookmarks"));
+        unlock(&shut);
+        assert!(unreadable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn arc_rules_that_cant_be_inspected_fail_instead_of_being_skipped() {
+        use crate::import_readers::arc_extras::ROUTING_FILE;
+        let root = tempfile::tempdir().unwrap();
+        let arc = root.path().join("Arc");
+        std::fs::create_dir_all(&arc).unwrap();
+        std::fs::copy(
+            fixture("home/Library/Application Support/Arc").join(ROUTING_FILE),
+            arc.join(ROUTING_FILE),
+        )
+        .unwrap();
+        let mut plan = arc_plan(&[]);
+        plan.profiles[0].path = arc.join("User Data/Default").display().to_string();
+        plan.kinds = vec!["linkRules".into()];
+        let mut found = ReadProfile::default();
+        read_arc_extras(&plan, None, None, &mut found);
+        assert!(found.arc_routing.as_ref().is_some_and(Result::is_ok));
+        if !locked(&arc) {
+            unlock(&arc);
+            return;
+        }
+        let mut locked_out = ReadProfile::default();
+        read_arc_extras(&plan, None, None, &mut locked_out);
+        unlock(&arc);
+        assert!(locked_out.arc_routing.as_ref().is_some_and(Result::is_err));
+        std::fs::remove_file(arc.join(ROUTING_FILE)).unwrap();
+        let mut gone = ReadProfile::default();
+        read_arc_extras(&plan, None, None, &mut gone);
+        assert!(gone.arc_routing.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_sessions_folder_fails_tabs_instead_of_skipping_them() {
+        let root = tempfile::tempdir().unwrap();
+        chrome_user_data(root.path(), true, 0);
+        let sessions = root.path().join("Default/Sessions");
+        if !locked(&sessions) {
+            unlock(&sessions);
+            return;
+        }
+        let chrome = crate::import::definition("chrome").unwrap();
+        let profiles = crate::import::chromium_profiles(chrome, root.path());
+        let listed = profiles[0].kinds.contains(&"tabs".to_owned());
+        let read = read_chrome(&chrome_plan_for(profiles, &["tabs"]));
+        unlock(&sessions);
+        assert!(listed);
+        let problem = read[0].tabs.as_ref().unwrap().as_ref().unwrap_err();
+        assert!(problem.contains("Sessions"), "{problem}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn web_data_that_cant_be_inspected_fails_autofill_instead_of_reading_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("Web Data"), b"").unwrap();
+        if !locked(&profile) {
+            unlock(&profile);
+            return;
+        }
+        let has = crate::import::chromium_has(&profile, "autofill");
+        let loaded =
+            crate::import_readers::chromium_autofill::load(&profile, None, &AtomicBool::new(false));
+        unlock(&profile);
+        assert!(has);
+        let problem = loaded.err().unwrap();
+        assert_ne!(
+            problem,
+            crate::import_readers::chromium_autofill::NO_AUTOFILL
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_firefox_session_store_fails_tabs_instead_of_skipping_them() {
+        let profile = tempfile::tempdir().unwrap();
+        let backups = profile.path().join("sessionstore-backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        std::fs::write(backups.join("recovery.jsonlz4"), b"").unwrap();
+        if !locked(&backups) {
+            unlock(&backups);
+            return;
+        }
+        let has = crate::import::firefox_has(profile.path(), "tabs");
+        let loaded = crate::import_readers::firefox::load_session(profile.path());
+        unlock(&backups);
+        assert!(has);
+        let problem = loaded.err().unwrap();
+        assert!(problem.contains("sessionstore-backups"), "{problem}");
     }
 
     #[test]

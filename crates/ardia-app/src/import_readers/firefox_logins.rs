@@ -360,7 +360,10 @@ pub fn logins_database(
 ) -> Result<StoredLogins, String> {
     let db = Snapshot::copying(database)?;
     if !db.table_exists("loginsL") {
-        return Err("logins.db has no logins".into());
+        return Ok(StoredLogins {
+            credentials: Vec::new(),
+            guids: std::collections::HashSet::new(),
+        });
     }
     let mut guids = std::collections::HashSet::new();
     for table in ["loginsL", "loginsM"] {
@@ -382,7 +385,10 @@ pub fn logins_database(
     } else {
         String::new()
     };
-    let mut sealed = Vec::new();
+    let mut key = Some(key);
+    let mut opened: Option<Bytes> = None;
+    let mut key_problem = None;
+    let mut out = Vec::new();
     db.query(
         &format!("SELECT {columns} FROM loginsL WHERE is_deleted = 0{mirror}"),
         |row| {
@@ -392,43 +398,57 @@ pub fn logins_database(
             let Some(fields) = row.text("secFields") else {
                 return true;
             };
-            sealed.push((origin, row.text("formActionOrigin"), fields));
+            if opened.is_none() {
+                match key.take().map(|key| key()) {
+                    Some(Ok(found)) => opened = Some(found),
+                    Some(Err(problem)) => {
+                        key_problem = Some(problem);
+                        return false;
+                    }
+                    None => return false,
+                }
+            }
+            if let Some(key) = &opened
+                && let Some(credential) =
+                    stored_credential(origin, row.text("formActionOrigin"), &fields, key)
+            {
+                out.push(credential);
+            }
             true
         },
     )?;
-    if sealed.is_empty() {
-        return Ok(StoredLogins {
-            credentials: Vec::new(),
-            guids,
-        });
+    if let Some(problem) = key_problem {
+        return Err(problem);
     }
-    let key = key()?;
-    let out = sealed
-        .into_iter()
-        .filter_map(|(origin, action, fields)| {
-            let fields = decrypt_jwe(&fields, &key)?;
-            let secure = serde_json::from_slice::<Value>(&fields).ok()?;
-            let password = secure
-                .get("p")
-                .and_then(Value::as_str)
-                .filter(|p| !p.is_empty())?;
-            Some(Credential {
-                url: action
-                    .filter(|u| !u.is_empty())
-                    .unwrap_or_else(|| origin.clone()),
-                username: secure
-                    .get("u")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                password: Zeroizing::new(password.to_owned()),
-                realm: Some(origin),
-            })
-        })
-        .collect();
     Ok(StoredLogins {
         credentials: out,
         guids,
+    })
+}
+
+fn stored_credential(
+    origin: String,
+    action: Option<String>,
+    sealed: &str,
+    key: &[u8],
+) -> Option<Credential> {
+    let fields = decrypt_jwe(sealed, key)?;
+    let secure = serde_json::from_slice::<Value>(&fields).ok()?;
+    let password = secure
+        .get("p")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())?;
+    Some(Credential {
+        url: action
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| origin.clone()),
+        username: secure
+            .get("u")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        password: Zeroizing::new(password.to_owned()),
+        realm: Some(origin),
     })
 }
 
@@ -528,7 +548,13 @@ pub fn logins(profile: &Path, primary_password: &str) -> Result<Vec<Credential>,
         json_entries(&data, || key_for(None))
     };
     let Some(stored) = stored else {
-        return read_json().map(|entries| entries.into_iter().map(|(_, c)| c).collect());
+        let entries = read_json()?;
+        if let Some(problem) = database_failure
+            && entries.is_empty()
+        {
+            return Err(problem);
+        }
+        return Ok(entries.into_iter().map(|(_, c)| c).collect());
     };
     let entries = match read_json() {
         Ok(entries) => entries,
@@ -792,6 +818,50 @@ mod tests {
         )
         .unwrap();
         assert!(logins(dir.path(), "").unwrap().is_empty());
+    }
+
+    #[test]
+    fn logins_db_asks_for_its_key_once_and_only_when_a_row_needs_it() {
+        let asked = std::cell::Cell::new(0);
+        let key4 = zen_main().join("key4.db");
+        let found = logins_database(&zen_main().join("logins.db"), || {
+            asked.set(asked.get() + 1);
+            master_key_for(&key4, "", Some(LOGINS_DATABASE_LABEL))
+        })
+        .unwrap();
+        assert_eq!(asked.get(), 1);
+        assert!(!found.credentials.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        empty_logins_db(dir.path());
+        let none = logins_database(&dir.path().join("logins.db"), || {
+            asked.set(asked.get() + 1);
+            Err("no key".to_owned())
+        })
+        .unwrap();
+        assert_eq!(asked.get(), 1);
+        assert!(none.credentials.is_empty());
+    }
+
+    #[test]
+    fn a_logins_db_without_a_logins_table_holds_no_logins() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::import_readers::sqlite::write_database(
+            &dir.path().join("logins.db"),
+            "CREATE TABLE meta (key TEXT, value TEXT);",
+        );
+        std::fs::write(dir.path().join("logins.json"), r#"{"logins":[]}"#).unwrap();
+        assert!(logins(dir.path(), "").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_logins_db_without_its_key_still_fails_beside_an_empty_logins_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(zen_main().join("logins.db"), dir.path().join("logins.db")).unwrap();
+        std::fs::write(dir.path().join("logins.json"), r#"{"logins":[]}"#).unwrap();
+        assert_eq!(
+            logins(dir.path(), "").err().as_deref(),
+            Some("This profile has no key4.db")
+        );
     }
 
     #[test]

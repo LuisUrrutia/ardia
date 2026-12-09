@@ -773,11 +773,15 @@ pub fn firefox_reads(dir: &Path, kind: &str) -> bool {
 }
 
 pub fn chromium_has(dir: &Path, kind: &str) -> bool {
-    let has = |names: &[&str]| names.iter().any(|n| dir.join(n).exists());
+    use crate::import_readers::{chromium_sessions, confirmed_absent};
+    let has = |names: &[&str]| names.iter().any(|n| !confirmed_absent(&dir.join(n)));
     match kind {
         "bookmarks" => has(&["Bookmarks", "AccountBookmarks"]),
         "history" => has(&["History"]),
-        "tabs" => crate::import_readers::chromium_sessions::latest_file(dir).is_some(),
+        "tabs" => {
+            chromium_sessions::latest_file(dir).is_some()
+                || chromium_sessions::session_folder_problem(dir).is_some()
+        }
         "passwords" => has(&["Login Data", "Login Data For Account"]),
         "cookies" => has(&["Network/Cookies", "Cookies"]),
         "autofill" => has(&["Web Data"]),
@@ -805,10 +809,11 @@ fn chromium_kinds(dir: &Path, arc: bool) -> Vec<String> {
 }
 
 pub fn firefox_has(dir: &Path, kind: &str) -> bool {
-    let has = |name: &str| dir.join(name).exists();
+    use crate::import_readers::{confirmed_absent, firefox};
+    let has = |name: &str| !confirmed_absent(&dir.join(name));
     match kind {
         "bookmarks" | "history" => has("places.sqlite"),
-        "tabs" => crate::import_readers::firefox::session_file(dir).is_some(),
+        "tabs" => firefox::session_file(dir).is_some() || firefox::session_problem(dir).is_some(),
         "passwords" => has("logins.json") || has("logins.db"),
         "cookies" => has("cookies.sqlite"),
         _ => false,
