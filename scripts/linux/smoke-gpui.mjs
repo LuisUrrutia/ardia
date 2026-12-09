@@ -1245,6 +1245,14 @@ export function mp4Verdict(path) {
   return { ok: true, size, atoms: types };
 }
 
+export function within(promise, ms) {
+  let timer;
+  const expired = new Promise((settle) => {
+    timer = setTimeout(settle, ms);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
 function logTail(path) {
   try {
     const tail = readFileSync(path, "utf8").trim().split(/\r?\n/).filter(Boolean).slice(-3).join(" | ");
@@ -1281,15 +1289,15 @@ export async function startRecorder({ tool, args, env, file, log, settleMs = REC
     (stopping ??= (async () => {
       if (exitInfo) return { early: true, why: describe() };
       proc.kill("SIGINT");
-      await Promise.race([ended, waitTick(graceMs)]);
+      await within(ended, graceMs);
       if (exitInfo) return { early: false, killed: false };
       proc.kill("SIGKILL");
-      await Promise.race([ended, waitTick(5_000)]);
+      await within(ended, 5_000);
       return { early: false, killed: true };
     })());
   const recording = { name, file, log, stop };
   onSpawn(recording);
-  await Promise.race([ended, waitTick(settleMs)]);
+  await within(ended, settleMs);
   if (exitInfo && !stopping) throw new Error(`recording: ${name} stopped before it started recording (${describe()})${logTail(log)}`);
   return recording;
 }

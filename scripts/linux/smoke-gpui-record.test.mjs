@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECORDER_LOG, XVFB_ARGS, XVFB_SCREEN, clientEnv, finishRecording, mp4Verdict, onPath, parseArgs, recorderCommand, recordingSlot, runSmoke, startRecorder, startSway } from "./smoke-gpui.mjs";
+import { RECORDER_LOG, XVFB_ARGS, XVFB_SCREEN, clientEnv, finishRecording, mp4Verdict, onPath, parseArgs, recorderCommand, recordingSlot, runSmoke, startRecorder, startSway, within } from "./smoke-gpui.mjs";
 import { alive, blankScreen, fakeApp, makeTempDir, paintedScreen, script, waylandApp, waylandOptions, withEnv } from "./smoke-gpui-fixtures.mjs";
 
 function smokeApp(dir) {
@@ -258,8 +258,8 @@ test("SIGTERM to the smoke mid-run still stops the recorder with SIGINT and keep
 });
 
 const installed = (...tools) => tools.every((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0);
-const REAL_RECORDER = installed("xvfb-run", "ffmpeg");
-const REAL_WF_RECORDER = installed("sway", "swaymsg", "wf-recorder");
+const REAL_RECORDER = installed("xvfb-run", "ffmpeg", "ffprobe");
+const REAL_WF_RECORDER = installed("sway", "swaymsg", "wf-recorder", "ffprobe");
 
 async function film(file, ms) {
   const until = Date.now() + ms;
@@ -271,10 +271,11 @@ async function film(file, ms) {
 
 function probed(file) {
   const res = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,pix_fmt,r_frame_rate", "-of", "csv=p=0", file], { encoding: "utf8" });
-  return res.status === 0 ? res.stdout.trim() : null;
+  assert.equal(res.status, 0, `ffprobe could not read ${file}: ${res.stderr || res.error?.message}`);
+  return res.stdout.trim();
 }
 
-test("on a real Xvfb, ffmpeg films the display and SIGINT leaves an MP4 with its moov atom", { skip: !REAL_RECORDER && "needs xvfb-run and ffmpeg (the Linux workflow installs them)" }, async (t) => {
+test("on a real Xvfb, ffmpeg films the display and SIGINT leaves an MP4 with its moov atom", { skip: !REAL_RECORDER && "needs xvfb-run, ffmpeg and ffprobe (the Linux workflow installs them)" }, async (t) => {
   const dir = makeTempDir(t);
   const server = spawn("xvfb-run", ["-a", "-n", String(400 + (process.pid % 300)), "-s", XVFB_ARGS.at(-1), "sh", "-c", 'echo "$DISPLAY $XAUTHORITY"; exec sleep 60'], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
   t.after(() => {
@@ -296,11 +297,10 @@ test("on a real Xvfb, ffmpeg films the display and SIGINT leaves an MP4 with its
   const recording = await startRecorder({ tool, args, env: { ...process.env, DISPLAY: display, XAUTHORITY: xauthority }, file, log: join(dir, RECORDER_LOG) });
   await film(file, 1_500);
   assert.match(await finishRecording(recording, { strict: true }), /^PASS  recording: ffmpeg saved x11-smoke\.mp4 \(\d+ KB: ftyp, .*mdat.*moov/);
-  const seen = probed(file);
-  if (seen !== null) assert.equal(seen, "1280,1024,yuv420p,30/1");
+  assert.equal(probed(file), "1280,1024,yuv420p,30/1");
 });
 
-test("on a real headless sway, wf-recorder films the still output and exits promptly on SIGINT with a playable MP4", { skip: !REAL_WF_RECORDER && "needs sway, swaymsg and wf-recorder (the Linux workflow's Wayland smoke installs them)" }, async (t) => {
+test("on a real headless sway, wf-recorder films the still output and exits promptly on SIGINT with a playable MP4", { skip: !REAL_WF_RECORDER && "needs sway, swaymsg, wf-recorder and ffprobe (the Linux workflow installs them)" }, async (t) => {
   const dir = makeTempDir(t);
   const runtime = join(dir, "run");
   const sway = await startSway(runtime);
@@ -316,8 +316,7 @@ test("on a real headless sway, wf-recorder films the still output and exits prom
   const started = Date.now();
   assert.match(await finishRecording(recording, { strict: true }), /^PASS  recording: wf-recorder saved wayland-smoke\.mp4 \(\d+ KB: ftyp, .*mdat.*moov/);
   assert.ok(Date.now() - started < 5_000, `wf-recorder took ${Date.now() - started} ms to stop`);
-  const seen = probed(file);
-  if (seen !== null) assert.match(seen, /^1280,1024,yuvj?420p,30\/1$/);
+  assert.match(probed(file), /^1280,1024,yuvj?420p,30\/1$/);
 });
 
 test("a teardown settle while the strict settle before quit is still stopping the recorder waits for that stop, which only the strict caller reports", async () => {
@@ -384,4 +383,17 @@ net.createServer(() => {}).listen(path.join(process.env.ARDIA_DATA_DIR, "ArdiaCo
   const error = await runSmoke(options).then(() => null, (failure) => failure);
   assert.match(error?.message ?? "", /^Ardia exited early \(code=3, signal=null\) while waiting for the X display Ardia runs on, to record it$/);
   assert.equal(existsSync(join(dir, "ffmpeg.json")), false);
+});
+
+test("a recorder that stops at once leaves no stop or startup timer keeping the smoke's process alive", async (t) => {
+  const dir = makeTempDir(t);
+  const tool = fakeRecorder(dir);
+  const file = join(dir, "clip.mp4");
+  const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+  const before = timers();
+  const recording = await startRecorder({ tool, args: ["-f", file], env: process.env, file, log: join(dir, RECORDER_LOG), settleMs: 1_000 });
+  assert.equal(await finishRecording(recording, { strict: true, graceMs: 60_000 }), "PASS  recording: recorder saved clip.mp4 (1 KB: ftyp, mdat, moov)");
+  assert.equal(timers(), before);
+  assert.equal(await within(Promise.resolve("done"), 60_000), "done");
+  assert.equal(timers(), before);
 });
