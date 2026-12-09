@@ -27,7 +27,7 @@ function cacheEngine(cache, name, { key = name.slice(0, 12).padEnd(40, "0"), bin
   return join(dir, framework);
 }
 
-function fakeTree(t, { published = false } = {}) {
+function fakeTree(t, { published = false, listed = [] } = {}) {
   const work = mkdtempSync(join(tmpdir(), "gpui-engine-fallback-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const repo = join(work, "repo");
@@ -37,7 +37,8 @@ function fakeTree(t, { published = false } = {}) {
   mkdirSync(join(repo, "packages/ardiacore"), { recursive: true });
   copyFileSync(join(root, "scripts/build-gpui-macos.sh"), join(repo, "scripts/build-gpui-macos.sh"));
   copyFileSync(join(root, "scripts/lib/releases.sh"), join(repo, "scripts/lib/releases.sh"));
-  writeFileSync(join(repo, "packages/ardiacore/prebuilt-engines.tsv"), published ? `${requested}\tengine-${requested.slice(0, 12)}\t${"0".repeat(64)}\n` : "");
+  const rows = [...listed, ...(published ? [requested] : [])].map((key) => `${key}\tengine-${key.slice(0, 12)}\t${"0".repeat(64)}\n`);
+  writeFileSync(join(repo, "packages/ardiacore/prebuilt-engines.tsv"), `# key release sha256\n${rows.join("")}`);
   writeTool(join(repo, "engine/engine-key.sh"), `[[ " $* " == *" --paths "* ]] && { echo engine; exit 0; }\necho ${requested}`);
   writeTool(join(bin, "curl"), `printf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nexit 22`);
   writeTool(join(bin, "gh"), "exit 1");
@@ -83,6 +84,8 @@ const strictModes = [
   ["ARDIA_STRICT_ENGINE", [], { ARDIA_STRICT_ENGINE: "1" }],
   ["ARDIA_RELEASE", [], { ARDIA_RELEASE: "1" }],
   ["ARDIA_RELEASE_VERSION", [], { ARDIA_RELEASE_VERSION: "1.2.3" }],
+  ["--engine-commit", ["--engine-commit", "HEAD"], {}],
+  ["ARDIACORE_ENGINE_COMMIT", [], { ARDIACORE_ENGINE_COMMIT: "HEAD" }],
 ];
 
 test("a dev build whose engine key has no published engine bundles the newest complete cached engine for its CPU and says so", (t) => {
@@ -106,6 +109,18 @@ test("a dev build whose published engine can't be downloaded falls back to the c
   assert.equal(result.stdout.trim(), newest);
   assert.match(result.stderr, /couldn't download ArdiaCore-abcdef012345\.tar\.xz/);
   assert.match(result.stderr, /WARNING: bundling the cached engine 222222222222/);
+});
+
+test("the fallback prefers the newest cached engine the prebuilt table lists over one downloaded later", (t) => {
+  const listedKey = (name) => name.padEnd(40, "0");
+  const { cache, run } = fakeTree(t, {
+    listed: [listedKey("111111111111"), listedKey("777777777777"), listedKey("333333333333"), listedKey("888888888888")],
+  });
+  seedCache(cache);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), join(cache, "111111111111", framework));
+  assert.match(result.stderr, /WARNING: bundling the cached engine 111111111111 \(engine-111111111111\) instead of abcdef012345/);
 });
 
 test("an Intel dev build falls back only to a cached Intel engine", (t) => {
