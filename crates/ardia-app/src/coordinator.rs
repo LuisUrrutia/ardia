@@ -1698,6 +1698,7 @@ impl AppCoordinator {
         if self.side.is_owner() && self.ask_before_closing(&action, &closing) {
             return Ok(Outcome::default());
         }
+        self.keep_emptied_shared_folders(&action);
         let intent = Intent::of(&action, self);
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);

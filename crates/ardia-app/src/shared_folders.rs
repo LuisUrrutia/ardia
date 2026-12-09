@@ -2112,17 +2112,8 @@ pub fn with_shared_group(
         return None;
     }
     let profile = w.profile_id.clone();
-    let tab_id = ardia_state::TabId::from(ids.next("t"));
-    let mut tab = ardia_state::tabs::Tab::new(
-        tab_id.clone(),
-        window.clone(),
-        profile.clone(),
-        sf::EMPTY_FOLDER_URL,
-        now,
-    );
-    tab.title = sf::EMPTY_FOLDER_TITLE.into();
-    tab.custom_title = Some(sf::EMPTY_FOLDER_TITLE.into());
-    tab.page = ardia_state::model::TabPage::ASLEEP;
+    let tab = empty_folder_tab(window, &profile, ids, now);
+    let tab_id = tab.id.clone();
     let group_id = GroupId::from(ids.next("g"));
     let mut group = ardia_state::groups::TabGroup::new(
         group_id.clone(),
@@ -2156,6 +2147,57 @@ pub fn with_shared_group(
     Arc::make_mut(&mut next.windows).insert(window.clone(), Arc::new(w));
     next.groups = Arc::new(groups);
     Some((next, group_id))
+}
+
+fn empty_folder_tab(
+    window: &ardia_state::WindowId,
+    profile: &ProfileId,
+    ids: &ardia_state::IdGen,
+    now: i64,
+) -> ardia_state::tabs::Tab {
+    let mut tab = ardia_state::tabs::Tab::new(
+        ardia_state::TabId::from(ids.next("t")),
+        window.clone(),
+        profile.clone(),
+        sf::EMPTY_FOLDER_URL,
+        now,
+    );
+    tab.title = sf::EMPTY_FOLDER_TITLE.into();
+    tab.custom_title = Some(sf::EMPTY_FOLDER_TITLE.into());
+    tab.page = ardia_state::model::TabPage::ASLEEP;
+    tab
+}
+
+pub fn with_empty_folder_row(
+    s: &BrowserState,
+    group: &GroupId,
+    ids: &ardia_state::IdGen,
+    now: i64,
+) -> Option<BrowserState> {
+    let g = s.groups.get(group)?;
+    let w = s.windows.get(&g.window_id)?;
+    let tab = empty_folder_tab(&g.window_id, &g.profile_id, ids, now);
+    let tab_id = tab.id.clone();
+    let mut next = s.clone();
+    Arc::make_mut(&mut next.tabs).insert(tab_id.clone(), Arc::new(tab));
+    let mut groups = (*next.groups).clone();
+    let mut grown = (**g).clone();
+    grown.tab_ids.push(tab_id.clone());
+    groups.insert(group.clone(), Arc::new(grown));
+    let mut ids_order = w.tab_ids.clone();
+    let at = w
+        .tab_ids
+        .iter()
+        .rposition(|t| g.tab_ids.contains(t))
+        .map_or(ids_order.len(), |last| last + 1);
+    ids_order.insert(at, tab_id);
+    let arranged = ardia_state::state::order_sections(&ids_order, &next.tabs, &groups);
+    ardia_state::groups::sync_group_order(&mut groups, &g.window_id, &arranged);
+    let mut w = (**w).clone();
+    w.tab_ids = arranged;
+    Arc::make_mut(&mut next.windows).insert(g.window_id.clone(), Arc::new(w));
+    next.groups = Arc::new(groups);
+    Some(next)
 }
 
 #[cfg(all(test, unix))]
@@ -2702,6 +2744,52 @@ impl AppCoordinator {
             me.remove_confirmed(&folders, &group, action);
         }));
         true
+    }
+
+    pub(crate) fn keep_emptied_shared_folders(&self, action: &Action) {
+        if REMOVAL_CONFIRMED.with(std::cell::Cell::get)
+            || crate::sync_engine::pin_choices::writing_from_sync()
+        {
+            return;
+        }
+        let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(self) else {
+            return;
+        };
+        let state = self.store.snapshot();
+        let shared: Vec<&ardia_state::groups::TabGroup> = state
+            .groups
+            .values()
+            .filter(|g| shared_group_of(&state, &folders, &g.id).is_some())
+            .map(|g| g.as_ref())
+            .collect();
+        if shared.is_empty() {
+            return;
+        }
+        let now = ardia_state::store::now_ms();
+        let Ok((next, _)) = state.reduce(action.clone(), now, self.store.ids()) else {
+            return;
+        };
+        let mut filled: Option<BrowserState> = None;
+        for g in shared {
+            let emptied = !next.groups.contains_key(&g.id)
+                && next.windows.contains_key(&g.window_id)
+                && next.profiles.contains_key(&g.profile_id);
+            if !emptied {
+                continue;
+            }
+            let base = filled.as_ref().unwrap_or(&state);
+            if let Some(with_row) = with_empty_folder_row(base, &g.id, self.store.ids(), now) {
+                filled = Some(with_row);
+            }
+        }
+        let Some(filled) = filled else { return };
+        if self
+            .store
+            .replace_settled_if_current(&state, filled)
+            .is_ok()
+        {
+            ardia_telemetry::counts::count("shared_folders_kept_when_emptied");
+        }
     }
 
     fn ask_removal(
@@ -3354,6 +3442,29 @@ mod guard_tests {
             2,
             "leaving the page doesn't ask about the folder twice"
         );
+        mac.app.begin_shutdown();
+    }
+
+    #[test]
+    fn dragging_every_link_out_of_a_shared_folder_keeps_it_shared_and_empty() {
+        script(false);
+        let (mac, _) = mac("guard-emptied", false);
+        mac.pump_until(|mac| mac.bound());
+        let tabs = mac.app.store.snapshot().groups[&mac.group].tab_ids.clone();
+        let _ = mac
+            .app
+            .dispatch_action(Action::RemoveFromGroups { tabs: tabs.clone() });
+        mac.pump();
+        assert_eq!(asked(), 0, "emptying a shared folder doesn't ask");
+        let s = mac.app.store.snapshot();
+        let group = s.groups.get(&mac.group).expect("the emptied folder stays");
+        assert!(group.pinned && group.parent_id.is_none());
+        assert_eq!(group.tab_ids.len(), 1);
+        assert!(!tabs.contains(&group.tab_ids[0]));
+        assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
+        let folders = crate::sync_engine::ui_bridge::shared_folders(&mac.app).unwrap();
+        folders.round(&ProfileId::new("default"), &mac.key);
+        assert!(mac.bound(), "the emptied folder stays shared");
         mac.app.begin_shutdown();
     }
 }
