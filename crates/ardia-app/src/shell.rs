@@ -2787,7 +2787,12 @@ mod tests {
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
         fn pump_until_idle(cx: &mut gpui::TestAppContext, shell: &mut super::Shell) {
             for _ in 0..32 {
-                if !cx.update(|cx| shell.run_pump(cx)) {
+                cx.run_until_parked();
+                let opened = cx.update(|cx| shell.run_pump(cx));
+                cx.run_until_parked();
+                let reopened = cx.update(|cx| shell.run_pump(cx));
+                cx.run_until_parked();
+                if !opened && !reopened {
                     return;
                 }
             }
@@ -2860,38 +2865,6 @@ mod tests {
         );
         assert!(shell.menu_sync_deferred());
 
-        let live_layer = crate::global_hotkey::live_shift_layer();
-        let stale_layer = if live_layer == ardia_state::shortcuts::ShiftLayer::us() {
-            ardia_state::shortcuts::ShiftLayer::default()
-        } else {
-            ardia_state::shortcuts::ShiftLayer::us()
-        };
-        assert!(stale_layer != live_layer);
-        crate::global_hotkey::hold_shift_layer(stale_layer.clone());
-        cx.update(|cx| {
-            ardia_ui::keybindings::set_shift_layer(stale_layer.clone(), cx);
-        });
-        crate::global_hotkey::input_source_changed(&app);
-        assert!(
-            take_wakes() >= 1,
-            "an input source change must wake the shell"
-        );
-        pump_until_idle(cx, &mut shell);
-        take_wakes();
-        cx.update(|cx| {
-            assert!(
-                ardia_ui::keybindings::shift_layer(cx) == live_layer,
-                "GPUI key handling must take the new shift layer while a native menu tracks"
-            );
-        });
-        assert!(crate::menu_tracking::is_tracking());
-        assert_eq!(
-            shell.menu_rebuilds(),
-            initial_rebuilds,
-            "an input source change must not reinstall the open menu bar"
-        );
-        assert!(shell.menu_sync_deferred());
-
         crate::menu_tracking::note_begin(popup_root);
         assert!(!crate::menu_tracking::note_end(popup_root));
         assert_eq!(
@@ -2919,10 +2892,56 @@ mod tests {
         assert!(!shell.menu_sync_deferred());
 
         pump_until_idle(cx, &mut shell);
+        take_wakes();
         assert_eq!(
             shell.menu_rebuilds(),
             initial_rebuilds + 1,
             "flushed sync must not trigger another rebuild on the next pump"
         );
+
+        let before_layout = ardia_state::shortcuts::ShiftLayer::from_keys([('1', '!')]);
+        let after_layout = ardia_state::shortcuts::ShiftLayer::from_keys([('1', '"')]);
+        crate::global_hotkey::hold_shift_layer(before_layout.clone());
+        cx.update(|cx| {
+            ardia_ui::keybindings::set_shift_layer(before_layout, cx);
+            cx.set_menus(Vec::new());
+        });
+        crate::menu_tracking::note_begin(menu_bar_root);
+        crate::global_hotkey::input_source_changed(&app);
+        assert!(
+            take_wakes() >= 1,
+            "an input source change must wake the shell"
+        );
+        crate::global_hotkey::hold_shift_layer(after_layout);
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
+        cx.update(|cx| {
+            assert_eq!(
+                ardia_ui::keybindings::shift_layer(cx).typed_with_shift('1'),
+                Some('"'),
+                "GPUI key handling must take the new layout while a native menu tracks"
+            );
+            assert!(
+                cx.get_menus().unwrap_or_default().is_empty(),
+                "an input source change must not reinstall the open menu bar"
+            );
+        });
+        assert!(crate::menu_tracking::is_tracking());
+        assert!(shell.menu_sync_deferred());
+
+        assert!(crate::menu_tracking::note_end(menu_bar_root));
+        assert!(take_wakes() >= 1);
+        pump_until_idle(cx, &mut shell);
+        take_wakes();
+        cx.update(|cx| {
+            assert!(
+                menus_contain_title(
+                    &cx.get_menus().unwrap_or_default(),
+                    "Deferred Menu Bookmark"
+                ),
+                "a layout-only change must reinstall the menu bar once tracking ends"
+            );
+        });
+        assert!(!shell.menu_sync_deferred());
     }
 }

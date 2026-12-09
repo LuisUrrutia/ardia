@@ -609,6 +609,22 @@ mod tests {
     use ardia_state::settings::SettingsPatch;
     use ardia_state::shortcuts::Modifiers;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn input_source_change_drops_the_cached_shift_layer_and_bumps_the_epoch() {
+        let held = ardia_state::shortcuts::ShiftLayer::from_keys([('1', '"')]);
+        hold_shift_layer(held.clone());
+        assert_eq!(live_shift_layer(), held);
+        let epoch = shift_layer_epoch();
+        mac::input_source_changed(None);
+        assert_eq!(shift_layer_epoch(), epoch.wrapping_add(1));
+        assert_ne!(
+            live_shift_layer(),
+            held,
+            "a layout change must re-read the keyboard instead of serving the cached layer"
+        );
+    }
+
     const US_KEYS: [(u16, char); 47] = [
         (0x00, 'a'),
         (0x01, 's'),
