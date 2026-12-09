@@ -62,7 +62,7 @@ function outputs(script, env) {
   }
 }
 
-const restore = agentCheck.match(/- id: cargo-cache\n[\s\S]*?- uses: actions\/cache\/restore@\S+\n {8}with:\n((?: {10}.*\n)+)/)?.[1];
+const restore = agentCheck.match(/- id: cargo-cache\n[\s\S]*?- uses: actions\/cache\/restore@\S+\n(?: {8}if: .*\n)? {8}with:\n((?: {10}.*\n)+)/)?.[1];
 
 test("the Agent check run restores the cache key the GPUI job saves on main for its runner", () => {
   assert.ok(restore, "agent-check.yml restores the Cargo cache right after the cargo-cache step");

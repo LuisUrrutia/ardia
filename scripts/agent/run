@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
-#   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH] [--runner macos|ubuntu]
-#                     [--timeout SECS] -- <command> [args…]
+#   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
+#                     [--runner macos|ubuntu|windows|windows-arm] [--timeout SECS] -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
 # Local first: the command runs under `scripts/agent/locked cargo` (--check for fmt, clippy and test runs before a push)
@@ -20,6 +20,9 @@
 #   --local          never go to CI: wait for a slot up to --wait (default 500 with --local).
 #   --ci             go straight to CI.
 #   --runner ubuntu  run it on a Blacksmith Linux runner instead; this always goes to CI and can't take --local.
+#   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
+#                    the MSVC Rust toolchain; these always go to CI, e.g. Windows clippy or attached-window captures:
+#                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test attached
 #   --host HOST      run it on that Mac over SSH (mini2, mini), with no GitHub calls or Actions minutes: the snapshot is
 #                    pushed straight to refs/agent-check/<nonce> in HOST:~/ardia (AC_RUN_REMOTE_REPO), checked out in a
 #                    scratch worktree under ~/.cache/ardia-agent-run, and run there detached (nohup) under
@@ -88,11 +91,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  ubuntu)
+  ubuntu | windows | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos or ubuntu"; usage ;;
+  *) say "--runner is macos, ubuntu, windows or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
