@@ -26,6 +26,7 @@ struct Tally {
   long byte_noised = 0;
   long float_limits = 0;
   long float_limits_helium_moved = 0;
+  long float_near_limits = 0;
   long float_noised = 0;
   long float_extended = 0;
   long float_extended_noised = 0;
@@ -160,8 +161,13 @@ void CheckFloatPixel(const std::array<float, 4>& input, const std::array<int, 3>
     if (quantized == 0 || quantized == 255) {
       ++tally.float_limits;
       tally.float_limits_helium_moved += !SameBits(helium[i], value);
-      Expect(SameBits(ardia[i], value), "float channel that reads back as 0 or 255 keeps its value", i, value,
-             helium[i], ardia[i]);
+      Expect(SameBits(ardia[i], std::round(value)), "float channel that reads back as 0 or 255 is exactly 0 or 1", i,
+             value, helium[i], ardia[i]);
+      if (value != 0.0f && value != 1.0f) {
+        ++tally.float_near_limits;
+        Expect(!SameBits(ardia[i], value), "a near-limit float never reads back as its raw value", i, value, helium[i],
+               ardia[i]);
+      }
       continue;
     }
     tally.float_noised += !SameBits(ardia[i], value);
@@ -203,12 +209,14 @@ int main() {
   Expect(tally.byte_noised > 0 && tally.float_noised > 0 && tally.float_extended_noised > 0,
          "other channels still get noise", -1, 0, 0, 0);
   Expect(tally.alpha_draws_skipped > 0, "held alphas were exercised", -1, 0, 0, 0);
+  Expect(tally.float_near_limits > 0, "near-limit floats were exercised", -1, 0, 0, 0);
   std::printf(
       "byte channels at 0 or 255: %ld (Helium moved %ld); noised: %ld\n"
-      "float channels reading back as 0 or 255: %ld (Helium moved %ld); noised: %ld; extended-range: %ld (noised "
-      "%ld)\n",
+      "float channels reading back as 0 or 255: %ld (Helium moved %ld, near-limit %ld); noised: %ld; extended-range: "
+      "%ld (noised %ld)\n",
       tally.byte_limits, tally.byte_limits_helium_moved, tally.byte_noised, tally.float_limits,
-      tally.float_limits_helium_moved, tally.float_noised, tally.float_extended, tally.float_extended_noised);
+      tally.float_limits_helium_moved, tally.float_near_limits, tally.float_noised, tally.float_extended,
+      tally.float_extended_noised);
   if (tally.failures) {
     std::printf("%ld of %ld checks failed\n", tally.failures, tally.checks);
     return 1;

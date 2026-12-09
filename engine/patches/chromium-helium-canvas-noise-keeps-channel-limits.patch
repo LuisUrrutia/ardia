@@ -13,7 +13,8 @@ black fills picked up visible speckle.
 A channel at 0 or 255 now keeps its exact value, and noise never moves another channel onto 0 or 255, so a page can
 trust an exact 0 or 255 it reads back. Every other channel gets the same noise as before, from the same hash
 sequence. That's where readback fingerprints come from: anti-aliased text and shape edges, gradients and blending.
-The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels in [0, 1] that quantize to 0 or 255.
+The float readbacks (RGBA_F16, RGBA_F32) follow the same rule: a channel in [0, 1] that quantizes to 0 or 255 is set to
+exactly 0 or 1, so a near-black or near-white float never passes through with its raw, device-rendered value.
 Extended-range channels (below 0 or above 1, from wide-gamut and HDR content) keep Helium's noise as it was.
 
 --- a/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc
@@ -67,7 +68,7 @@ Extended-range channels (below 0 or above 1, from wide-gamut and HDR content) ke
  
      int noise = 0;
      if (is_alpha) {
-@@ -198,12 +200,18 @@
+@@ -198,12 +200,19 @@
  
      const bool is_alpha = i == kChannelsPerPixel - 1;
  
@@ -81,13 +82,14 @@ Extended-range channels (below 0 or above 1, from wide-gamut and HDR content) ke
 +        channel_value < 0.0f || channel_value > 1.0f;
 +    if (!outside_unit_range &&
 +        IsChannelAtLimit(QuantizeFloatChannel(channel_value))) {
++      pixel[i] = std::round(channel_value);
 +      continue;
 +    }
 +
      int noise = 0;
      if (is_alpha) {
        noise = GetSignedNoiseValue(coordinate_hash, kMaxAlphaNoise);
-@@ -211,12 +219,15 @@
+@@ -211,12 +220,15 @@
        noise = rgb_noise[i];
      }
  
