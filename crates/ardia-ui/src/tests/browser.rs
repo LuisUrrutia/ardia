@@ -481,7 +481,10 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
     if Platform::current().is_mac() {
         assert_eq!(keys, "⇧⌘C");
     }
-    assert_eq!(shortcut_hints(&b), vec![(COPY_URL_HINT.to_owned(), keys)]);
+    assert_eq!(
+        shortcut_hints(&b),
+        vec![(COPY_URL_HINT.to_owned(), keys.clone())]
+    );
     assert!(b.panel_open(cx), "copying leaves the bar open");
     b.redraw(cx);
     assert!(
@@ -493,6 +496,7 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
     b.rebind(cx, "copyUrl", "⌥⌘U");
     b.keys(cx, "cmd-c");
     let rebound = crate::keybindings::hint(&b.state(), "copyUrl").expect("rebound");
+    assert_ne!(rebound, keys, "the rebind took");
     assert!(
         shortcut_hints(&b).iter().any(|(_, keys)| *keys == rebound),
         "the hint names the user's own binding: {:?}",
