@@ -376,6 +376,10 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
+    fn pointer_in_window(&self, _window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
+        None
+    }
+
     fn page_editing_text(&self, _tab_id: &TabId) -> Option<bool> {
         None
     }

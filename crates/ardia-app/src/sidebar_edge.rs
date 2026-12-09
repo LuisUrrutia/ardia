@@ -1146,6 +1146,15 @@ mod mac {
         Some(unsafe { msg_send![ns_window, windowNumber] })
     }
 
+    pub fn pointer_in_window(window: &gpui::Window) -> Option<[f32; 2]> {
+        let ns_window = window_with_number(window_number(window)?)?;
+        if !shown(&ns_window) {
+            return None;
+        }
+        let point: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+        Some(root_point(point.x, point.y, window_frame(&ns_window)))
+    }
+
     pub fn watch(
         window: &gpui::Window,
         window_id: WindowId,
@@ -1194,7 +1203,12 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::watch;
+pub use mac::{pointer_in_window, watch};
+
+#[cfg(not(target_os = "macos"))]
+pub fn pointer_in_window(_window: &gpui::Window) -> Option<[f32; 2]> {
+    None
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn watch(
