@@ -355,10 +355,49 @@ const EXECUTABLE_HASH_LIMIT: u64 = 512 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
 const CODE_RUNNERS: &[&str] = &[
-    "sh", "ash", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "busybox", "env",
-    "python", "pypy", "node", "nodejs", "bun", "deno", "perl", "ruby", "jruby", "php", "php-cgi",
-    "php-fpm", "lua", "luajit", "tclsh", "wish", "java", "pwsh", "rscript", "julia", "qjs", "gjs",
-    "guile", "racket", "escript", "erl", "elixir", "valgrind",
+    "sh",
+    "ash",
+    "bash",
+    "dash",
+    "zsh",
+    "ksh",
+    "mksh",
+    "fish",
+    "tcsh",
+    "csh",
+    "busybox",
+    "env",
+    "python",
+    "pypy",
+    "node",
+    "nodejs",
+    "bun",
+    "deno",
+    "perl",
+    "ruby",
+    "jruby",
+    "php",
+    "php-cgi",
+    "php-fpm",
+    "lua",
+    "luajit",
+    "tclsh",
+    "wish",
+    "java",
+    "pwsh",
+    "rscript",
+    "julia",
+    "qjs",
+    "gjs",
+    "guile",
+    "racket",
+    "escript",
+    "erl",
+    "elixir",
+    "valgrind",
+    "gdb",
+    "gdb-multiarch",
+    "lldb",
 ];
 
 #[cfg(target_os = "linux")]
@@ -539,15 +578,29 @@ mod linux {
         folders
     }
 
-    #[derive(Clone, Copy)]
     struct RunningFile {
         device: u64,
         inode: u64,
         size: u64,
     }
 
-    fn copies_a_runner(running: RunningFile, digest: &str) -> bool {
-        runner_folders().iter().any(|folder| {
+    impl RunningFile {
+        fn of(meta: &std::fs::Metadata) -> Self {
+            Self {
+                device: meta.dev(),
+                inode: meta.ino(),
+                size: meta.len(),
+            }
+        }
+    }
+
+    pub(super) fn copies_a_runner(
+        folders: &[std::path::PathBuf],
+        running: &std::fs::Metadata,
+        digest: &str,
+    ) -> bool {
+        let running = RunningFile::of(running);
+        folders.iter().any(|folder| {
             let Ok(entries) = std::fs::read_dir(folder) else {
                 return false;
             };
@@ -612,17 +665,13 @@ mod linux {
     }
 
     fn copies_a_runner_in_time(running: &std::fs::Metadata, digest: &str) -> Option<bool> {
-        let running = RunningFile {
-            device: running.dev(),
-            inode: running.ino(),
-            size: running.len(),
-        };
+        let running = running.clone();
         let digest = digest.to_owned();
         within(
             &RUNNER_SCANS,
             RUNNER_SCAN_LIMIT,
             RUNNER_SCAN_DEADLINE,
-            move || copies_a_runner(running, &digest),
+            move || copies_a_runner(&runner_folders(), &running, &digest),
         )
     }
 
@@ -1287,6 +1336,11 @@ pub(crate) mod tests {
             "/usr/bin/zsh-5.9",
             "/usr/bin/lua5.4",
             "/usr/bin/node20",
+            "/usr/bin/gdb",
+            "/usr/bin/gdb-multiarch",
+            "/usr/bin/lldb",
+            "/usr/bin/lldb-18",
+            "/usr/lib/llvm-18/bin/lldb",
         ] {
             assert!(runs_code_it_is_given(path), "{path}");
         }
@@ -1352,6 +1406,38 @@ pub(crate) mod tests {
         let running = programs::run(&python);
         assert_eq!(resolve(&running.token).cdhash, None);
         assert_eq!(unhashed(), 0, "an interpreter is left unkeyed on purpose");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_debugger_run_directly_or_as_a_renamed_copy_is_never_remembered() {
+        let runners = tempfile::tempdir().expect("runners");
+        let gdb = programs::install_as(runners.path(), "gdb");
+        let running = programs::run(&gdb);
+        let direct = resolve(&running.token);
+        assert_eq!(direct.path.as_deref(), gdb.to_str());
+        assert_eq!(direct.approval_key(), None);
+        drop(running);
+        let dir = tempfile::tempdir().expect("dir");
+        let agent = programs::install_as(dir.path(), "agent");
+        let shown = agent.to_str().expect("utf-8").to_owned();
+        assert!(!runs_code_it_is_given(&shown));
+        let running = programs::run(&agent);
+        let folders = vec![runners.path().canonicalize().expect("canonical")];
+        let renamed = linux::resolve_checking(&running.token, &move |meta, digest| {
+            Some(linux::copies_a_runner(&folders, meta, digest))
+        });
+        assert_eq!(renamed.path.as_deref(), Some(shown.as_str()));
+        assert_eq!(renamed.cdhash, None);
+        assert_eq!(renamed.approval_key(), None);
+        let unrelated = vec![dir.path().canonicalize().expect("canonical")];
+        let keyed = linux::resolve_checking(&running.token, &move |meta, digest| {
+            Some(linux::copies_a_runner(&unrelated, meta, digest))
+        });
+        assert_eq!(
+            keyed.cdhash.as_deref(),
+            Some(programs::hash_of(&agent).as_str())
+        );
     }
 
     #[cfg(target_os = "linux")]
