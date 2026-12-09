@@ -72,6 +72,7 @@ tool(bin, "xcrun", [
   "exit 72",
 ].join("\n"));
 for (const name of ["rsync", "ssh"]) tool(bin, name, `echo "${name} $*" >> "$FAKE_LOG"\nexit 97`);
+tool(bin, "timeout", 'shift\nexec "$@"');
 
 function hostEnv() {
   const env = { ...process.env };
