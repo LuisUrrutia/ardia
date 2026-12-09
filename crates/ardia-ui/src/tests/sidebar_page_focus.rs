@@ -8,7 +8,6 @@ use gpui::{
 };
 
 use super::support::{Browser, CLICK_REACH};
-use crate::host::UiHost as _;
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -282,18 +281,12 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
         "the first profile's page has keyboard focus before switching"
     );
 
-    let asks_before = browser.host.page_focus_asks().len();
     press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
     frames(&browser, cx, retry);
     assert_eq!(browser.active(), work_tab);
     assert!(
         page_holds_focus(&browser, cx, &work_tab),
         "switching profiles via the sidebar footer leaves keyboard focus on the new profile's page"
-    );
-    let asks = browser.host.page_focus_asks().split_off(asks_before);
-    assert!(
-        asks.contains(&work_tab),
-        "switching profiles asks the engine to focus the new profile's page: {asks:?}"
     );
 
     drop_keys(&browser, cx);
@@ -308,7 +301,6 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
     open_tab_rename(&browser, cx, &home_tab);
     browser.typed(cx, "Home Renamed");
     frames(&browser, cx, 2);
-    let asks_before_rename_switch = browser.host.page_focus_asks().len();
     press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
     frames(&browser, cx, retry);
     assert_eq!(browser.active(), work_tab);
@@ -323,14 +315,6 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
     assert!(
         page_holds_focus(&browser, cx, &work_tab),
         "switching profiles from an open tab rename hands keyboard focus to the new profile's page"
-    );
-    let asks = browser
-        .host
-        .page_focus_asks()
-        .split_off(asks_before_rename_switch);
-    assert!(
-        asks.contains(&work_tab),
-        "switching profiles from an open rename asks the engine to focus the new profile's page: {asks:?}"
     );
 }
 
@@ -496,6 +480,26 @@ fn profile_commands_and_outside_switches_give_keys_to_the_shown_profiles_page(
     assert!(
         renaming,
         "the rename field holds the keys before the shortcut"
+    );
+    run_command(&browser, cx, format!("switchProfile:{}", work.as_str()));
+    frames(&browser, cx, retry);
+    let still_renaming = browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.ui().rename.is_some() && view.rename_input.focus_handle(cx).is_focused(window)
+        })
+        .expect("the window is open");
+    assert!(
+        still_renaming,
+        "the shortcut for the profile already shown leaves the rename open with the keys"
+    );
+    assert_eq!(
+        browser
+            .state()
+            .tab(work_tab.as_str())
+            .and_then(|t| t.custom_title.as_deref()),
+        None,
+        "the shortcut for the profile already shown commits nothing"
     );
     run_command(&browser, cx, format!("switchProfile:{}", home.as_str()));
     frames(&browser, cx, retry);

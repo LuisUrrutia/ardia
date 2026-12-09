@@ -1287,7 +1287,9 @@ impl AppCoordinator {
                     bridge
                         .window_profiles
                         .insert(window.id.clone(), window.profile_id.clone());
-                    match window.active_tab().filter(|_| shown_profile.is_some()) {
+                    let switched =
+                        shown_profile.is_some() && window.kind != WindowKind::LittleArdia;
+                    match window.active_tab().filter(|_| switched) {
                         Some(tab) => {
                             bridge.profile_switch_refocus.insert(
                                 window.id.clone(),
@@ -3652,8 +3654,6 @@ mod little_frame_tests {
             .expect("window")
             .profile_id
             .clone();
-        let work = create_profile(&app, "Work");
-        let home_tab = new_tab(&app, &window, "https://home.example/", Some(home.clone()));
         pump_settled(&app);
         let pending = |app: &AppCoordinator| {
             app.bridge
@@ -3662,11 +3662,14 @@ mod little_frame_tests {
                 .get(&window)
                 .cloned()
         };
-        assert_eq!(
-            pending(&app),
-            None,
+        assert!(
+            ardia_ui::UiHost::take_pages_to_refocus(app.as_ref(), &window).is_empty()
+                && pending(&app).is_none(),
             "a window getting its first profile is not a profile switch"
         );
+        let work = create_profile(&app, "Work");
+        let home_tab = new_tab(&app, &window, "https://home.example/", Some(home.clone()));
+        pump_settled(&app);
         switch_profile(&app, &window, &work);
         let work_tab = new_tab(&app, &window, "https://work.example/", Some(work.clone()));
         pump_settled(&app);

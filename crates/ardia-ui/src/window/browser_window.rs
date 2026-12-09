@@ -785,7 +785,9 @@ impl BrowserWindowView {
         let switches_profile = matches!(
             action,
             Action::SwitchProfile { window: target, profile }
-                if *target == self.window_id && *profile != self.shown_profile
+                if *target == self.window_id
+                    && *profile != self.shown_profile
+                    && self.state.profile(profile.as_str()).is_some()
         );
         if !switches_profile || self.ui.rename.is_none() {
             return;
