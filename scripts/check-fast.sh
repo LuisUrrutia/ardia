@@ -100,6 +100,7 @@ if [ "$clippy" -eq 1 ]; then
     step clippy cargo clippy ${packages[@]+"${packages[@]}"} ${shader_flags[@]+"${shader_flags[@]}"} --no-deps --all-targets --message-format=short -- -D warnings
   else
     echo "FAIL clippy (cargo metadata failed)" >"$scratch/clippy.status"
+    : >"$scratch/clippy.log"
   fi
 fi
 wait

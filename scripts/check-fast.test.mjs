@@ -179,6 +179,7 @@ test("a failed cargo metadata fails clippy instead of building without the featu
   assert.deepEqual(result.clippy, []);
   assert.match(result.stdout, /^FAIL clippy \(cargo metadata failed\)$/m);
   assert.match(result.stderr, /^check-fast: cargo metadata failed, so the runtime_shaders features for ardia-theme ardia-state ardia-ui ardia-app are unknown$/m);
+  assert.doesNotMatch(result.stderr, /No such file/);
 });
 
 test("gpui-checks.sh and check-fast.sh share one copy of the probe", () => {
