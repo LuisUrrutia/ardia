@@ -662,29 +662,52 @@ mod mac {
     }
 
     fn shoot_the_copy_url_hint_after_copying_the_address() {
-        for look in ["light", "dark"] {
-            let mut shot = Shot::open(|host, _| {
-                host.dispatch(Action::UpdateSettings {
-                    patch: SettingsPatch::new().set("appearance", look),
-                    from_sync: false,
-                });
-            });
-            key(&mut shot, "cmd-l");
-            key(&mut shot, "cmd-c");
-            for _ in 0..10 {
-                shot.cx.advance_clock(std::time::Duration::from_millis(100));
-                shot.settle();
+        let layouts: [(&str, &[(&str, bool)], &str); 4] = [
+            ("toolbar", &[], "toolbar"),
+            ("sidebar", &[], "sidebar"),
+            ("sidebar-auto-hide", &[("autoHideTabs", true)], "sidebar"),
+            ("minimalism", &[("minimalismMode", true)], "toolbar"),
+        ];
+        for (layout, flags, address_bar) in layouts {
+            for look in ["light", "dark"] {
+                shoot_the_copy_url_hint_in(layout, flags, address_bar, look);
             }
-            assert!(
-                shot.cx
-                    .update_window(shot.handle, |_, window, _| window
-                        .debug_bounds("toast-keys")
-                        .is_some())
-                    .expect("the window is open"),
-                "the hint's keycap is drawn"
-            );
-            shot.save(&format!("copy-url-hint-{look}"), 0, 2000);
         }
+    }
+
+    fn shoot_the_copy_url_hint_in(
+        layout: &str,
+        flags: &[(&str, bool)],
+        address_bar: &str,
+        look: &str,
+    ) {
+        let mut shot = Shot::open(|host, _| {
+            let mut patch = SettingsPatch::new()
+                .set("appearance", look)
+                .set("addressBar", address_bar);
+            for (setting, on) in flags {
+                patch = patch.set(setting, *on);
+            }
+            host.dispatch(Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            });
+        });
+        key(&mut shot, "cmd-l");
+        key(&mut shot, "cmd-c");
+        for _ in 0..10 {
+            shot.cx.advance_clock(std::time::Duration::from_millis(100));
+            shot.settle();
+        }
+        assert!(
+            shot.cx
+                .update_window(shot.handle, |_, window, _| window
+                    .debug_bounds("toast-keys")
+                    .is_some())
+                .expect("the window is open"),
+            "the hint's keycap is drawn in the {layout} layout"
+        );
+        shot.save(&format!("copy-url-hint-{layout}-{look}"), 0, 2000);
     }
 
     fn film_a_split_pane_reordered() {
