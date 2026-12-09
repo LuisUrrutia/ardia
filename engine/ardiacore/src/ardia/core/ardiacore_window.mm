@@ -100,23 +100,17 @@
   }
   const bool ahead = !url.length;
   const GURL target(ahead ? "about:blank" : base::SysNSStringToUTF8(url));
-  NavigateParams params(browser, target, ui::PAGE_TRANSITION_TYPED);
+  std::unique_ptr<content::WebContents> isolated;
   if (container.length) {
-    scoped_refptr<content::SiteInstance> site_instance =
-        ardia::ContainerSiteInstance(profile.chromeProfile,
-                                     base::SysNSStringToUTF8(container), target);
-    if (!site_instance) {
+    isolated = ardia::NewContainerContents(
+        profile.chromeProfile, base::SysNSStringToUTF8(container), target);
+    if (!isolated) {
       return nil;
     }
-    content::WebContents::CreateParams create_params(profile.chromeProfile,
-                                                     site_instance.get());
-    std::unique_ptr<content::WebContents> isolated =
-        content::WebContents::Create(create_params);
-    content::NavigationController::LoadURLParams load(target);
-    load.transition_type = ui::PAGE_TRANSITION_TYPED;
-    isolated->GetController().LoadURLWithParams(load);
-    params = NavigateParams(browser, std::move(isolated));
   }
+  NavigateParams params =
+      isolated ? NavigateParams(browser, std::move(isolated))
+               : NavigateParams(browser, target, ui::PAGE_TRANSITION_TYPED);
   params.disposition = foreground ? WindowOpenDisposition::kNewForegroundTab
                                   : WindowOpenDisposition::kNewBackgroundTab;
   params.window_action = NavigateParams::WindowAction::kNoAction;

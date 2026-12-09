@@ -15,7 +15,6 @@
 #include "base/time/time.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "content/public/browser/browsing_data_remover.h"
-#include "content/public/browser/storage_partition.h"
 
 namespace ardia {
 namespace {
@@ -79,14 +78,12 @@ class Done : public content::BrowsingDataRemover::Observer {
        Reply reply,
        AllClearFence fence,
        base::WeakPtr<Profile> profile,
-       uint32_t partition_mask,
-       bool clear_cache,
+       uint64_t mask,
        base::Time begin)
       : reply_(std::move(reply)),
         fence_(std::move(fence)),
         profile_(std::move(profile)),
-        partition_mask_(partition_mask),
-        clear_cache_(clear_cache),
+        mask_(mask),
         begin_(begin) {
     observation_.Observe(remover);
   }
@@ -95,15 +92,14 @@ class Done : public content::BrowsingDataRemover::Observer {
 
   void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
     observation_.Reset();
-    if (failed_data_types || !profile_ || (!partition_mask_ && !clear_cache_)) {
-      return Finish(failed_data_types == 0 && profile_);
+    const bool ok = failed_data_types == 0 && profile_;
+    if (!profile_) {
+      return Finish(ok);
     }
     ardia::ClearContainerPartitions(
-        profile_.get(), partition_mask_, clear_cache_, begin_, base::Time::Max(),
-        base::BindOnce(&Done::OnContainersCleared, base::Unretained(this)));
+        profile_.get(), mask_, begin_,
+        base::BindOnce(&Done::Finish, base::Unretained(this), ok));
   }
-
-  void OnContainersCleared() { Finish(true); }
 
   void Finish(bool ok) {
     fence_.End();
@@ -120,8 +116,7 @@ class Done : public content::BrowsingDataRemover::Observer {
   Reply reply_;
   AllClearFence fence_;
   base::WeakPtr<Profile> profile_;
-  uint32_t partition_mask_;
-  bool clear_cache_;
+  uint64_t mask_;
   base::Time begin_;
   base::ScopedObservation<content::BrowsingDataRemover,
                           content::BrowsingDataRemover::Observer>
@@ -151,33 +146,12 @@ AC_PROFILE_CALL(ac_browsing_data_clear) {
   if (std::isfinite(since) && since > 0) {
     begin = base::Time::FromMillisecondsSinceUnixEpoch(since);
   }
-  const bool fences_storage =
-      (mask & (ardia::kCarriedStorageTypes |
-               chrome_browsing_data_remover::DATA_TYPE_SITE_DATA)) != 0;
-  uint32_t partition_mask = 0;
-  const bool clear_cache =
-      (mask & content::BrowsingDataRemover::DATA_TYPE_CACHE) != 0;
-  if (mask & content::BrowsingDataRemover::DATA_TYPE_COOKIES) {
-    partition_mask |= content::StoragePartition::REMOVE_DATA_MASK_COOKIES;
-  }
-  if (mask & content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE) {
-    partition_mask |= content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE |
-                      content::StoragePartition::REMOVE_DATA_MASK_INDEXEDDB;
-  }
-  if (mask & chrome_browsing_data_remover::DATA_TYPE_SITE_DATA) {
-    partition_mask |= content::StoragePartition::REMOVE_DATA_MASK_COOKIES |
-                      content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE |
-                      content::StoragePartition::REMOVE_DATA_MASK_INDEXEDDB |
-                      content::StoragePartition::REMOVE_DATA_MASK_FILE_SYSTEMS |
-                      content::StoragePartition::REMOVE_DATA_MASK_SERVICE_WORKERS |
-                      content::StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE;
-  }
+  const bool fences_storage = (mask & ardia::kCarriedStorageTypes) != 0;
   ardia::AllClearFence fence(fences_storage ? call.profile()->GetWeakPtr()
                                             : base::WeakPtr<Profile>());
   base::OnceCallback<void()> start = base::BindOnce(
       [](base::WeakPtr<Profile> profile, base::Time begin, uint64_t mask,
-         ardia::Reply reply, ardia::AllClearFence fence,
-         uint32_t partition_mask, bool clear_cache) {
+         ardia::Reply reply, ardia::AllClearFence fence) {
         if (!profile) {
           return reply.Send(base::DictValue().Set("ok", false));
         }
@@ -187,10 +161,10 @@ AC_PROFILE_CALL(ac_browsing_data_clear) {
             begin, base::Time::Max(), mask,
             content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
             new ardia::Done(remover, std::move(reply), std::move(fence),
-                            profile, partition_mask, clear_cache, begin));
+                            profile, mask, begin));
       },
       call.profile()->GetWeakPtr(), begin, mask, call.TakeReply(),
-      std::move(fence), partition_mask, clear_cache);
+      std::move(fence));
   if (fences_storage) {
     ardia::StateFor<ardia::StorageClears>(call.profile())
         .WhenAllWritesDrained(std::move(start));

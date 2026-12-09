@@ -31,7 +31,6 @@
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_main_world_evaluation.h"
-#include "ardia/linux/ac_linux_profile_service.h"
 #include "ardia/linux/ac_linux_page_holes.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
@@ -2215,6 +2214,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void CreateTab(base::DictValue args, uint64_t parent, AppReply reply) {
     const std::string key = StringArg(args, "key");
     const std::string container = StringArg(args, "container");
+    const bool names_partition = args.Find("container") != nullptr;
     const std::string profile_name = StringArg(args, "profile");
     if (key.empty()) {
       reply.SendError("missing key");
@@ -2226,11 +2226,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     const std::string adopt = StringArg(args, "adopt");
     const auto belongs_to_request = [&](content::WebContents* contents) {
-      Profile* requested = ardiacore::LinuxProfile(profile_name);
-      return requested && contents &&
-             Profile::FromBrowserContext(contents->GetBrowserContext()) ==
-                 requested &&
-             ardia::IsInRequestedPartition(requested, container, contents);
+      return !names_partition ||
+             InPartition(contents, container);
     };
     if (!adopt.empty()) {
       const std::optional<int> adopt_id = ParseOfferId(adopt);
@@ -2296,12 +2293,27 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ResolveDesktopProfile(
         profile_name, true,
         base::BindOnce(&LinuxAppHost::FinishCreateTab, weak_factory_.GetWeakPtr(),
-                       key, url, container, parent, std::move(reply)));
+                       key, url, container, names_partition, parent,
+                       std::move(reply)));
+  }
+
+  static bool InPartition(content::WebContents* contents,
+                          const std::string& container) {
+    return contents &&
+           ardia::IsInRequestedPartition(
+               Profile::FromBrowserContext(contents->GetBrowserContext()),
+               container, contents);
+  }
+
+  void CloseNewPage(Browser* browser) {
+    hosted_.erase(browser);
+    browser->GetWindow()->Close();
   }
 
   void FinishCreateTab(std::string key,
                        std::string url,
                        std::string container,
+                       bool names_partition,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
@@ -2318,7 +2330,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
-      if (!ardia::IsInRequestedPartition(profile, container, existing)) {
+      if (names_partition && !InPartition(existing, container)) {
         reply.SendError("the tab belongs to another container");
         return;
       }
@@ -2341,23 +2353,18 @@ class LinuxAppHost : public BrowserCollectionObserver,
     {
       base::AutoReset<bool> creating(&creating_tab_, true);
       const GURL target(url.empty() ? "about:blank" : url);
-      NavigateParams params(browser, target, ui::PAGE_TRANSITION_TYPED);
+      std::unique_ptr<content::WebContents> isolated;
       if (!container.empty()) {
-        scoped_refptr<content::SiteInstance> site_instance =
-            ardia::ContainerSiteInstance(profile, container, target);
-        if (!site_instance) {
+        isolated = ardia::NewContainerContents(profile, container, target);
+        if (!isolated) {
+          CloseNewPage(browser);
           reply.SendError("the container partition is unavailable");
           return;
         }
-        content::WebContents::CreateParams create_params(profile,
-                                                         site_instance.get());
-        std::unique_ptr<content::WebContents> isolated =
-            content::WebContents::Create(create_params);
-        content::NavigationController::LoadURLParams load(target);
-        load.transition_type = ui::PAGE_TRANSITION_TYPED;
-        isolated->GetController().LoadURLWithParams(load);
-        params = NavigateParams(browser, std::move(isolated));
       }
+      NavigateParams params =
+          isolated ? NavigateParams(browser, std::move(isolated))
+                   : NavigateParams(browser, target, ui::PAGE_TRANSITION_TYPED);
       params.disposition = WindowOpenDisposition::kNewBackgroundTab;
       params.window_action = NavigateParams::WindowAction::kNoAction;
       base::WeakPtr<content::NavigationHandle> opening = Navigate(&params);
@@ -2367,6 +2374,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       contents = params.navigated_or_inserted_contents;
     }
     if (!contents) {
+      CloseNewPage(browser);
       reply.SendError("the tab did not open");
       return;
     }
@@ -2737,6 +2745,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     result.Set("privateSessions", private_sessions);
+    result.Set("tabContainers", true);
     result.Set("pageWindows", static_cast<int>(hosted_.size()));
     result.Set("popupBrowsers", static_cast<int>(popup_browsers_.size()));
     result.Set("offers", static_cast<int>(offers_.size()));

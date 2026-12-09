@@ -10,7 +10,7 @@
 #include "site_storage_tasks.h"
 
 namespace ardia {
-void ClearContainerPartitions(Profile*, uint32_t, bool, base::Time, base::Time,
+void ClearContainerPartitions(Profile*, uint64_t, base::Time,
                               base::OnceClosure done) {
   std::move(done).Run();
 }
