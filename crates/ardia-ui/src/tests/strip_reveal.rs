@@ -686,6 +686,101 @@ fn a_drag_leaving_through_the_top_edge_closes_the_strip_even_over_the_menu_bar(
 }
 
 #[gpui::test]
+fn a_menu_bar_watch_still_running_never_cancels_the_close_a_tab_drag_started(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{
+        AppContext as _, InputEvent as _, Modifiers, MouseButton, VisualTestContext, point, px,
+    };
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let tab = browser.active();
+    let start = browser
+        .bounds(cx, key("strip-tab", tab.as_str()))
+        .expect("the active tab in the peeked strip")
+        .center();
+    let above = point(px(200.0), px(-10.0));
+    browser.host.set_pointer_in_window(Some(above));
+    exit_through_the_top(&browser, cx);
+    assert!(peek_is(&browser, true, false));
+
+    cx.executor().advance_clock(super::support::CLICK_REACH);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(start, None, Modifiers::none());
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    let dragging = cx
+        .update_window(browser.handle.into(), |_, window, cx| {
+            for step in 1..=6 {
+                window.dispatch_event(
+                    gpui::MouseMoveEvent {
+                        position: start + point(px(6.0 * step as f32), px(0.0)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            window.dispatch_event(
+                gpui::MouseMoveEvent {
+                    position: above,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            cx.has_active_drag()
+        })
+        .expect("the window is open");
+    assert!(dragging, "pulling a strip tab starts a drag");
+    assert!(
+        peek_is(&browser, true, true),
+        "dragging a tab up above the window starts the close delay"
+    );
+
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, true),
+        "a menu bar watch that was running before the drag does not take back the drag's close"
+    );
+}
+
+#[gpui::test]
+fn an_exit_beyond_the_reach_is_taken_back_when_the_pointer_returns_to_the_reach(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-60.0))));
+    exit_through_the_top(&browser, cx);
+    assert!(
+        peek_is(&browser, true, true),
+        "an exit that lands past the reach starts the close delay"
+    );
+
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-10.0))));
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, false),
+        "a pointer back within the reach before the delay ends cancels the close without entering the window"
+    );
+    elapse(cx, crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 3);
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        peek.tick(std::time::Instant::now() + crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 2);
+        assert!(
+            peek.out,
+            "the strip stays open for a pointer resting in the reach"
+        );
+    });
+}
+
+#[gpui::test]
 fn a_drag_moving_over_a_closing_strip_does_not_reopen_it(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, VisualTestContext};
 

@@ -4338,18 +4338,19 @@ fn watch_reach_step(
     window_id: &WindowId,
     host: &dyn crate::host::UiHost,
     window: &mut gpui::Window,
+    dragging: bool,
 ) -> bool {
     if !with_known_peek(window_id, |p| p.out).unwrap_or(false) {
         return false;
     }
     let window_width = crate::scale::points(window.viewport_size().width);
     let pointer = host.pointer_in_window(window);
-    let above = pointer.is_some_and(|at| above_peek(at, window_width));
+    let above = !dragging && pointer.is_some_and(|at| above_peek(at, window_width));
     let on_strip = pointer.is_some_and(|at| over_peek(at, window_width));
     let (changed, closing) = with_known_peek(window_id, |p| {
         let changed = p.pointer_moved(
             above || on_strip,
-            false,
+            dragging,
             crate::sidebar::motion_clock::now(),
         );
         (changed, p.out && p.leave_at.is_some())
@@ -4378,8 +4379,9 @@ fn watch_reach(
         .spawn(cx, async move |cx| {
             loop {
                 cx.background_executor().timer(PEEK_REACH_POLL).await;
-                let keeps =
-                    cx.update(|window, _| watch_reach_step(&window_id, host.as_ref(), window));
+                let keeps = cx.update(|window, cx| {
+                    watch_reach_step(&window_id, host.as_ref(), window, cx.has_active_drag())
+                });
                 if !keeps.unwrap_or(false) {
                     break;
                 }
@@ -4454,10 +4456,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                     window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, w, cx| {
                         if phase == gpui::DispatchPhase::Capture {
                             let dragging = cx.has_active_drag();
-                            let held = !dragging
-                                && exit_host
-                                    .pointer_in_window(w)
-                                    .is_some_and(|at| above_peek(at, window_width));
+                            let pointer = exit_host.pointer_in_window(w);
+                            let watched = !dragging && pointer.is_some();
+                            let held =
+                                watched && pointer.is_some_and(|at| above_peek(at, window_width));
                             with_peek(&exit_window, |p| {
                                 let now = crate::sidebar::motion_clock::now();
                                 if held {
@@ -4466,7 +4468,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                                     p.leave_from(now, dragging);
                                 }
                             });
-                            if held {
+                            if watched {
                                 watch_reach(w, cx, exit_window.clone(), Arc::clone(&exit_host));
                             }
                             w.refresh();
