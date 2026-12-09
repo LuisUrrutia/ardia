@@ -277,10 +277,15 @@
     return absolute([...art].sort((a, b) => size(b) - size(a))[0].src);
   };
   const POSTER_MAX_LENGTH = 2048;
+  const isWebAddress = (src) => typeof src === "string" && apply(matchesPattern, /^https?:/i, [src]);
   const posterOf = (m) => {
     if (!m || m.tagName !== "VIDEO" || typeof m.poster !== "string" || !m.poster) return null;
     const src = absolute(m.poster);
-    return src && src.length <= POSTER_MAX_LENGTH && apply(matchesPattern, /^https?:/i, [src]) ? src : null;
+    return src && src.length <= POSTER_MAX_LENGTH && isWebAddress(src) ? src : null;
+  };
+  const artworkFor = (metadata, m) => {
+    const art = artworkOf(metadata);
+    return isWebAddress(art) ? art : posterOf(m) || art;
   };
   const NOW_PLAYING_DRIFT_S = 1;
   let lastNowPlaying = null;
@@ -300,7 +305,7 @@
         title: md?.title || document.title || "",
         artist: md?.artist || "",
         album: md?.album || "",
-        artwork: artworkOf(md) || posterOf(el),
+        artwork: artworkFor(md, el),
         playbackState: sessionState !== "none" ? sessionState : el ? (el.paused || el.ended ? "paused" : "playing") : "none",
         position: onTimeline ? onTimeline.position : (el?.currentTime ?? 0),
         duration: Number.isFinite(duration) ? duration : null,

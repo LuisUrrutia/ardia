@@ -27,8 +27,15 @@ pub struct ArtworkCache {
 }
 
 impl ArtworkCache {
-    pub fn get(&self, key: &ArtworkKey) -> Option<Arc<Image>> {
-        self.ready.get(key).cloned()
+    pub fn get(&mut self, key: &ArtworkKey) -> Option<Arc<Image>> {
+        let image = self.ready.get(key).cloned()?;
+        if self.order.back() != Some(key)
+            && let Some(at) = self.order.iter().position(|kept| kept == key)
+            && let Some(used) = self.order.remove(at)
+        {
+            self.order.push_back(used);
+        }
+        Some(image)
     }
 
     pub fn begin(&mut self, key: &ArtworkKey, now: Instant) -> bool {
@@ -319,6 +326,12 @@ mod tests {
             cache.get(&key("https://b/0")).is_none(),
             "oldest goes first"
         );
+        let shown = key(&format!("https://b/{MAX_CACHED_ARTWORK}"));
+        for n in 0..MAX_CACHED_ARTWORK * 2 {
+            assert!(cache.get(&shown).is_some(), "art on screen stays cached");
+            cache.settle(key(&format!("https://d/{n}")), Some(Arc::clone(&image)), t0);
+        }
+        assert_eq!(cache.len(), MAX_CACHED_ARTWORK);
         for n in 0..MAX_FAILED_ARTWORK * 3 {
             cache.settle(key(&format!("https://c/{n}")), None, t0);
         }

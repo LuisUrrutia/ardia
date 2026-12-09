@@ -1024,6 +1024,36 @@ test("a playing video with no poster reports no artwork, so the site icon stands
   assert.equal(reports.at(-1).artwork, null);
 });
 
+const withSessionArtwork = (src) => {
+  class MediaSession {
+    setActionHandler() {}
+    setPositionState() {}
+  }
+  const mediaSession = new MediaSession();
+  mediaSession.playbackState = "playing";
+  mediaSession.metadata = { title: "Clip", artist: "", album: "", artwork: [{ src, sizes: "512x512" }] };
+  return { MediaStream: class MediaStream {}, navigator: { mediaSession, userActivation: { isActive: true, hasBeenActive: true } } };
+};
+
+test("Media Session artwork that can't be fetched gives way to the video's poster", () => {
+  for (const named of ["blob:https://site.example/1", "data:image/png;base64,AAAA"]) {
+    const env = loadPageScript({ overrides: withSessionArtwork(named) });
+    playingVideo(env, { poster: "/thumbs/clip.jpg" });
+    const reports = nowPlayingReports(env);
+    assert.ok(reports.length > 0, named);
+    assert.equal(reports.at(-1).artwork, "https://site.example/thumbs/clip.jpg", named);
+  }
+  const env = loadPageScript({ overrides: withSessionArtwork("blob:https://site.example/1") });
+  playingVideo(env, { poster: "" });
+  assert.equal(nowPlayingReports(env).at(-1).artwork, "blob:https://site.example/1", "with no poster the page's own artwork is still reported");
+});
+
+test("Media Session artwork on the web still wins over the poster", () => {
+  const env = loadPageScript({ overrides: withSessionArtwork("https://cdn.example/cover.jpg") });
+  playingVideo(env, { poster: "/thumbs/clip.jpg" });
+  assert.equal(nowPlayingReports(env).at(-1).artwork, "https://cdn.example/cover.jpg");
+});
+
 test("a video poster still stands in as artwork when the page overrides RegExp.prototype.exec", () => {
   for (const override of REGEXP_EXEC_OVERRIDES) {
     const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
