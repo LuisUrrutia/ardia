@@ -56,6 +56,10 @@ fn is_disallowed_method(method: &str) -> bool {
         || method.starts_with("permissions.")
         || method.starts_with("test.")
         || method.starts_with("devtools.")
+        || matches!(
+            method,
+            "sites.set" | "sites.reset" | "downloads.setSettings" | "downloads.keep"
+        )
 }
 
 fn is_page_method(method: &str) -> bool {
@@ -1036,6 +1040,10 @@ mod tests {
             "permissions.respond",
             "devtools.logpoint",
             "devtools.send",
+            "sites.set",
+            "sites.reset",
+            "downloads.setSettings",
+            "downloads.keep",
             "test.pageWindowDrag",
         ] {
             assert!(

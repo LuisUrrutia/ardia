@@ -15,7 +15,6 @@ const CORE_ENGINE_SERVICES: &[&str] = &[
     "ac_browsing_data_clear",
     "ac_components_list",
     "ac_downloads_list",
-    "ac_downloads_set_settings",
     "ac_downloads_settings",
     "ac_favicons_get",
     "ac_favicons_peek",
@@ -47,24 +46,6 @@ const CORE_ENGINE_SERVICES: &[&str] = &[
     "ac_zoom_set",
 ];
 
-const CDP_ENGINE_SERVICES: &[&str] = &[
-    "ac_cli_act",
-    "ac_cli_answer_dialog",
-    "ac_cli_cancel",
-    "ac_cli_click",
-    "ac_cli_console_delta",
-    "ac_cli_devtools_close",
-    "ac_cli_devtools_open",
-    "ac_cli_devtools_send",
-    "ac_cli_hit_test",
-    "ac_cli_network_delta",
-    "ac_cli_owns_tab",
-    "ac_cli_page_delta",
-    "ac_cli_screenshot",
-    "ac_cli_snapshot",
-    "ac_cli_wait_settled",
-];
-
 const EXTENSION_ENGINE_SERVICES: &[&str] = &[
     "ac_extensions_configure",
     "ac_extensions_install",
@@ -90,7 +71,6 @@ fn valid_service(name: &str) -> bool {
 pub(crate) fn service_refusal(
     service: &str,
     engine_on: bool,
-    cdp_on: bool,
     extensions_on: bool,
 ) -> Option<String> {
     if !engine_on {
@@ -101,9 +81,6 @@ pub(crate) fn service_refusal(
     }
     if CORE_ENGINE_SERVICES.contains(&service) {
         return None;
-    }
-    if CDP_ENGINE_SERVICES.contains(&service) {
-        return (!cdp_on).then(|| format!("{service} requires the cdp capability"));
     }
     if EXTENSION_ENGINE_SERVICES.contains(&service) || service.starts_with("ac_extension_") {
         return (!extensions_on).then(|| format!("{service} requires the extensions grant"));
@@ -138,7 +115,6 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 if let Some(why) = service_refusal(
                     &service,
                     call_ctx.effective.engine,
-                    call_ctx.manifest.capabilities.cdp,
                     call_ctx.effective.extensions,
                 ) {
                     return responder.reject(why);
@@ -213,19 +189,14 @@ mod tests {
 
     #[test]
     fn engine_services_enforce_capability_gates_and_refuse_credentials_and_files() {
-        assert!(service_refusal("ac_history_query", true, false, false).is_none());
-        assert!(service_refusal("ac_favicons_get", true, false, false).is_none());
-        assert!(service_refusal("ac_history_query", false, true, true).is_some());
+        assert!(service_refusal("ac_history_query", true, false).is_none());
+        assert!(service_refusal("ac_favicons_get", true, false).is_none());
+        assert!(service_refusal("ac_history_query", false, true).is_some());
 
-        assert!(service_refusal("ac_cli_devtools_open", true, false, false).is_some());
-        assert!(service_refusal("ac_cli_screenshot", true, false, false).is_some());
-        assert!(service_refusal("ac_cli_devtools_open", true, true, false).is_none());
-        assert!(service_refusal("ac_cli_screenshot", true, true, false).is_none());
-
-        assert!(service_refusal("ac_extensions_list", true, false, false).is_some());
-        assert!(service_refusal("ac_extension_storage_get", true, false, false).is_some());
-        assert!(service_refusal("ac_extensions_list", true, false, true).is_none());
-        assert!(service_refusal("ac_extension_storage_get", true, false, true).is_none());
+        assert!(service_refusal("ac_extensions_list", true, false).is_some());
+        assert!(service_refusal("ac_extension_storage_get", true, false).is_some());
+        assert!(service_refusal("ac_extensions_list", true, true).is_none());
+        assert!(service_refusal("ac_extension_storage_get", true, true).is_none());
 
         for forbidden in [
             "ac_passwords_reveal",
@@ -233,16 +204,21 @@ mod tests {
             "ac_autofill_cards",
             "ac_cookies_import",
             "ac_local_storage_read",
+            "ac_cli_devtools_open",
+            "ac_cli_devtools_send",
+            "ac_cli_snapshot",
+            "ac_cli_screenshot",
             "ac_cli_control",
             "ac_cli_set_interceptors",
             "ac_cli_devtools_endpoint",
+            "ac_downloads_set_settings",
             "ac_downloads_command",
             "ac_bookmarks_export_html",
             "ac_site_settings_set",
             "ac_unknown_service",
         ] {
             assert!(
-                service_refusal(forbidden, true, true, true).is_some(),
+                service_refusal(forbidden, true, true).is_some(),
                 "{forbidden} must be refused"
             );
         }
