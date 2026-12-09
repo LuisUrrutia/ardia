@@ -44,13 +44,10 @@ diff --git a/services/media_session/audio_focus_manager.cc b/services/media_sess
 diff --git a/services/media_session/audio_focus_manager.h b/services/media_session/audio_focus_manager.h
 --- a/services/media_session/audio_focus_manager.h
 +++ b/services/media_session/audio_focus_manager.h
-@@ -191,6 +191,11 @@ class AudioFocusManager : public mojom::AudioFocusManager,
+@@ -191,6 +191,8 @@ class AudioFocusManager : public mojom::AudioFocusManager,
  
    mojom::EnforcementMode enforcement_mode_;
  
-+  // The request |MaybeUpdateActiveSession| bound last. While no controllable
-+  // session is playing it stays bound, so pausing the newest one does not
-+  // hand the controller to a different paused tab.
 +  std::optional<base::UnguessableToken> active_session_id_;
 +
    bool ducking_all_audio_ = false;
