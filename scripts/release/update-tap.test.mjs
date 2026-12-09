@@ -228,6 +228,31 @@ test("options after the DMG url, on its line or the next ones, survive both dire
   }
 });
 
+test("an arch stanza written over several lines is replaced whole, in both directions", (t) => {
+  const multiline = dualCask("nightly", nightly, armSum, intelSum).replace('  arch intel: "-x86_64"\n', '  arch arm:   "",\n       intel: "-x86_64"\n');
+  const toDual = tapWith(t, { [casks.nightly.path]: multiline });
+  const dual = run(toDual, nextNightly, { assets: assetsFor(nextNightly, newArmSum, newIntelSum) });
+  assert.equal(dual.status, 0, dual.output);
+  assert.equal(caskOf(toDual, casks.nightly.path), dualCask("nightly", nextNightly, newArmSum, newIntelSum));
+  const toArm = tapWith(t, { [casks.nightly.path]: multiline });
+  const arm = run(toArm, nextNightly, { assets: assetsFor(nextNightly, newArmSum) });
+  assert.equal(arm.status, 0, arm.output);
+  assert.equal(caskOf(toArm, casks.nightly.path), armCask("nightly", nextNightly, newArmSum));
+});
+
+test("a local DMG that can't be hashed stops instead of passing on the published digest alone", (t) => {
+  const original = armCask("nightly", nightly, armSum);
+  const work = tapWith(t, { [casks.nightly.path]: original });
+  for (const tool of ["sha256sum", "shasum"]) {
+    writeFileSync(join(work, "bin", tool), "#!/usr/bin/env bash\necho \"$0: read error\" >&2\nexit 1\n");
+    chmodSync(join(work, "bin", tool), 0o755);
+  }
+  const result = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum), dist: { [`Ardia-${nextNightly}.dmg`]: "arm" } });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.stderr, /error: couldn't hash \S+\/dist\/Ardia-0\.2\.51-nightly\.5\.dmg/);
+  assert.equal(caskOf(work, casks.nightly.path), original);
+});
+
 test("a release that skipped Intel turns the two-architecture cask back into the arm-only one", (t) => {
   const work = tapWith(t, { [casks.nightly.path]: dualCask("nightly", nightly, armSum, intelSum) });
   const result = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum) });

@@ -40,7 +40,9 @@ published_sum() {
 checked_sum() {
   local name="$1" file="${RELEASE_DIST:-$2}/$1" published local_sum="" sum
   published="$(published_sum "$name")"
-  [ ! -f "$file" ] || local_sum="$(sha256_file "$file")"
+  if [ -f "$file" ]; then
+    local_sum="$(sha256_file "$file")" && [[ "$local_sum" =~ ^[0-9a-f]{64}$ ]] || die "couldn't hash $file"
+  fi
   [ -z "$published" ] || [ -z "$local_sum" ] || [ "$published" = "$local_sum" ] \
     || die "the published $name ($published) isn't $file ($local_sum)"
   sum="${published:-$local_sum}"
@@ -69,7 +71,8 @@ current="$(sed -n 's/^  version "\(.*\)"$/\1/p' "$file")"
 [ -n "$current" ] || die "can't read the version in $tap's $cask"
 
 awk -v version="$version" -v arm="$arm_sum" -v intel="$intel_sum" '
-  /^  arch / { drop_blank = 1; next }
+  in_arch { in_arch = /,$/; drop_blank = !in_arch; next }
+  /^  arch / { in_arch = /,$/; drop_blank = !in_arch; next }
   drop_blank && /^$/ { drop_blank = 0; next }
   { drop_blank = 0 }
   in_sha256 { in_sha256 = /,$/; next }
