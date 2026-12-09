@@ -655,7 +655,7 @@ fn pinned_tab_artwork(
     let Some(home) = tab
         .pinned_url
         .as_deref()
-        .filter(|_| tab.custom_icon.is_none())
+        .filter(|home| !home.is_empty() && tab.custom_icon.is_none())
     else {
         return live;
     };
