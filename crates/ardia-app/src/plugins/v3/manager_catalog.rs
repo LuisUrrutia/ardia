@@ -17,6 +17,19 @@ use crate::plugins::folders::PinEntry;
 use crate::plugins::official::{Download, Pinned};
 use crate::plugins::programs::Places;
 
+pub struct LaunchPin {
+    dir: PathBuf,
+    stamp: official::TreeStamp,
+    pinned: Arc<Pinned>,
+}
+
+impl LaunchPin {
+    fn still_current(self, dir: &Path) -> Option<Arc<Pinned>> {
+        (self.dir == dir && official::tree_stamp(dir).as_ref() == Some(&self.stamp))
+            .then_some(self.pinned)
+    }
+}
+
 impl Manager {
     pub fn programs(&self) -> &Arc<Linker> {
         &self.programs
@@ -67,7 +80,7 @@ impl Manager {
     pub(super) fn link_programs(
         &self,
         id: &str,
-        launch_verified: Option<(PathBuf, Arc<Pinned>)>,
+        launch_pin: Option<LaunchPin>,
     ) -> Option<LinkState> {
         let manifest = self.manifest(id)?;
         if manifest.contributions.programs.is_empty() {
@@ -84,10 +97,23 @@ impl Manager {
             official,
             approved_hash,
         };
-        match launch_verified.filter(|(verified_dir, _)| *verified_dir == request.dir) {
-            Some((_, pinned)) => self.programs.link_verified(request, Some(pinned)),
+        match launch_pin.and_then(|pin| pin.still_current(&request.dir)) {
+            Some(pinned) => self.programs.link_verified(request, Some(pinned)),
             None => self.programs.link(request),
         }
+    }
+
+    #[cfg(test)]
+    pub fn link_programs_after_launch_check(
+        &self,
+        id: &str,
+        between: impl FnOnce(),
+    ) -> Option<LinkState> {
+        let dir = self.folder(id)?;
+        let manifest = self.manifest(id)?;
+        let (_, launch_pin) = self.runtime_manifest(id, &dir, manifest).ok()?;
+        between();
+        self.link_programs(id, launch_pin)
     }
 
     pub(super) fn runtime_manifest(
@@ -95,7 +121,7 @@ impl Manager {
         id: &str,
         dir: &Path,
         manifest: ManifestV3,
-    ) -> Result<(ManifestV3, Option<Arc<Pinned>>), String> {
+    ) -> Result<(ManifestV3, Option<LaunchPin>), String> {
         if !self.pins(id, manifest.official) {
             return Ok((manifest, None));
         }
@@ -106,21 +132,27 @@ impl Manager {
         let verified = (dir == self.official_root().join(id))
             .then(|| official::verified_copy(&self.official_catalog(), &receipts, id, dir))
             .flatten();
-        if verified.is_some()
-            && let Some(receipt) = receipts.get(id)
-        {
-            match before.filter(|stamp| official::tree_stamp(dir).as_ref() == Some(stamp)) {
-                Some(stamp) => self.record_intact(id, receipt.digest.clone(), stamp, true),
-                None => self.invalidate_intact(id),
+        let Some((manifest, pinned)) = verified else {
+            self.invalidate_intact(id);
+            self.unlink_programs(id, false);
+            return Err(TAMPERED_OFFICIAL.to_owned());
+        };
+        let settled = before.filter(|stamp| official::tree_stamp(dir).as_ref() == Some(stamp));
+        match (settled, receipts.get(id)) {
+            (Some(stamp), Some(receipt)) => {
+                self.record_intact(id, receipt.digest.clone(), stamp.clone(), true);
+                let launch_pin = LaunchPin {
+                    dir: dir.to_path_buf(),
+                    stamp,
+                    pinned,
+                };
+                Ok((manifest, Some(launch_pin)))
+            }
+            _ => {
+                self.invalidate_intact(id);
+                Ok((manifest, None))
             }
         }
-        verified
-            .map(|(manifest, pinned)| (manifest, Some(pinned)))
-            .ok_or_else(|| {
-                self.invalidate_intact(id);
-                self.unlink_programs(id, false);
-                TAMPERED_OFFICIAL.to_owned()
-            })
     }
 
     pub(super) fn reconcile_programs_at_start(&self) {

@@ -501,8 +501,7 @@ impl Manager {
                 .map_err(|problems| problems.join("; "))?;
             (entry.found.dir.clone(), entry.found.source, manifest)
         };
-        let (manifest, pinned) = self.runtime_manifest(id, &dir, manifest)?;
-        let launch_verified = pinned.map(|pinned| (dir.clone(), pinned));
+        let (manifest, launch_pin) = self.runtime_manifest(id, &dir, manifest)?;
         let effective = {
             let book = self.book.lock();
             let grants = book
@@ -661,7 +660,7 @@ impl Manager {
             pillars.start();
         }
         self.refresh_hot();
-        self.link_programs(id, launch_verified);
+        self.link_programs(id, launch_pin);
         telemetry::note(Event::Enabled);
         telemetry::took(Timing::Enable, started.elapsed());
         Ok(())
