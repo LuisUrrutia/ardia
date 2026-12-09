@@ -276,22 +276,22 @@ mod metal {
     type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 
     static DRAWING: Mutex<()> = Mutex::new(());
+    static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     const EXIT_WAIT: Duration = Duration::from_secs(2);
 
     pub(super) fn last_frame_drawn() -> Option<parking_lot::MutexGuard<'static, ()>> {
         DRAWING.try_lock_for(EXIT_WAIT)
     }
 
-    extern "C" fn hold_the_gpu_through_exit() {
-        if let Some(drawing) = last_frame_drawn() {
-            std::mem::forget(drawing);
-        }
+    extern "C" fn stop_drawing_once_the_gpu_is_done() {
+        EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(last_frame_drawn());
     }
 
     fn finish_the_gpu_frame_before_exit() {
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         REGISTERED.call_once(|| unsafe {
-            libc::atexit(hold_the_gpu_through_exit);
+            libc::atexit(stop_drawing_once_the_gpu_is_done);
         });
     }
 
@@ -407,6 +407,9 @@ mod metal {
             };
             encoder.endEncoding();
             let _drawing = DRAWING.lock();
+            if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
             buffer.commit();
             buffer.waitUntilCompleted();
             (buffer.status() == MTLCommandBufferStatus::Completed).then_some(())
@@ -1483,7 +1486,7 @@ mod glow_timing {
     }
 
     #[test]
-    fn an_exit_waits_out_the_frame_on_the_gpu_and_holds_back_the_next_one() {
+    fn a_pass_waits_while_an_exit_waits_out_the_frame_on_the_gpu() {
         let request = request("glow-exit");
         let unheld = Instant::now();
         assert!(metal::delivered_page_image(&request, 0.5).is_some());
