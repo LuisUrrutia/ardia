@@ -6170,7 +6170,7 @@ void ShellHostView::CreateTabFromCopy(Profile* profile, const base::DictValue& a
   const std::string container = String(args, "container");
   if (kind == "clone") {
     content::WebContents* clone = InsertClone(profile, source, container);
-    if (!clone) {
+    if (!clone && !container.empty()) {
       return std::move(done).Run(false, base::Value("The source tab belongs to another container"));
     }
     return CreateTabAdopting(profile, std::move(plain), clone, std::move(done));
@@ -6228,7 +6228,7 @@ content::WebContents* ShellHostView::InsertClone(Profile* profile, const std::st
     TabBinding* found = host->BindingForKey(source);
     if (found && found->contents() && found->contents()->GetBrowserContext() == profile) original = found->contents();
   }
-  if (!ardia::IsInRequestedPartition(profile, container, original)) return nullptr;
+  if (original && !ardia::IsInRequestedPartition(profile, container, original)) return nullptr;
   BrowserWindowInterface* member = original ? EnsureMember(profile) : nullptr;
   if (!member) return nullptr;
   std::unique_ptr<content::WebContents> copy = original->Clone();
@@ -6256,6 +6256,7 @@ content::WebContents* ShellHostView::InsertRestored(Profile* profile,
       return nullptr;
     }
     content::WebContents::CreateParams params(profile, site_instance.get());
+    params.initially_hidden = true;
     std::unique_ptr<content::WebContents> isolated =
         content::WebContents::Create(params);
     std::vector<std::unique_ptr<content::NavigationEntry>> entries =

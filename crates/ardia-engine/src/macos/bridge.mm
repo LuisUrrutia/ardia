@@ -3153,6 +3153,9 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
     if (!gStarted || !engine) return ARDIA_BRIDGE_NOT_STARTED;
     ArdiaCoreProfile *profile = ProfileFor(profileId);
     if (!profile) return ARDIA_BRIDGE_UNKNOWN_PROFILE;
+    if ([op isEqualToString:@"container_clear"] || [op isEqualToString:@"container_delete"]) {
+      NeedContainers(profile, @selector(deleteContainer:completion:));
+    }
     ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
     if ([op isEqualToString:@"offTheRecord"]) {
       [engine offTheRecordProfileFor:profile
@@ -3172,9 +3175,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
       [profile clearBrowsingData:Strings(args, @"types")
                            since:date
                       completion:^{ [done finish:@{}]; }];
-    } else if (([op isEqualToString:@"container_clear"] || [op isEqualToString:@"container_delete"]) &&
-               ![profile respondsToSelector:@selector(deleteContainer:completion:)]) {
-      [done fail:@"this engine build has no tab containers"];
     } else if ([op isEqualToString:@"container_clear"]) {
       [profile clearContainer:Str(args, @"container")
                         types:Strings(args, @"types")

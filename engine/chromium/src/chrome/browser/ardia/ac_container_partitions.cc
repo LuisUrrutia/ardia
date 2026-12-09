@@ -47,7 +47,9 @@ constexpr uint32_t kContainerSiteData =
     content::StoragePartition::REMOVE_DATA_MASK_SERVICE_WORKERS |
     content::StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE |
     content::StoragePartition::REMOVE_DATA_MASK_BACKGROUND_FETCH |
-    content::StoragePartition::REMOVE_DATA_MASK_MEDIA_LICENSES;
+    content::StoragePartition::REMOVE_DATA_MASK_MEDIA_LICENSES |
+    content::StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS |
+    content::StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS;
 
 uint32_t PartitionMaskFor(uint64_t remover_mask) {
   using Remover = content::BrowsingDataRemover;
@@ -67,6 +69,10 @@ uint32_t PartitionMaskFor(uint64_t remover_mask) {
        Partition::REMOVE_DATA_MASK_BACKGROUND_FETCH},
       {Remover::DATA_TYPE_MEDIA_LICENSES,
        Partition::REMOVE_DATA_MASK_MEDIA_LICENSES},
+      {Remover::DATA_TYPE_INTEREST_GROUPS,
+       Partition::REMOVE_DATA_MASK_INTEREST_GROUPS},
+      {Remover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
+       Partition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS},
   };
   uint32_t mask = 0;
   for (const auto& [remover, partition] : kTypes) {

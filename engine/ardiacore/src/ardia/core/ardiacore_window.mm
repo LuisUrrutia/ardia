@@ -371,6 +371,7 @@
     }
     content::WebContents::CreateParams create_params(profile.chromeProfile,
                                                      site_instance.get());
+    create_params.initially_hidden = !foreground;
     std::unique_ptr<content::WebContents> isolated =
         content::WebContents::Create(create_params);
     std::vector<std::unique_ptr<content::NavigationEntry>> entries =
