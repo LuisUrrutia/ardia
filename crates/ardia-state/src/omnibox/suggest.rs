@@ -717,6 +717,19 @@ struct Segment<'c> {
     pick: Option<Ranked<'c>>,
     pick_cut: bool,
     folder: Option<Ranked<'c>>,
+    folder_saved: Option<&'c SavedRow>,
+}
+
+fn saved_without_anchor<'i>(index: &'i SuggestionIndex, c: &Candidate) -> Option<&'i SavedRow> {
+    let shown_anchor = c.shown.find(['?', '#'])?;
+    if !c.shown[shown_anchor..].starts_with('#') || !route_of(&c.url).is_empty() {
+        return None;
+    }
+    let plain = with_root_slash(&c.url[..c.url.find('#')?]);
+    index
+        .visits_at
+        .get(&plain)
+        .or_else(|| index.marks_at.get(&plain))
 }
 
 fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
@@ -1038,12 +1051,18 @@ pub fn build_suggestions(
                         pick: None,
                         pick_cut: false,
                         folder: None,
+                        folder_saved: None,
                     });
-                    if completable
-                        && cut.is_none()
-                        && segment.folder.as_ref().is_none_or(|f| s > f.s)
-                    {
-                        segment.folder = Some(ranked());
+                    if cut.is_none() && segment.folder.as_ref().is_none_or(|f| s > f.s) {
+                        let saved = if completable {
+                            None
+                        } else {
+                            saved_without_anchor(index, c)
+                        };
+                        if completable || saved.is_some() {
+                            segment.folder = Some(ranked());
+                            segment.folder_saved = saved;
+                        }
                     }
                     if c.visits > 0 {
                         if !current && segment_counted_pages.insert(c.key.as_str()) {
@@ -1116,7 +1135,8 @@ pub fn build_suggestions(
         order += 1;
     }
     let mut segment_cut = false;
-    let mut segment_folder: Option<&Candidate> = None;
+    let mut segment_folder: Option<&str> = None;
+    let mut inline_saved: Option<&SavedRow> = None;
     if let Some((_, picked)) = segments
         .into_iter()
         .filter(|(_, segment)| {
@@ -1130,7 +1150,12 @@ pub fn build_suggestions(
         })
     {
         segment_cut = picked.pick_cut;
-        segment_folder = picked.folder.as_ref().map(|f| f.c);
+        segment_folder = picked.folder.as_ref().map(|f| {
+            picked
+                .folder_saved
+                .map_or(f.c.url.as_str(), |saved| saved.url.as_str())
+        });
+        inline_saved = picked.folder_saved.filter(|_| picked.pick.is_none());
         inline = picked.pick.or(picked.folder);
     }
     let ranked: Vec<Ranked<'_>> = if use_heap {
@@ -1175,10 +1200,16 @@ pub fn build_suggestions(
         .filter(|(_, score, exact)| *exact || *score >= 50.0)
         .collect();
     let target = inline.as_ref().map(|i| {
-        let (text, url) = inline_target(&q, i.c);
+        let (text, url) = match inline_saved {
+            Some(saved) => (
+                i.c.shown[..i.c.shown.find('#').unwrap_or(i.c.shown.len())].to_owned(),
+                saved.url.clone(),
+            ),
+            None => inline_target(&q, i.c),
+        };
         let saved = segment_cut
             .then(|| {
-                segment_folder.map(|c| c.url.clone()).or_else(|| {
+                segment_folder.map(str::to_owned).or_else(|| {
                     let folder = url.strip_suffix('/')?;
                     let row = index.visits_at.get(folder);
                     row.or_else(|| index.marks_at.get(folder))
@@ -2054,6 +2085,34 @@ mod tests {
             vec![saved("https://example.com/alpha", "Alpha", None)],
         );
         assert_eq!(unvisited.completion, "pine/");
+    }
+
+    #[test]
+    fn a_bookmarked_leaf_visited_only_with_an_anchor_wins_its_segment() {
+        let mut busy = saved("https://example.com/alpha#overview", "Alpha overview", None);
+        busy.visits = 100;
+        let result = suggest_from(
+            "example.com/al",
+            vec![busy, saved("https://example.com/alpine/team", "Team", None)],
+            vec![saved("https://example.com/alpha", "Alpha", None)],
+        );
+        assert_eq!(result.completion, "pha");
+        assert_eq!(
+            page(&result.items[0]),
+            ("https://example.com/alpha", "Alpha", None, true, false)
+        );
+
+        let mut unsaved = saved("https://example.com/alpha#overview", "Alpha overview", None);
+        unsaved.visits = 100;
+        let unsaved = suggest_from(
+            "example.com/al",
+            vec![
+                unsaved,
+                saved("https://example.com/alpine/team", "Team", None),
+            ],
+            vec![],
+        );
+        assert_eq!(unsaved.completion, "pine/");
     }
 
     #[test]
