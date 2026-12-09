@@ -62,7 +62,7 @@ function fakeTree(t, { published = false } = {}) {
       return "";
     }
   };
-  return { cache, run, curlCalls };
+  return { work, bin, cache, run, curlCalls };
 }
 
 function seedCache(cache) {
@@ -168,6 +168,23 @@ test("the engine download gives up on a stalled connection instead of hanging", 
   assert.ok(download, curlCalls());
   assert.match(download, /--connect-timeout \d+/);
   assert.match(download, /--speed-limit \d+ --speed-time \d+/);
+});
+
+test("a gh download that hangs after curl fails is killed at its deadline, so the build falls back instead of hanging", (t) => {
+  const { cache, run, bin, work } = fakeTree(t, { published: true });
+  const newest = seedCache(cache);
+  const ghPid = join(work, "gh.pid");
+  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
+  writeTool(join(bin, "gh"), `echo $$ > ${JSON.stringify(ghPid)}\nexec ${JSON.stringify(realSleep)} 600`);
+  const started = Date.now();
+  const result = run(undefined, { ARDIA_ENGINE_GH_DEADLINE: "2" });
+  assert.ok(Date.now() - started < 60_000);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), newest);
+  assert.match(result.stderr, /couldn't download ArdiaCore-abcdef012345\.tar\.xz/);
+  assert.ok(Date.now() - started >= 2_000);
+  const pid = Number(readFileSync(ghPid, "utf8").trim());
+  assert.throws(() => process.kill(pid, 0));
 });
 
 for (const [script, vendorVar, lockVar] of [

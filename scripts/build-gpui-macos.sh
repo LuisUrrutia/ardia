@@ -72,6 +72,8 @@ Environment:
   ARDIA_ENGINE_CACHE   Where prebuilt engines are kept, one folder per key (<key:12>-mac-x64 for Intel)
                        (default: ~/Library/Caches/ardia-engines)
   ARDIA_STRICT_ENGINE  1 for --strict-engine
+  ARDIA_ENGINE_GH_DEADLINE
+                       Seconds the gh fallback may take to download the engine after curl fails (default 1800)
 
 The prebuilt engine is the row for the engine key (engine/engine-key.sh --platform macos) in
 packages/ardiacore/prebuilt-engines.tsv, read from the commit, then the working tree, then
@@ -219,6 +221,19 @@ prebuilt_row() {
   printf '%s' "$row"
 }
 
+gh_download_within() {
+  local seconds="$1" pid deadline
+  shift
+  gh release download "$@" >/dev/null &
+  pid=$!
+  deadline=$((SECONDS + seconds))
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((SECONDS >= deadline)); then kill "$pid" 2>/dev/null; break; fi
+    sleep 1
+  done
+  wait "$pid"
+}
+
 download_prebuilt() {
   local key="$1" version="$2" sha="$3" built="$4" dest="$5"
   local tag asset partial
@@ -233,7 +248,7 @@ download_prebuilt() {
   if ! curl -fL --connect-timeout 15 --speed-limit 1024 --speed-time 60 --retry 3 --silent --show-error -o "$partial/$asset" \
     "https://github.com/$prebuilt_repo/releases/download/$tag/$asset"; then
     rm -f "$partial/$asset"
-    if ! command -v gh >/dev/null || ! gh release download "$tag" -R "$prebuilt_repo" -p "$asset" -D "$partial" >/dev/null; then
+    if ! command -v gh >/dev/null || ! gh_download_within "${ARDIA_ENGINE_GH_DEADLINE:-1800}" "$tag" -R "$prebuilt_repo" -p "$asset" -D "$partial"; then
       rm -rf "$partial"
       fail "couldn't download $asset from $prebuilt_repo's $tag release"
     fi
