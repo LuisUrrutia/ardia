@@ -298,7 +298,10 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
             PanelMsg::Copying => {
-                if self.panel.copies_page_url(cx)
+                let page = self.active_tab();
+                if self
+                    .panel
+                    .copies_page_url(page.as_ref().map(|tab| tab.url.as_str()), cx)
                     && let Some(hint) =
                         crate::popovers::toast::copy_url_hint(&state, ardia_state::store::now_ms())
                 {
