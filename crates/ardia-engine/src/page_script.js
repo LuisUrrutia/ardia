@@ -270,14 +270,15 @@
       return null;
     }
   };
+  const POSTER_MAX_LENGTH = 2048;
+  const isWebAddress = (src) => typeof src === "string" && apply(matchesPattern, /^https?:/i, [src]);
   const artworkOf = (metadata) => {
     const art = metadata && metadata.artwork;
     if (!art || !art.length) return null;
-    const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(/\s+/).map((s) => parseInt(s, 10) || 0));
-    return absolute([...art].sort((a, b) => size(b) - size(a))[0].src);
+    const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(" ").map((s) => parseInt(s, 10) || 0));
+    const ranked = [...art].sort((a, b) => size(b) - size(a)).map((a) => absolute(a.src));
+    return ranked.find(isWebAddress) || ranked[0];
   };
-  const POSTER_MAX_LENGTH = 2048;
-  const isWebAddress = (src) => typeof src === "string" && apply(matchesPattern, /^https?:/i, [src]);
   const posterOf = (m) => {
     if (!m || m.tagName !== "VIDEO" || typeof m.poster !== "string" || !m.poster) return null;
     const src = absolute(m.poster);

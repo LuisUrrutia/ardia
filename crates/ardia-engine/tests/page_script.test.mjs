@@ -1024,14 +1024,16 @@ test("a playing video with no poster reports no artwork, so the site icon stands
   assert.equal(reports.at(-1).artwork, null);
 });
 
-const withSessionArtwork = (src) => {
+const withSessionArtwork = (src) => withSessionArtworks([{ src, sizes: "512x512" }]);
+
+const withSessionArtworks = (artwork) => {
   class MediaSession {
     setActionHandler() {}
     setPositionState() {}
   }
   const mediaSession = new MediaSession();
   mediaSession.playbackState = "playing";
-  mediaSession.metadata = { title: "Clip", artist: "", album: "", artwork: [{ src, sizes: "512x512" }] };
+  mediaSession.metadata = { title: "Clip", artist: "", album: "", artwork };
   return { MediaStream: class MediaStream {}, navigator: { mediaSession, userActivation: { isActive: true, hasBeenActive: true } } };
 };
 
@@ -1052,6 +1054,25 @@ test("Media Session artwork on the web still wins over the poster", () => {
   const env = loadPageScript({ overrides: withSessionArtwork("https://cdn.example/cover.jpg") });
   playingVideo(env, { poster: "/thumbs/clip.jpg" });
   assert.equal(nowPlayingReports(env).at(-1).artwork, "https://cdn.example/cover.jpg");
+});
+
+const MIXED_ARTWORK = [
+  { src: "https://cdn.example/cover-256.jpg", sizes: "256x256" },
+  { src: "data:image/png;base64,AAAA", sizes: "512x512" },
+];
+
+test("smaller Media Session artwork on the web wins over a larger data image and the poster", () => {
+  for (const override of ["", ...REGEXP_EXEC_OVERRIDES]) {
+    const env = loadPageScript({ overrides: withSessionArtworks(MIXED_ARTWORK) });
+    if (override) vm.runInContext(override, env.context);
+    playingVideo(env, { poster: "/thumbs/clip.jpg" });
+    const reports = nowPlayingReports(env);
+    assert.ok(reports.length > 0, override);
+    assert.equal(reports.at(-1).artwork, "https://cdn.example/cover-256.jpg", override);
+  }
+  const env = loadPageScript({ overrides: withSessionArtworks(MIXED_ARTWORK.slice(1)) });
+  playingVideo(env, { poster: "" });
+  assert.equal(nowPlayingReports(env).at(-1).artwork, "data:image/png;base64,AAAA", "with nothing on the web and no poster the largest artwork is still reported");
 });
 
 test("a video poster still stands in as artwork when the page overrides RegExp.prototype.exec", () => {

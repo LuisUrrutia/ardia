@@ -81,8 +81,9 @@
     } else {
       const meta = session && session.metadata;
       const poster = m.tagName === "VIDEO" && typeof m.poster === "string" && m.poster.length <= 2048 && /^https?:/i.test(m.poster) ? m.poster : null;
-      const named = meta && meta.artwork && meta.artwork.length ? meta.artwork[meta.artwork.length - 1].src : null;
-      const art = typeof named === "string" && /^https?:/i.test(named) ? named : poster || named;
+      const named = meta && meta.artwork && meta.artwork.length ? Array.from(meta.artwork, (a) => a && a.src) : [];
+      const onWeb = named.filter((src) => typeof src === "string" && /^https?:/i.test(src));
+      const art = onWeb.length ? onWeb[onWeb.length - 1] : poster || (named.length ? named[named.length - 1] : null);
       const state = fromSession !== "none" ? fromSession : playing(m) ? "playing" : "paused";
       const duration = pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m.duration;
       post("nowPlaying", {
