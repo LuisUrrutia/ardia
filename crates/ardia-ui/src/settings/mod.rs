@@ -267,7 +267,7 @@ pub struct SettingsWindowView {
     flash_task: Option<gpui::Task<()>>,
     pub(crate) scroll: gpui::ScrollHandle,
     restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
-    revealing_focus: bool,
+    seen_focus: Option<FocusHandle>,
     pub(crate) backdrop: BackdropDriver,
     window_active: bool,
     away: bool,
@@ -459,7 +459,7 @@ impl SettingsWindowView {
             flash_task: None,
             scroll: gpui::ScrollHandle::new(),
             restoring_scroll: None,
-            revealing_focus: false,
+            seen_focus: None,
             backdrop: BackdropDriver::default(),
             window_active: crate::window::looks_active(window),
             away: false,
@@ -2201,8 +2201,6 @@ impl SettingsWindowView {
         } else {
             window.focus_next(cx);
         }
-        self.revealing_focus = true;
-        cx.notify();
     }
 
     fn reveal_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -2231,7 +2229,7 @@ impl SettingsWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.covered() || paging::focus_in_text_field(window) {
+        if self.covered(cx) || paging::focus_in_text_field(window) {
             return;
         }
         let offset = self.scroll.offset();
@@ -2251,8 +2249,9 @@ impl SettingsWindowView {
         }
     }
 
-    fn covered(&self) -> bool {
-        self.recording.is_some()
+    fn covered(&self, cx: &App) -> bool {
+        self.people.read(cx).is_open()
+            || self.recording.is_some()
             || self.menu.is_some()
             || self.scale_menu
             || self.sync.sheet.is_some()
@@ -2705,11 +2704,17 @@ impl SettingsWindowView {
         if self.backdrop.apply(window, std::time::Instant::now()) || self.flash.is_some() {
             window.request_animation_frame();
         }
-        if std::mem::take(&mut self.revealing_focus) {
-            let view = cx.entity().downgrade();
-            window.on_next_frame(move |window, cx| {
-                let _ = view.update(cx, |view, cx| view.reveal_focused(window, cx));
-            });
+        let focused = window.focused(cx);
+        if focused != self.seen_focus {
+            self.seen_focus = focused;
+            if window.last_input_was_keyboard() {
+                let view = cx.entity().downgrade();
+                window.on_next_frame(move |window, cx| {
+                    window.defer(cx, move |window, cx| {
+                        let _ = view.update(cx, |view, cx| view.reveal_focused(window, cx));
+                    });
+                });
+            }
         }
         if let Some((saved, consent)) = self.restoring_scroll.take() {
             let view = cx.entity().downgrade();
