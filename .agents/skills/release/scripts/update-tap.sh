@@ -16,7 +16,8 @@ case "$(channel_of "$version")" in
   nightly) cask="Casks/ardia@nightly.rb" ;;
 esac
 
-dmg_name="Ardia-$version.dmg"
+arm_dmg="Ardia-$version.dmg"
+intel_dmg="Ardia-$version-x86_64.dmg"
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{ print $1 }'
@@ -24,16 +25,39 @@ sha256_file() {
     shasum -a 256 "$1" | awk '{ print $1 }'
   fi
 }
-local_sum=""
-[ -f "$dist/$dmg_name" ] && local_sum="$(sha256_file "$dist/$dmg_name")"
-published="$(gh release view "v$version" -R "$REPO" --json assets \
-  -q ".assets[] | select(.name == \"$dmg_name\") | .digest" 2>/dev/null || true)"
-published="${published#sha256:}"
-[ -n "$published" ] || [ "$dry" = 1 ] || die "v$version's release has no $dmg_name yet: publish it first"
-[ -z "$published" ] || [ -z "$local_sum" ] || [ "$published" = "$local_sum" ] \
-  || die "the published $dmg_name ($published) isn't $dist/$dmg_name ($local_sum)"
-sum="${published:-$local_sum}"
-[ -n "$sum" ] || die "no $dmg_name on v$version's release or in $dist"
+assets="$(gh release view "v$version" -R "$REPO" --json assets \
+  -q '.assets[] | "\(.name) \(.digest // "")"' 2>/dev/null || true)"
+published_sum() {
+  local digest
+  digest="$(awk -v name="$1" '$1 == name { print $2; exit }' <<<"$assets")"
+  printf '%s' "${digest#sha256:}"
+}
+local_dmg() {
+  local dir
+  for dir in "$dist" "$root/dist/$version" "$root/dist/$version-x86_64"; do
+    [ -f "$dir/$1" ] && { printf '%s' "$dir/$1"; return 0; }
+  done
+}
+checked_sum() {
+  local name="$1" published file local_sum="" sum
+  published="$(published_sum "$name")"
+  file="$(local_dmg "$name")"
+  [ -z "$file" ] || local_sum="$(sha256_file "$file")"
+  [ -z "$published" ] || [ -z "$local_sum" ] || [ "$published" = "$local_sum" ] \
+    || die "the published $name ($published) isn't $file ($local_sum)"
+  sum="${published:-$local_sum}"
+  [ -z "$sum" ] || [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "$name's sha256 on v$version's release isn't 64 hex digits: $sum"
+  printf '%s' "$sum"
+}
+
+[ -n "$(published_sum "$arm_dmg")" ] || [ "$dry" = 1 ] || die "v$version's release has no $arm_dmg yet: publish it first"
+arm_sum="$(checked_sum "$arm_dmg")"
+[ -n "$arm_sum" ] || die "no $arm_dmg on v$version's release or in $dist"
+intel_sum="$(checked_sum "$intel_dmg")"
+if [ -n "$intel_sum" ] && [ -z "$(published_sum "$intel_dmg")" ] && [ "$dry" = 0 ]; then
+  echo "note: $intel_dmg isn't on v$version's release yet, so $cask stays Apple Silicon only until the Intel publish runs this again"
+  intel_sum=""
+fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ac-tap.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -42,17 +66,56 @@ file="$work/tap/$cask"
 [ -f "$file" ] || die "$tap has no $cask"
 current="$(sed -n 's/^  version "\(.*\)"$/\1/p' "$file")"
 [ -n "$current" ] || die "can't read the version in $tap's $cask"
-if [ "$current" = "$version" ] && grep -qx "  sha256 \"$sum\"" "$file"; then
-  echo "PASS  $tap's $cask is already $version"
+
+awk -v version="$version" -v arm="$arm_sum" -v intel="$intel_sum" '
+  /^  arch / { drop_blank = 1; next }
+  drop_blank && /^$/ { drop_blank = 0; next }
+  { drop_blank = 0 }
+  in_sha256 { in_sha256 = /,$/; next }
+  /^  sha256 / { in_sha256 = /,$/; next }
+  /^  depends_on arch: :arm64$/ { next }
+  /^  version "/ {
+    if (intel != "") print "  arch intel: \"-x86_64\"\n"
+    print "  version \"" version "\""
+    if (intel != "") print "  sha256 arm:   \"" arm "\",\n         intel: \"" intel "\""
+    else print "  sha256 \"" arm "\""
+    next
+  }
+  /^  url "/ && index($0, "/Ardia-#{version}") {
+    $0 = substr($0, 1, index($0, "/Ardia-#{version}")) "Ardia-#{version}" (intel != "" ? "#{arch}" : "") ".dmg\""
+  }
+  /^  depends_on macos: / && intel == "" { print "  depends_on arch: :arm64" }
+  { print }
+' "$file" > "$work/cask.rb"
+
+lines() { grep -cxF -- "$1" "$work/cask.rb" || true; }
+containing() { grep -cF -- "$1" "$work/cask.rb" || true; }
+expect() { [ "$2" = "$3" ] || die "$tap's $cask isn't laid out as expected: $1 (got $2, expected $3)"; }
+expect "version lines" "$(lines "  version \"$version\"")" 1
+expect "sha256 stanzas" "$(containing "sha256 ")" 1
+if [ -n "$intel_sum" ]; then
+  expect "arch stanzas" "$(lines '  arch intel: "-x86_64"')" 1
+  expect "arm sha256 lines" "$(lines "  sha256 arm:   \"$arm_sum\",")" 1
+  expect "intel sha256 lines" "$(lines "         intel: \"$intel_sum\"")" 1
+  expect "per-arch DMG urls" "$(containing '/Ardia-#{version}#{arch}.dmg"')" 1
+  expect "depends_on arch lines" "$(containing "depends_on arch:")" 0
+else
+  expect "sha256 lines" "$(lines "  sha256 \"$arm_sum\"")" 1
+  expect "Apple Silicon DMG urls" "$(containing '/Ardia-#{version}.dmg"')" 1
+  expect "arch references" "$(containing '#{arch}')" 0
+  expect "arch stanzas" "$(grep -c '^  arch ' "$work/cask.rb" || true)" 0
+  expect "depends_on arch lines" "$(lines "  depends_on arch: :arm64")" 1
+fi
+
+summary="sha256 $arm_sum${intel_sum:+, Intel sha256 $intel_sum}"
+if cmp -s "$file" "$work/cask.rb"; then
+  echo "PASS  $tap's $cask is already $version ($summary)"
   exit 0
 fi
 [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" = "$version" ] \
   || die "$tap's $cask is at $current, newer than $version"
 
-sed -e "s/^  version \".*\"$/  version \"$version\"/" -e "s/^  sha256 \".*\"$/  sha256 \"$sum\"/" "$file" > "$file.tmp"
-mv "$file.tmp" "$file"
-changed="$(git -C "$work/tap" diff --numstat -- "$cask" | awk '{ print $1 "+" $2 }')"
-[ "$changed" = "2+2" ] || [ "$current" = "$version" ] || die "expected the version and sha256 lines to change in $cask, got $changed"
+mv "$work/cask.rb" "$file"
 git -C "$work/tap" --no-pager diff -- "$cask"
 if [ "$dry" = 1 ]; then
   echo "dry run: $tap not pushed"
@@ -60,4 +123,4 @@ if [ "$dry" = 1 ]; then
 fi
 git -C "$work/tap" commit -q -m "$(basename "$cask" .rb) $version" -- "$cask"
 git -C "$work/tap" push -q origin HEAD:main
-echo "PASS  $tap's $cask is $version (sha256 $sum)"
+echo "PASS  $tap's $cask is $version ($summary)"
