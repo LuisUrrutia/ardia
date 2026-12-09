@@ -1378,7 +1378,7 @@ pub(crate) mod tests {
         static SCANS: AtomicUsize = AtomicUsize::new(0);
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = std::sync::Arc::new(parking_lot::Mutex::new(held));
-        let hung = |_: &std::fs::Metadata, _: &str| {
+        let hung = move |_: &std::fs::Metadata, _: &str| {
             let held = held.clone();
             linux::within(&SCANS, 1, Duration::from_millis(100), move || {
                 let _ = held.lock().recv();
