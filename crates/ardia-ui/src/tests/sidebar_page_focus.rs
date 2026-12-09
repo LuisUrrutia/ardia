@@ -9,7 +9,7 @@ use gpui::{
 
 use super::support::{Browser, CLICK_REACH};
 use crate::host::UiHost as _;
-use crate::msg::{Msg, RenameTarget};
+use crate::msg::{MenuTarget, Msg, RenameTarget};
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -298,22 +298,6 @@ fn clicking_a_profile_dot_keeps_keyboard_focus_on_the_shown_page(cx: &mut TestAp
     );
 
     drop_keys(&browser, cx);
-    assert!(!page_holds_focus(&browser, cx, &work_tab));
-    let asks_before_same = browser.host.page_focus_asks().len();
-    press(&browser, cx, dot_selector(&work), 6.0, MouseButton::Left);
-    frames(&browser, cx, retry);
-    assert_eq!(browser.active(), work_tab);
-    assert!(
-        page_holds_focus(&browser, cx, &work_tab),
-        "clicking the already-active profile dot returns keyboard focus to its page"
-    );
-    let asks = browser.host.page_focus_asks().split_off(asks_before_same);
-    assert!(
-        asks.contains(&work_tab),
-        "clicking the already-active profile dot asks the engine to focus its page: {asks:?}"
-    );
-
-    drop_keys(&browser, cx);
     press(&browser, cx, dot_selector(&home), 6.0, MouseButton::Left);
     frames(&browser, cx, retry);
     assert_eq!(browser.active(), home_tab);
@@ -498,14 +482,6 @@ fn every_profile_switch_path_gives_keys_to_the_shown_profiles_page(cx: &mut Test
     assert!(
         page_holds_focus(&browser, cx, &work_tab),
         "switching back from a profile without pages hands keyboard focus to the shown page"
-    );
-
-    drop_keys(&browser, cx);
-    run_command(&browser, cx, format!("switchProfile:{}", work.as_str()));
-    frames(&browser, cx, retry);
-    assert!(
-        page_holds_focus(&browser, cx, &work_tab),
-        "the shortcut for the profile already shown returns keyboard focus to its page"
     );
 
     open_tab_rename(&browser, cx, &work_tab);
@@ -808,7 +784,7 @@ fn a_rename_restarted_mid_switch_keeps_its_field_and_the_keys(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_rename_committed_by_a_switch_leaves_the_keys_with_an_open_close_prompt(
+fn a_profile_switch_under_an_open_menu_gives_the_page_its_keys_once_the_menu_closes(
     cx: &mut TestAppContext,
 ) {
     let TwoProfiles {
@@ -818,17 +794,22 @@ fn a_rename_committed_by_a_switch_leaves_the_keys_with_an_open_close_prompt(
         work_tab,
         ..
     } = two_profiles_showing_home(cx);
-    open_tab_rename(&browser, cx, &home_tab);
-    browser.typed(cx, "Home Draft");
-    browser
-        .handle
-        .update(cx, |view, _, cx| {
-            view.confirm_close = true;
-            cx.notify();
-        })
-        .expect("the window is open");
+    let open_menu = |browser: &Browser, cx: &mut TestAppContext, menu| {
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.handle(Msg::Menu(menu), window, cx)
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+    };
+    open_menu(
+        &browser,
+        cx,
+        Some((MenuTarget::Tab(home_tab.clone()), point(px(60.), px(80.)))),
+    );
     browser.redraw(cx);
-    assert!(rename_field_has_keys(&browser, cx));
+    assert!(browser.view(cx, |view| view.ui().menu.is_some()));
     let asks_before = browser.host.page_focus_asks().len();
 
     browser.act(
@@ -839,32 +820,30 @@ fn a_rename_committed_by_a_switch_leaves_the_keys_with_an_open_close_prompt(
         },
     );
     frames(&browser, cx, focus_retry_frames());
-
     assert_eq!(browser.active(), work_tab);
-    assert_eq!(
-        custom_title(&browser, &home_tab).as_deref(),
-        Some("Home Draft"),
-        "the switch commits the rename it interrupts"
-    );
-    assert!(
-        browser.view(cx, |view| view.confirm_close),
-        "the close prompt stays open across the switch"
-    );
     assert!(
         !page_holds_focus(&browser, cx, &work_tab),
-        "committing the interrupted rename never hands the keys past the close prompt"
+        "a profile switch leaves the keys with an open menu"
+    );
+    assert!(
+        !browser
+            .host
+            .page_focus_asks()
+            .split_off(asks_before)
+            .contains(&work_tab),
+        "the switched page isn't asked to take the keys while the menu is open"
+    );
+
+    open_menu(&browser, cx, None);
+    browser.redraw(cx);
+    frames(&browser, cx, focus_retry_frames());
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "closing the menu hands the keys to the page the switch showed"
     );
     let asks = browser.host.page_focus_asks().split_off(asks_before);
     assert!(
-        !asks.contains(&work_tab),
-        "the new profile's page isn't asked to take the keys under the close prompt: {asks:?}"
-    );
-
-    browser.click(cx, "close-downloads-cancel");
-    frames(&browser, cx, focus_retry_frames());
-    assert!(!browser.view(cx, |view| view.confirm_close));
-    assert!(
-        page_holds_focus(&browser, cx, &work_tab),
-        "dismissing the close prompt hands the keys to the page the switch showed"
+        asks.contains(&work_tab),
+        "closing the menu asks the engine to focus the switched page: {asks:?}"
     );
 }
