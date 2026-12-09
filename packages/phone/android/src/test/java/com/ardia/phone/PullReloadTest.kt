@@ -55,14 +55,15 @@ class PullReloadTest {
 
     @Test
     fun theReloadsCommitEndsThePullBeforeTheLoadFinishes() = runTest {
-        val state = MutableStateFlow(PageState(loadCompletions = 4, loadCommits = 7))
+        val state = MutableStateFlow(PageState(loadCompletions = 4, documentsStarted = 7, documentShown = 6))
         val atPull = state.value
         val completion = async { state.awaitPullReload(atPull) }
-        state.value = state.value.copy(isLoading = true)
+        state.value = state.value.copy(documentShown = 7)
+        state.value = state.value.copy(isLoading = true, documentsStarted = 8)
         testScheduler.runCurrent()
         assertFalse(completion.isCompleted)
 
-        state.value = state.value.copy(loadCommits = 8)
+        state.value = state.value.copy(documentShown = 8)
         assertTrue(completion.await())
         assertEquals(0L, currentTime)
     }

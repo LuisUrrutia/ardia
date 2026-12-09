@@ -610,7 +610,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
 
 internal suspend fun StateFlow<PageState>.awaitPullReload(atPull: PageState): Boolean =
     withTimeoutOrNull(PullToRefreshRules.TIMEOUT_MILLIS) {
-        first { it.loadCommits != atPull.loadCommits || it.loadCompletions != atPull.loadCompletions }
+        first { it.documentShown > atPull.documentsStarted || it.loadCompletions != atPull.loadCompletions }
     } != null
 
 internal object PageSettle {

@@ -990,6 +990,7 @@ internal class WebViewPage(
             it.copy(
                 url = url,
                 isLoading = true,
+                documentsStarted = startedDocuments,
                 failure = if (keepsFailure) it.failure else null,
                 security = PageSecurity.of(url, sawInsecureContent),
                 canGoBack = web.canGoBack(),
@@ -1041,7 +1042,7 @@ internal class WebViewPage(
     internal fun pageCommitVisible(web: WebView) {
         if (web !== webView) return
         visibleDocument = startedDocuments
-        update { it.copy(loadCommits = it.loadCommits + 1) }
+        update { it.copy(documentShown = visibleDocument) }
         logins.commitVisible(web)
     }
 
