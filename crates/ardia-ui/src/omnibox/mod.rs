@@ -486,12 +486,13 @@ impl CommandPanel {
         self.open && self.variant.hero()
     }
 
-    pub fn copies_page_url(&self, cx: &gpui::App) -> bool {
+    pub fn copies_page_url(&self, page_url: Option<&str>, cx: &gpui::App) -> bool {
         let input = self.input.read(cx);
         self.open
             && !self.variant.hero()
             && self.new_tab.is_none()
             && !self.initial_text.is_empty()
+            && page_url == Some(self.initial_text.as_str())
             && input.text() == self.initial_text
             && input.selection() == (0..input.text().len())
     }

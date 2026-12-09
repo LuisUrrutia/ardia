@@ -645,7 +645,7 @@ mod mac {
         shot.save("tab-switcher-split", 0, 2000);
     }
 
-    fn key(shot: &mut Shot, keys: &str) {
+    fn key(shot: &mut Shot, keys: &'static str) {
         shot.cx
             .update_window(shot.handle, |_, window, cx| {
                 window.dispatch_event(

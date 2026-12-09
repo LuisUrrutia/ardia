@@ -526,6 +526,28 @@ fn copying_part_of_the_address_or_typed_text_shows_no_shortcut_hint(cx: &mut Tes
         shortcut_hints(&b).is_empty(),
         "a new tab's bar holds no page address"
     );
+
+    b.keys(cx, "escape");
+    b.cmd_bar(cx, "@", None);
+    b.keys(cx, "cmd-a");
+    b.keys(cx, "cmd-c");
+    assert_eq!(copied_text(cx).as_deref(), Some("@"));
+    assert!(
+        shortcut_hints(&b).is_empty(),
+        "a bar opened on typed text holds no page address"
+    );
+}
+
+#[gpui::test]
+fn the_copy_url_hint_speaks_the_chosen_language(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    let keys = crate::keybindings::hint(&b.state(), "copyUrl").expect("Copy URL has a shortcut");
+    let hint = crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+        crate::popovers::toast::copy_url_hint(&b.state(), 0)
+    })
+    .expect("a hint");
+    assert_eq!(hint.message, "更快拷贝链接，请按");
+    assert_eq!(hinted_keys(&hint), Some(keys.as_str()));
 }
 
 #[gpui::test]

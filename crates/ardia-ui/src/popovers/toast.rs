@@ -280,7 +280,7 @@ pub fn hinted_keys(toast: &Toast) -> Option<&str> {
 
 pub fn copy_url_hint(state: &BrowserState, now: i64) -> Option<Toast> {
     let keys = crate::keybindings::hint(state, ardia_state::commands::Command::CopyUrl.id())?;
-    Some(shortcut_hint(COPY_URL_HINT, &keys, now))
+    Some(shortcut_hint(crate::i18n::t(COPY_URL_HINT), &keys, now))
 }
 
 pub fn icon_motion(toast: &Toast) -> Option<IconMotion> {
