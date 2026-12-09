@@ -33,6 +33,7 @@ pub const INCOMPLETE_READS: &str = "gpui_adoption_incomplete_reads";
 pub const SKIPPED_BACKUPS: &str = "gpui_adoption_skipped";
 pub const TEST_REFUSAL_ANSWER_ENV: &str = "ARDIA_TEST_REFUSAL_ANSWER";
 pub const PENDING_VERSION: u64 = 1;
+pub const HAND_OFF_COUNTS_FILE: &str = "launch-hand-off-counts.json";
 pub const PENDING_FIELDS: &[&str] = &[
     ADOPTIONS,
     REUSES,
@@ -1705,6 +1706,17 @@ pub fn pending_path(cache_root: &Path, data_dir: &Path) -> PathBuf {
     cache_root.join(format!("startup-failures-{}.json", data_dir_key(data_dir)))
 }
 
+pub fn hand_off_counts_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(HAND_OFF_COUNTS_FILE)
+}
+
+fn count_files(data_dir: &Path) -> Vec<PathBuf> {
+    startup_failures_path(data_dir)
+        .into_iter()
+        .chain([hand_off_counts_path(data_dir)])
+        .collect()
+}
+
 fn startup_failures_path(data_dir: &Path) -> Option<PathBuf> {
     cache_root(&|name| std::env::var(name).ok()).map(|root| pending_path(&root, data_dir))
 }
@@ -1754,6 +1766,14 @@ impl PendingCounts {
     pub fn under(cache_root: &Path, data_dir: &Path) -> Option<PendingCounts> {
         Some(PendingCounts {
             path: pending_path(cache_root, data_dir),
+            data_dir: data_dir.to_path_buf(),
+            epoch: sharing_epoch(data_dir)?,
+        })
+    }
+
+    pub fn beside_running_app(data_dir: &Path) -> Option<PendingCounts> {
+        Some(PendingCounts {
+            path: hand_off_counts_path(data_dir),
             data_dir: data_dir.to_path_buf(),
             epoch: sharing_epoch(data_dir)?,
         })
@@ -1906,17 +1926,16 @@ pub fn take_pending(
 }
 
 pub fn deliver_startup_counts(data_dir: &Path) {
-    let Some(pending) = startup_failures_path(data_dir) else {
-        return;
-    };
     if DELIVERING.set(()).is_err() {
         return;
     }
-    ardia_telemetry::counts::register_source(move |consent| {
-        let sharing =
-            consent.filter(|consent| ardia_telemetry::consent::still_valid(Some(consent)));
-        take_pending(&pending, sharing.map(|consent| consent.epoch()))
-    });
+    for pending in count_files(data_dir) {
+        ardia_telemetry::counts::register_source(move |consent| {
+            let sharing =
+                consent.filter(|consent| ardia_telemetry::consent::still_valid(Some(consent)));
+            take_pending(&pending, sharing.map(|consent| consent.epoch()))
+        });
+    }
 }
 
 struct SystemHost;
@@ -3293,5 +3312,24 @@ mod tests {
         assert!(!pending.path.exists());
         write_telemetry(&d, "e1", true, None);
         assert!(pending.record(ADOPTION_FAILURES).unwrap());
+    }
+
+    #[test]
+    fn counts_a_second_launch_leaves_sit_in_the_data_folder_the_running_app_reads() {
+        let d = react_native_folder();
+        assert!(PendingCounts::beside_running_app(&d).is_none());
+        write_telemetry(&d, "e1", true, None);
+        let pending = PendingCounts::beside_running_app(&d).unwrap();
+        assert_eq!(pending.path, d.join(HAND_OFF_COUNTS_FILE));
+        assert_eq!(pending.path, hand_off_counts_path(&d));
+        assert!(
+            pending
+                .record_each(&[(crate::instance::HAND_OFF_OTHER_QUEUE, 1)])
+                .unwrap()
+        );
+        assert!(count_files(&d).contains(&pending.path));
+        let counts = take_pending(&pending.path, Some("e1"));
+        assert_eq!(counts[crate::instance::HAND_OFF_OTHER_QUEUE], 1);
+        assert!(!pending.path.exists());
     }
 }

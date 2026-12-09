@@ -725,15 +725,12 @@ pub fn hand_off_with(
 
 #[cfg(unix)]
 fn note_hand_off_unconfirmed(
+    pending: Option<&crate::adopt::PendingCounts>,
     config: &LaunchConfig,
-    queue: &Path,
     outcome: &'static str,
     queueable: usize,
 ) {
-    let Some(pending) = queue
-        .parent()
-        .and_then(|cache| crate::adopt::PendingCounts::under(cache, &config.data_dir))
-    else {
+    let Some(pending) = pending else {
         return;
     };
     pending.note_each(&[
@@ -775,11 +772,15 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
     if std::os::unix::net::UnixStream::connect(config.socket_path()).is_ok() {
         let socket = config.socket_path();
         let record = file.file_name().and_then(|name| name.to_str());
+        let pending = crate::adopt::PendingCounts::beside_running_app(&config.data_dir);
+        let unconfirmed = |outcome: &'static str| {
+            note_hand_off_unconfirmed(pending.as_ref(), config, outcome, accepted)
+        };
         let mut running = match RunningArdia::connect(&socket, Duration::from_secs(2)) {
             Ok(running) => running,
             Err(problem) => {
                 log::warn!("the running Ardia didn't take the queued links: {problem}");
-                note_hand_off_unconfirmed(config, queue, HAND_OFF_ERROR, accepted);
+                unconfirmed(HAND_OFF_ERROR);
                 return None;
             }
         };
@@ -806,7 +807,7 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
                         delivered()
                     }
                     _ => {
-                        note_hand_off_unconfirmed(config, queue, HAND_OFF_OLDER_BUILD, accepted);
+                        unconfirmed(HAND_OFF_OLDER_BUILD);
                         None
                     }
                 }
@@ -815,22 +816,22 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
                 log::warn!(
                     "the running Ardia reads another launch queue, so it can't take the links"
                 );
-                note_hand_off_unconfirmed(config, queue, HAND_OFF_OTHER_QUEUE, accepted);
+                unconfirmed(HAND_OFF_OTHER_QUEUE);
                 None
             }
             Ok(Reply::Later) => {
                 log::warn!("the running Ardia didn't answer in time, so it may not have the links");
-                note_hand_off_unconfirmed(config, queue, HAND_OFF_LATER, accepted);
+                unconfirmed(HAND_OFF_LATER);
                 None
             }
             Ok(Reply::Refused { message, .. }) => {
                 log::warn!("the running Ardia didn't take the queued links: {message}");
-                note_hand_off_unconfirmed(config, queue, HAND_OFF_REFUSED, accepted);
+                unconfirmed(HAND_OFF_REFUSED);
                 None
             }
             Err(problem) => {
                 log::warn!("the running Ardia didn't take the queued links: {problem}");
-                note_hand_off_unconfirmed(config, queue, HAND_OFF_ERROR, accepted);
+                unconfirmed(HAND_OFF_ERROR);
                 None
             }
         };
@@ -1628,27 +1629,29 @@ mod tests {
 
         use serde_json::{Value, json};
 
-        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
-        let data = tempfile::tempdir().unwrap();
-        let cache = tempfile::tempdir().unwrap();
-        let sharing = |on: bool| {
+        fn write_sharing(folder: &Path, on: bool, epoch: &str) {
             std::fs::write(
-                data.path().join("telemetry.json"),
+                folder.join("telemetry.json"),
                 json!({
                     "version": 2,
                     "sharing": on,
                     "installId": "11111111-2222-4333-8444-555555555555",
                     "decidedAt": 1,
                     "askDoneAt": 1,
-                    "epoch": "e1",
+                    "epoch": epoch,
                 })
                 .to_string(),
             )
             .unwrap();
-        };
+        }
+
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let data = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let sharing = |on: bool| write_sharing(data.path(), on, "e1");
         sharing(true);
         let queue = queue_in(cache.path(), data.path());
-        let pending = crate::adopt::pending_path(cache.path(), data.path());
+        let pending = crate::adopt::hand_off_counts_path(data.path());
         let parsed = crate::cli::parse(
             [
                 "ardia".into(),
@@ -1663,10 +1666,13 @@ mod tests {
         };
         config.open_urls.push("   ".to_owned());
         let socket = config.socket_path();
-        let run = |reply: Option<Value>, removes_record: bool| {
+        let run_while = |reply: Option<Value>,
+                         removes_record: bool,
+                         sharing_during: Option<(bool, &'static str)>| {
             let _ = std::fs::remove_file(&socket);
             let listener = UnixListener::bind(&socket).unwrap();
             let records = queue.clone();
+            let folder = data.path().to_path_buf();
             let server = std::thread::spawn(move || {
                 for stream in listener.incoming().take(2) {
                     let mut stream = stream.unwrap();
@@ -1680,6 +1686,9 @@ mod tests {
                     if removes_record {
                         std::fs::remove_file(records.join(record)).unwrap();
                     }
+                    if let Some((on, epoch)) = sharing_during {
+                        write_sharing(&folder, on, epoch);
+                    }
                     if let Some(reply) = &reply {
                         writeln!(stream, "{reply}").unwrap();
                     }
@@ -1690,6 +1699,8 @@ mod tests {
             server.join().unwrap();
             code
         };
+        let run =
+            |reply: Option<Value>, removes_record: bool| run_while(reply, removes_record, None);
         let kept = || crate::adopt::take_pending(&pending, Some("e1"));
         let counted = |outcome: &str, times: u64| {
             let mut fields = serde_json::Map::new();
@@ -1718,6 +1729,14 @@ mod tests {
             "counts add up until the running Ardia takes them"
         );
         assert!(kept().is_empty() && !pending.exists());
+        assert_eq!(
+            std::fs::read_dir(cache.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            [queue.file_name().unwrap()],
+            "the counts sit beside the running Ardia's socket, where it reads them whichever launch queue it uses"
+        );
 
         let refused = json!({
             "id": 0,
@@ -1742,6 +1761,21 @@ mod tests {
         });
         assert_eq!(run(Some(older), false), None);
         assert_eq!(kept(), counted(HAND_OFF_OLDER_BUILD, 1));
+
+        assert_eq!(run_while(None, false, Some((true, "e2"))), None);
+        assert!(
+            kept().is_empty() && !pending.exists(),
+            "a hand-off that began in one sharing period isn't counted in the next"
+        );
+        sharing(true);
+
+        sharing(false);
+        assert_eq!(run_while(None, false, Some((true, "e1"))), None);
+        assert!(
+            kept().is_empty() && !pending.exists(),
+            "a hand-off that began with sharing off isn't counted once it's on"
+        );
+        sharing(true);
 
         sharing(false);
         assert_eq!(run(None, false), None);
