@@ -706,8 +706,7 @@ fn passwords_offered(host: &MockUiHost, offered: bool) {
     );
 }
 
-const ICLOUD_NOTE: &str =
-    "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions.";
+const ICLOUD_NOTE: &str = "iCloud Passwords can change this setting. If it won't stay on, turn off iCloud Passwords in Extensions.";
 
 #[gpui::test]
 fn save_passwords_names_the_extension_that_can_keep_it_off(cx: &mut TestAppContext) {

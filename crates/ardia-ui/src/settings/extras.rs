@@ -1338,15 +1338,15 @@ pub fn kept_off_by_extensions_note(names: &[&str]) -> Option<String> {
     Some(match names {
         [] => return None,
         [one] => crate::i18n::tf(
-            "{name} can keep this off. To let Ardia manage passwords, turn it off in Extensions.",
+            "{name} can change this setting. If it won't stay on, turn off {name} in Extensions.",
             &[("name", one)],
         ),
         [first, second] => crate::i18n::tf(
-            "{first} and {second} can keep this off. To let Ardia manage passwords, turn them off in Extensions.",
+            "{first} and {second} can change this setting. If it won't stay on, turn them off in Extensions.",
             &[("first", first), ("second", second)],
         ),
         [first, rest @ ..] => crate::i18n::tf(
-            "{first} and {count} others can keep this off. To let Ardia manage passwords, turn them off in Extensions.",
+            "{first} and {count} others can change this setting. If it won't stay on, turn them off in Extensions.",
             &[("first", first), ("count", &rest.len().to_string())],
         ),
     })
@@ -2191,19 +2191,19 @@ mod tests {
         assert_eq!(
             kept_off_by_extensions_note(&["iCloud Passwords"]).as_deref(),
             Some(
-                "iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions."
+                "iCloud Passwords can change this setting. If it won't stay on, turn off iCloud Passwords in Extensions."
             )
         );
         assert_eq!(
             kept_off_by_extensions_note(&["A", "B"]).as_deref(),
             Some(
-                "A and B can keep this off. To let Ardia manage passwords, turn them off in Extensions."
+                "A and B can change this setting. If it won't stay on, turn them off in Extensions."
             )
         );
         assert_eq!(
             kept_off_by_extensions_note(&["A", "B", "C"]).as_deref(),
             Some(
-                "A and 2 others can keep this off. To let Ardia manage passwords, turn them off in Extensions."
+                "A and 2 others can change this setting. If it won't stay on, turn them off in Extensions."
             )
         );
     }
@@ -2216,7 +2216,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             note,
-            "iCloud Passwords 和其他 2 个扩展程序可能会让此项保持关闭。如需让 Ardia 管理密码，请在“扩展程序”中停用它们。"
+            "iCloud Passwords 和其他 2 个扩展程序可以更改此设置。如果此项无法保持开启，请在“扩展程序”中停用它们。"
+        );
+        let one = crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+            kept_off_by_extensions_note(&["iCloud Passwords"])
+        });
+        assert_eq!(
+            one.as_deref(),
+            Some(
+                "iCloud Passwords 可以更改此设置。如果此项无法保持开启，请在“扩展程序”中停用 iCloud Passwords。"
+            )
         );
     }
 
@@ -2292,7 +2301,7 @@ mod tests {
         assert_eq!(
             kept_off_by_extensions_note(&["{second}", "B"]).as_deref(),
             Some(
-                "{second} and B can keep this off. To let Ardia manage passwords, turn them off in Extensions."
+                "{second} and B can change this setting. If it won't stay on, turn them off in Extensions."
             )
         );
     }
