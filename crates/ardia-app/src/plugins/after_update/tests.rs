@@ -413,15 +413,20 @@ fn a_group_whose_leader_exited_is_seen_as_exited_and_empty() {
 }
 
 #[cfg(unix)]
-struct GroupReaper(i32);
+const FORKING_CHAINS: &str = "for chain in 1 2 3 4; do /usr/bin/perl -e 'for my $n (1..400) { my $p = fork; exit 0 if $p; open my $f, \">\", $ARGV[0] if $n == 20 } sleep 30' \"$1\" & done; wait";
+
+#[cfg(unix)]
+struct GroupReaper(Child, i32);
 
 #[cfg(unix)]
 impl Drop for GroupReaper {
     fn drop(&mut self) {
         let end = Instant::now() + Duration::from_secs(5);
-        while unsafe { libc::killpg(self.0, libc::SIGKILL) } == 0 && Instant::now() < end {
+        while unsafe { libc::killpg(self.1, libc::SIGKILL) } == 0 && Instant::now() < end {
+            let _ = self.0.try_wait();
             std::thread::yield_now();
         }
+        let _ = self.0.wait();
     }
 }
 
@@ -431,19 +436,15 @@ fn a_hard_stop_leaves_nothing_a_group_forked_while_it_was_stopped() {
     let dir = tempfile::tempdir().unwrap();
     for round in 0..20 {
         let ready = dir.path().join(format!("ready-{round}"));
-        let chains = format!(
-            "for chain in 1 2 3 4; do /usr/bin/perl -e 'for my $n (1..400) {{ my $p = fork; exit 0 if $p; open my $f, \">\", $ARGV[0] if $n == 20 }} sleep 30' {} & done; wait",
-            ready.display()
-        );
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", &chains]);
+        command.args(["-c", FORKING_CHAINS, "sh"]).arg(&ready);
         os::prepare(&mut command);
-        let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
-        let _reaper = GroupReaper(group.id() as i32);
+        let (child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+        let mut reaper = GroupReaper(child, group.id() as i32);
         group.start().unwrap();
         assert!(until(Duration::from_secs(5), || ready.exists()));
         group.stop(true);
-        child.wait().unwrap();
+        reaper.0.wait().unwrap();
         assert!(
             until(Duration::from_secs(2), || unsafe {
                 libc::killpg(group.id() as i32, 0)
