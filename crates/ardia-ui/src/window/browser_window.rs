@@ -86,6 +86,8 @@ struct DockSlide {
 
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
+const PROFILE_SWITCH_FOCUS: &str = "page_focus_returns_after_profile_switch";
+const CLOSE_PROMPT_FOCUS: &str = "page_focus_returns_after_close_prompt";
 const GLOW_END_SLACK: Duration = Duration::from_millis(50);
 const VIEWPORT_PROMPT_ROOM: f32 = 480.0;
 
@@ -144,6 +146,7 @@ pub struct BrowserWindowView {
     pub(crate) profile_switch: Option<(Instant, f32)>,
     pub(crate) shown_profile: ProfileId,
     pub(crate) confirm_close: bool,
+    page_keys_wait_for_close_prompt: bool,
     pub(crate) layout: Option<ChromeLayout>,
     app_appearance: Option<ardia_state::settings::Appearance>,
     pub(crate) overlays: PaneOverlays,
@@ -542,6 +545,7 @@ impl BrowserWindowView {
             profile_switch: None,
             shown_profile: profile,
             confirm_close: false,
+            page_keys_wait_for_close_prompt: false,
             layout: None,
             app_appearance: None,
             overlays: PaneOverlays::default(),
@@ -633,6 +637,10 @@ impl BrowserWindowView {
 
     pub fn panel(&self) -> &CommandPanel {
         &self.panel
+    }
+
+    pub fn asks_before_closing(&self) -> bool {
+        self.confirm_close
     }
 
     pub fn chrome_layout(&self) -> Option<ChromeLayout> {
@@ -778,7 +786,7 @@ impl BrowserWindowView {
         self.host.dispatch(action);
         self.on_store(Topics::ALL, window, cx);
         if reselecting_profile {
-            self.give_keys_to_profile_page(None, window, cx);
+            self.give_keys_to_shown_page(None, PROFILE_SWITCH_FOCUS, window, cx);
         }
     }
 
@@ -791,8 +799,19 @@ impl BrowserWindowView {
         if self.ui.rename.is_some()
             && matches!(action, Action::SwitchProfile { window: target, .. } if *target == self.window_id)
         {
-            self.commit_rename(window, cx);
+            self.commit_rename_leaving_keys_to_the_switch(window, cx);
         }
+    }
+
+    fn commit_rename_leaving_keys_to_the_switch(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rename_input.focus_handle(cx).is_focused(window) {
+            window.blur(cx);
+        }
+        self.commit_rename(window, cx);
     }
 
     fn reselects_shown_profile(&self, action: &Action) -> bool {
@@ -1109,7 +1128,7 @@ impl BrowserWindowView {
                 .clone()
                 .map(|target| (target, self.rename_session));
             cx.defer_in(window, move |view, window, cx| {
-                view.give_keys_to_profile_page(interrupted_rename, window, cx)
+                view.give_keys_to_shown_page(interrupted_rename, PROFILE_SWITCH_FOCUS, window, cx)
             });
         }
         let shown = self.state.sidebar_shown(self.window_id.as_str());
@@ -1662,7 +1681,7 @@ impl BrowserWindowView {
         let Some(msg) = msg.deliver(&*self.host, Some(&self.window_id), cx) else {
             self.on_store(Topics::ALL, window, cx);
             if reselecting_profile {
-                self.give_keys_to_profile_page(None, window, cx);
+                self.give_keys_to_shown_page(None, PROFILE_SWITCH_FOCUS, window, cx);
             }
             return;
         };
@@ -1904,9 +1923,11 @@ impl BrowserWindowView {
                 .people
                 .update(cx, |layer, cx| layer.handle(msg, window, cx)),
             Msg::ConfirmClose(close) => {
-                self.confirm_close = false;
                 if close {
+                    self.confirm_close = false;
                     self.host.request_window_close(self.window_id.clone());
+                } else {
+                    self.dismiss_close_prompt(window, cx);
                 }
                 cx.notify();
             }
@@ -2058,9 +2079,10 @@ impl BrowserWindowView {
         }
     }
 
-    fn give_keys_to_profile_page(
+    fn give_keys_to_shown_page(
         &mut self,
         interrupted_rename: Option<(RenameTarget, u64)>,
+        counted: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2071,7 +2093,7 @@ impl BrowserWindowView {
             && self.ui.rename.as_ref() == Some(&target)
             && self.rename_session == session
         {
-            self.commit_rename(window, cx);
+            self.commit_rename_leaving_keys_to_the_switch(window, cx);
         }
         let target = self.page_focus_target().map(|tab| tab.id.clone());
         let page_has_keys = target.as_ref().is_some_and(|tab| {
@@ -2086,19 +2108,32 @@ impl BrowserWindowView {
                         .as_ref()
                         .is_some_and(|wait| wait.tab == *tab))
         });
-        if page_has_keys
-            || !self.chrome_free_for_page(window, cx)
-            || self.prompt_holds_keys_over_switch()
+        if page_has_keys || !self.chrome_free_for_page(window, cx) {
+            return;
+        }
+        if self.confirm_close {
+            self.page_keys_wait_for_close_prompt = true;
+            return;
+        }
+        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
             || (self.panel.is_open() && !self.panel.is_hero())
             || self.state.shown_peek(self.window_id.as_str()).is_some()
         {
             return;
         }
-        ardia_telemetry::counts::count("page_focus_returns_after_profile_switch");
+        ardia_telemetry::counts::count(counted);
         self.refocus_page(window, cx);
     }
 
-    fn prompt_holds_keys_over_switch(&self) -> bool {
+    fn dismiss_close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_close = false;
+        cx.notify();
+        if std::mem::take(&mut self.page_keys_wait_for_close_prompt) {
+            self.give_keys_to_shown_page(None, CLOSE_PROMPT_FOCUS, window, cx);
+        }
+    }
+
+    fn prompt_holds_keys(&self) -> bool {
         self.confirm_close || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
     }
 
@@ -3061,8 +3096,7 @@ impl BrowserWindowView {
             return;
         }
         if self.confirm_close {
-            self.confirm_close = false;
-            cx.notify();
+            self.dismiss_close_prompt(window, cx);
             return;
         }
         let key = self.window_id.as_str();
@@ -3943,7 +3977,7 @@ impl BrowserWindowView {
         if self.focus_tab.is_some()
             && (!self.panel.is_open() || self.panel.is_hero())
             && self.state.shown_peek(self.window_id.as_str()).is_none()
-            && !(switched_profile && self.prompt_holds_keys_over_switch())
+            && !(switched_profile && self.prompt_holds_keys())
             && free
         {
             let restore = if webkit.is_some() {
@@ -4001,15 +4035,14 @@ impl BrowserWindowView {
     fn close_prompt_takes_escape_first<A>(
         &mut self,
         _: &A,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.confirm_close {
             return;
         }
-        self.confirm_close = false;
         cx.stop_propagation();
-        cx.notify();
+        self.dismiss_close_prompt(window, cx);
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {

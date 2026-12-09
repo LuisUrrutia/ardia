@@ -1,13 +1,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ardia_state::{Action, ProfileId, TabId};
+use ardia_state::{Action, ProfileId, TabId, Topics};
 use gpui::{
     AppContext as _, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
     point, px,
 };
 
 use super::support::{Browser, CLICK_REACH};
+use crate::host::UiHost as _;
+use crate::msg::{Msg, RenameTarget};
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -643,5 +645,226 @@ fn a_profile_switch_leaves_keys_with_search_tabs_or_a_close_prompt(cx: &mut Test
     assert!(
         !page_holds_focus(&browser, cx, &home_tab),
         "a profile switch under an open close prompt leaves the keys with the prompt"
+    );
+
+    browser.click(cx, "close-downloads-cancel");
+    frames(&browser, cx, retry);
+    assert!(!browser.view(cx, |view| view.confirm_close));
+    assert!(
+        page_holds_focus(&browser, cx, &home_tab),
+        "dismissing the close prompt hands the keys to the page the switch showed"
+    );
+}
+
+struct TwoProfiles {
+    browser: Browser,
+    home: ProfileId,
+    work: ProfileId,
+    home_tab: TabId,
+    work_tab: TabId,
+}
+
+fn two_profiles_showing_home(cx: &mut TestAppContext) -> TwoProfiles {
+    let browser = Browser::open(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let home_tab = browser.new_tab(cx, "https://home.example/");
+    attach_page(&browser, cx, &home_tab);
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        },
+    );
+    let work = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("work profile");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work.clone(),
+        },
+    );
+    let work_tab = browser.new_tab(cx, "https://work.example/");
+    attach_page(&browser, cx, &work_tab);
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: home.clone(),
+        },
+    );
+    frames(&browser, cx, focus_retry_frames());
+    assert!(
+        page_holds_focus(&browser, cx, &home_tab),
+        "the home profile's page has the keys before the scenario starts"
+    );
+    TwoProfiles {
+        browser,
+        home,
+        work,
+        home_tab,
+        work_tab,
+    }
+}
+
+fn focus_retry_frames() -> usize {
+    (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 4
+}
+
+fn rename_field_has_keys(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.rename_input.focus_handle(cx).is_focused(window)
+        })
+        .expect("the window is open")
+}
+
+fn custom_title(browser: &Browser, tab: &TabId) -> Option<String> {
+    browser
+        .state()
+        .tab(tab.as_str())
+        .and_then(|t| t.custom_title.clone())
+}
+
+#[gpui::test]
+fn a_rename_restarted_mid_switch_keeps_its_field_and_the_keys(cx: &mut TestAppContext) {
+    let TwoProfiles {
+        browser,
+        home,
+        work,
+        home_tab,
+        ..
+    } = two_profiles_showing_home(cx);
+    open_tab_rename(&browser, cx, &home_tab);
+    browser.typed(cx, "Abandoned");
+    let asks_before = browser.host.page_focus_asks().len();
+
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            for profile in [&work, &home] {
+                browser
+                    .host
+                    .store()
+                    .dispatch(Action::SwitchProfile {
+                        window: browser.window.clone(),
+                        profile: profile.clone(),
+                    })
+                    .expect("the profile switches");
+                view.on_store(Topics::ALL, window, cx);
+            }
+            view.handle(
+                Msg::Rename(Some(RenameTarget::Tab(home_tab.clone()))),
+                window,
+                cx,
+            );
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    frames(&browser, cx, focus_retry_frames());
+
+    assert_eq!(browser.active(), home_tab);
+    assert_eq!(
+        browser.view(cx, |view| view.ui().rename.clone()),
+        Some(RenameTarget::Tab(home_tab.clone())),
+        "the switch's handoff leaves a rename restarted after the switch open"
+    );
+    assert!(
+        rename_field_has_keys(&browser, cx),
+        "the restarted rename keeps the keys through the switch's handoff"
+    );
+    assert!(!page_holds_focus(&browser, cx, &home_tab));
+    assert_eq!(
+        custom_title(&browser, &home_tab),
+        None,
+        "the handoff never commits a rename session it didn't interrupt"
+    );
+    let asks = browser.host.page_focus_asks().split_off(asks_before);
+    assert!(
+        !asks.contains(&home_tab),
+        "the page isn't asked to take the keys from the restarted rename: {asks:?}"
+    );
+
+    browser.typed(cx, "Restarted");
+    browser.keys(cx, "enter");
+    assert_eq!(
+        custom_title(&browser, &home_tab).as_deref(),
+        Some("Restarted"),
+        "the restarted rename still commits what the user typed"
+    );
+}
+
+#[gpui::test]
+fn a_rename_committed_by_a_switch_leaves_the_keys_with_an_open_close_prompt(
+    cx: &mut TestAppContext,
+) {
+    let TwoProfiles {
+        browser,
+        work,
+        home_tab,
+        work_tab,
+        ..
+    } = two_profiles_showing_home(cx);
+    open_tab_rename(&browser, cx, &home_tab);
+    browser.typed(cx, "Home Draft");
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.confirm_close = true;
+            cx.notify();
+        })
+        .expect("the window is open");
+    browser.redraw(cx);
+    assert!(rename_field_has_keys(&browser, cx));
+    let asks_before = browser.host.page_focus_asks().len();
+
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work,
+        },
+    );
+    frames(&browser, cx, focus_retry_frames());
+
+    assert_eq!(browser.active(), work_tab);
+    assert_eq!(
+        custom_title(&browser, &home_tab).as_deref(),
+        Some("Home Draft"),
+        "the switch commits the rename it interrupts"
+    );
+    assert!(
+        browser.view(cx, |view| view.confirm_close),
+        "the close prompt stays open across the switch"
+    );
+    assert!(
+        !page_holds_focus(&browser, cx, &work_tab),
+        "committing the interrupted rename never hands the keys past the close prompt"
+    );
+    let asks = browser.host.page_focus_asks().split_off(asks_before);
+    assert!(
+        !asks.contains(&work_tab),
+        "the new profile's page isn't asked to take the keys under the close prompt: {asks:?}"
+    );
+
+    browser.click(cx, "close-downloads-cancel");
+    frames(&browser, cx, focus_retry_frames());
+    assert!(!browser.view(cx, |view| view.confirm_close));
+    assert!(
+        page_holds_focus(&browser, cx, &work_tab),
+        "dismissing the close prompt hands the keys to the page the switch showed"
     );
 }

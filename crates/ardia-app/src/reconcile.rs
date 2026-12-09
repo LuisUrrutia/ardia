@@ -1287,12 +1287,16 @@ impl AppCoordinator {
                     bridge
                         .window_profiles
                         .insert(window.id.clone(), window.profile_id.clone());
-                    if shown_profile.is_some() {
-                        bridge
-                            .profile_switch_refocus
-                            .insert(window.id.clone(), window.profile_id.clone());
-                    } else {
-                        bridge.profile_switch_refocus.remove(&window.id);
+                    match window.active_tab().filter(|_| shown_profile.is_some()) {
+                        Some(tab) => {
+                            bridge.profile_switch_refocus.insert(
+                                window.id.clone(),
+                                (window.profile_id.clone(), tab.clone()),
+                            );
+                        }
+                        None => {
+                            bridge.profile_switch_refocus.remove(&window.id);
+                        }
                     }
                 }
                 Err(problem) => {
@@ -1618,7 +1622,9 @@ impl AppCoordinator {
             .lock()
             .profile_switch_refocus
             .remove(&window.id)
-            .is_some_and(|profile| profile == window.profile_id)
+            .is_some_and(|(profile, tab)| {
+                profile == window.profile_id && window.active_tab() == Some(&tab)
+            })
     }
 
     pub(crate) fn flush_deferred_activate(&self, window_id: &WindowId, expected_seq: Option<u64>) {
@@ -3688,6 +3694,173 @@ mod little_frame_tests {
             ardia_ui::UiHost::take_pages_to_refocus(app.as_ref(), &window),
             vec![home_tab],
             "switching back queues a refocus for the previous profile's active page"
+        );
+    }
+
+    #[test]
+    fn a_profile_switch_whose_page_wakes_later_refocuses_it_once_the_deferred_activation_lands() {
+        let (app, _engine) = coordinator_with_backend(EngineBackend::Mac);
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .profile_id
+            .clone();
+        let work = create_profile(&app, "Work");
+        let home_tab = new_tab(&app, &window, "https://home.example/", Some(home.clone()));
+        pump_settled(&app);
+        switch_profile(&app, &window, &work);
+        let work_tab = new_tab(&app, &window, "https://work.example/", Some(work.clone()));
+        pump_settled(&app);
+        switch_profile(&app, &window, &home);
+        let take = |app: &AppCoordinator| ardia_ui::UiHost::take_pages_to_refocus(app, &window);
+        let pending = |app: &AppCoordinator| {
+            app.bridge
+                .lock()
+                .profile_switch_refocus
+                .get(&window)
+                .cloned()
+        };
+        let shown = |app: &AppCoordinator| app.bridge.lock().engine_active.get(&window).copied();
+        let _ = take(&app);
+        assert_eq!(shown(&app), app.engine_tab(&home_tab));
+        WAKES_SWITCHES_WITHOUT_A_WINDOW.with(|wakes| wakes.set(true));
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .unwrap();
+        app.reconcile();
+        let (waiting, ticket) = app
+            .bridge
+            .lock()
+            .deferred_activate
+            .get(&window)
+            .map(|(_, _, tab, generation)| (tab.clone(), *generation))
+            .expect("the switched profile's page waits to wake before it shows");
+        assert_eq!(waiting, work_tab);
+        assert_eq!(shown(&app), app.engine_tab(&home_tab));
+        assert_eq!(
+            pending(&app),
+            Some((work, work_tab.clone())),
+            "the switch keeps its refocus while its page waits to wake"
+        );
+        assert!(
+            take(&app).is_empty(),
+            "nothing asks for focus before the switched profile's page shows"
+        );
+        app.reconcile();
+        assert!(take(&app).is_empty());
+
+        app.release_tab_switch(&window, &work_tab, ticket);
+        assert_eq!(shown(&app), app.engine_tab(&work_tab));
+        assert_eq!(
+            take(&app),
+            vec![work_tab],
+            "the deferred activation asks to refocus the switched profile's page"
+        );
+        assert_eq!(
+            pending(&app),
+            None,
+            "the deferred activation spends the switch's refocus"
+        );
+        pump_settled(&app);
+        app.reconcile();
+        assert!(
+            take(&app).is_empty(),
+            "reconcile never asks again for a switch the deferred activation already refocused"
+        );
+    }
+
+    #[test]
+    fn a_switch_whose_page_never_shows_leaves_no_refocus_for_a_later_tab() {
+        let (app, _engine) = coordinator_with_backend(EngineBackend::Mac);
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .profile_id
+            .clone();
+        let work = create_profile(&app, "Work");
+        new_tab(&app, &window, "https://home.example/", Some(home.clone()));
+        pump_settled(&app);
+        switch_profile(&app, &window, &work);
+        let work_tab = new_tab(&app, &window, "https://work.example/", Some(work.clone()));
+        pump_settled(&app);
+        let restoring = app
+            .store()
+            .dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://restoring.example/".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        app.bridge
+            .lock()
+            .pending_restores
+            .insert(restoring.clone(), 1);
+        app.store()
+            .dispatch(Action::ActivateTab {
+                tab: restoring.clone(),
+            })
+            .unwrap();
+        app.reconcile();
+        assert_eq!(app.engine_tab(&restoring), None);
+        app.store()
+            .dispatch(Action::SwitchProfile {
+                window: window.clone(),
+                profile: home,
+            })
+            .unwrap();
+        app.reconcile();
+        let take = |app: &AppCoordinator| ardia_ui::UiHost::take_pages_to_refocus(app, &window);
+        let _ = take(&app);
+
+        app.store()
+            .dispatch(Action::SwitchProfile {
+                window: window.clone(),
+                profile: work.clone(),
+            })
+            .unwrap();
+        app.reconcile();
+        assert_eq!(
+            app.bridge
+                .lock()
+                .profile_switch_refocus
+                .get(&window)
+                .cloned(),
+            Some((work, restoring)),
+            "the switch waits for the page it switched to"
+        );
+        assert!(take(&app).is_empty());
+
+        app.store()
+            .dispatch(Action::ActivateTab {
+                tab: work_tab.clone(),
+            })
+            .unwrap();
+        app.reconcile();
+        let shown = app.bridge.lock().engine_active.get(&window).copied();
+        assert_eq!(shown, app.engine_tab(&work_tab));
+        assert!(
+            take(&app).is_empty(),
+            "a tab activated after the switch never spends the switch's refocus"
+        );
+        assert!(
+            !app.bridge
+                .lock()
+                .profile_switch_refocus
+                .contains_key(&window),
+            "a refocus for a page that never showed is dropped once another page shows"
         );
     }
 
