@@ -93,6 +93,26 @@ pub fn permission_prompt(
         result,
         remember: result != PermissionResult::Dismiss,
     };
+    let allow_once = model::permission_allows_once(ask).then(|| {
+        pill(
+            c,
+            "prompt-allow-once",
+            "Allow Once",
+            false,
+            guarded(
+                c,
+                &key,
+                vec![
+                    Msg::Count("permission_asks_allowed_once"),
+                    Msg::Permission {
+                        request: ask.id.clone(),
+                        result: PermissionResult::Accept,
+                        remember: false,
+                    },
+                ],
+            ),
+        )
+    });
     let body = prompt_body(
         c,
         PromptBody {
@@ -101,22 +121,22 @@ pub fn permission_prompt(
             title: copy.question.into(),
             message: Some("Click the lock to change this any time".into()),
             detail: Vec::new(),
-            buttons: vec![
-                pill(
-                    c,
-                    "prompt-block",
-                    "Don't Allow",
-                    false,
-                    guarded(c, &key, vec![resolve(PermissionResult::Deny)]),
-                ),
-                pill(
-                    c,
-                    "prompt-allow",
-                    "Allow",
-                    true,
-                    guarded(c, &key, vec![resolve(PermissionResult::Accept)]),
-                ),
-            ],
+            buttons: std::iter::once(pill(
+                c,
+                "prompt-block",
+                "Don't Allow",
+                false,
+                guarded(c, &key, vec![resolve(PermissionResult::Deny)]),
+            ))
+            .chain(allow_once)
+            .chain(std::iter::once(pill(
+                c,
+                "prompt-allow",
+                "Allow",
+                true,
+                guarded(c, &key, vec![resolve(PermissionResult::Accept)]),
+            )))
+            .collect(),
         },
     );
     let popover = prompt_popover(

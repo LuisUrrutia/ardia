@@ -1232,6 +1232,14 @@ pub fn zoom_percent(zoom: f64) -> String {
     format!("{}%", (zoom * 100.0).round() as i64)
 }
 
+pub fn permission_allows_once(ask: &PermissionAsk) -> bool {
+    !ask.permissions.is_empty()
+        && ask
+            .permissions
+            .iter()
+            .all(|kind| matches!(kind.as_str(), "camera" | "microphone" | "location"))
+}
+
 pub fn permission_result(accept: bool) -> PermissionResult {
     if accept {
         PermissionResult::Accept
