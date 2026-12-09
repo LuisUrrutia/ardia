@@ -508,12 +508,15 @@ impl ProgramControlBook {
         }
     }
 
+    pub fn serving(&self) -> bool {
+        matches!(self.server_state.as_deref(), Some("on" | "starting"))
+    }
+
     pub fn active_to_send(
         &mut self,
         shown: Option<(ardia_engine::EngineTabId, i32)>,
     ) -> Option<i32> {
-        let serving = matches!(self.server_state.as_deref(), Some("on" | "starting"));
-        if !serving || self.sent_active == shown {
+        if !self.serving() || self.sent_active == shown {
             return None;
         }
         self.sent_active = shown;
@@ -759,13 +762,21 @@ impl AppCoordinator {
             self.post(|coordinator| coordinator.sync_cli_active_tab());
             return;
         }
+        if !self.bridge.lock().program_control.serving() {
+            return;
+        }
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return;
         };
         let state = self.store().snapshot();
         let shown = crate::menu_bridge::focused_window(&state)
-            .and_then(|window| state.active_tab(window.as_str()))
-            .and_then(|tab| self.engine_tab(&tab.id))
+            .and_then(|window| {
+                let peek = state.shown_peek(window.as_str()).map(|peek| &peek.tab_id);
+                peek.or_else(|| state.active_tab(window.as_str()).map(|tab| &tab.id))
+                    .cloned()
+            })
+            .filter(|tab| self.internal_page_of(tab).is_none())
+            .and_then(|tab| self.engine_tab(&tab))
             .and_then(|live| Some((live, engine.tab_info(live).ok()?.tab_id)));
         let active = self.bridge.lock().program_control.active_to_send(shown);
         if let Some(active) = active {
@@ -886,6 +897,39 @@ mod tests {
                 json!(chrome_tab(&world.front)),
                 json!(chrome_tab(&world.hidden[0]))
             ]
+        );
+        let window = world.app.store().snapshot().window_order[0].clone();
+        let peek = world
+            .app
+            .dispatch_action(ardia_state::Action::OpenPeek {
+                window: window.clone(),
+                url: "https://peek.example/".into(),
+                source: Some(world.hidden[0].clone()),
+            })
+            .expect("peek")
+            .tab
+            .expect("peek tab");
+        world.pump();
+        world.pump();
+        assert_eq!(actives().last(), Some(&json!(chrome_tab(&peek))));
+        world
+            .app
+            .dispatch_quietly(ardia_state::Action::ClosePeek { window });
+        world.pump();
+        world.pump();
+        assert_eq!(actives().last(), Some(&json!(chrome_tab(&world.hidden[0]))));
+        world.app.show_internal_page(
+            &world.hidden[0],
+            &ardia_ui::InternalPage::History {
+                query: String::new(),
+            },
+        );
+        world.pump();
+        world.pump();
+        assert_eq!(
+            actives().last(),
+            Some(&json!(-1)),
+            "a page Ardia draws over the tab names no page"
         );
     }
 
