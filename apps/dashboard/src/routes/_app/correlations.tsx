@@ -172,6 +172,7 @@ function CorrelationsPage() {
         description={`${rangeSentence(range)}. Test relationships across telemetry metrics, behavioral cohorts, and lagged time series.`}
       >
         <OrchidSegmentTabs
+          idPrefix="correlations-mode"
           ariaLabel="Correlation analysis mode"
           value={mode}
           onChange={(next) => update({ mode: next })}
@@ -209,9 +210,11 @@ function CorrelationsPage() {
         })}
       </div>
 
-      {mode === "scatter" ? <ScatterLab range={range} x={x} y={y} segment={segment} onChange={update} /> : null}
-      {mode === "cohorts" ? <CohortsLab range={range} outcome={outcome} onChange={update} /> : null}
-      {mode === "timeseries" ? <TimeSeriesLab range={range} left={left} right={right} onChange={update} /> : null}
+      <div role="tabpanel" id={`correlations-mode-panel-${mode}`} aria-labelledby={`correlations-mode-tab-${mode}`}>
+        {mode === "scatter" ? <ScatterLab range={range} x={x} y={y} segment={segment} onChange={update} /> : null}
+        {mode === "cohorts" ? <CohortsLab range={range} outcome={outcome} onChange={update} /> : null}
+        {mode === "timeseries" ? <TimeSeriesLab range={range} left={left} right={right} onChange={update} /> : null}
+      </div>
     </>
   );
 }
@@ -310,6 +313,7 @@ function ScatterLab({
         </label>
         <div className="ml-auto">
           <OrchidSegmentTabs
+            idPrefix="scatter-view"
             ariaLabel="Chart mode"
             value={chartView}
             onChange={setChartView}
@@ -359,6 +363,7 @@ function ScatterLab({
             </div>
           </div>
 
+          <div role="tabpanel" id={`scatter-view-panel-${chartView}`} aria-labelledby={`scatter-view-tab-${chartView}`}>
           <Panel
             title={`${data.x.label} vs ${data.y.label}`}
             description={data.interpretation.summary}
@@ -487,6 +492,7 @@ function ScatterLab({
               <SqlPreview sql={data.sql} />
             </div>
           </Panel>
+          </div>
 
           <Panel title="By segment" description={`Breakdown by ${CORRELATION_SEGMENTS.find((s) => s.id === segment)?.label.toLowerCase()}.`}>
             <DataTable
@@ -602,7 +608,7 @@ function CohortsLab({
                     const isGood = (r.diff >= 0) === data.outcome.goodWhenHigh;
                     return (
                       <span className={cn("font-medium", !r.significant ? "text-muted-foreground" : isGood ? "text-[var(--orchid-success)]" : "text-[var(--orchid-danger)]")}>
-                        {r.lift !== null ? `${r.lift.toFixed(2)}×` : "∞"}
+                        {r.lift !== null ? `${r.lift.toFixed(2)}×` : "–"}
                         <span className="ml-1 text-[11px] opacity-75">
                           ({r.diff >= 0 ? "+" : ""}
                           {(r.diff * 100).toFixed(1)} pts)
@@ -613,13 +619,12 @@ function CohortsLab({
                 },
                 {
                   key: "z",
-                  header: "z-score",
+                  header: "Adj. p",
                   align: "right",
-                  sort: (r) => Math.abs(r.zScore),
+                  sort: (r) => -r.adjustedP,
                   cell: (r) => (
                     <span className={cn("font-mono text-[11px]", r.significant ? "text-foreground" : "text-muted-foreground")}>
-                      {r.zScore >= 0 ? "+" : ""}
-                      {r.zScore.toFixed(1)}
+                      {r.test === "none" ? "–" : r.adjustedP < 0.001 ? "<0.001" : r.adjustedP.toFixed(3)}
                     </span>
                   ),
                 },
@@ -703,6 +708,7 @@ function TimeSeriesLab({
               <div key={lag.lag} className="grid gap-0.5 px-4 py-3">
                 <span className="text-[11px] text-muted-foreground">{lag.label}</span>
                 <span className={cn("text-xl font-semibold tnum", strengthColor(lag.r))}>{lag.r !== null ? `r = ${lag.r.toFixed(3)}` : "–"}</span>
+                <span className="text-[11px] text-muted-foreground tnum">{lag.n} paired days</span>
               </div>
             ))}
           </div>

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { serverEnv } from "./env";
 import { paramSearch } from "./query-params";
 import { readCappedText } from "./capped-body";
@@ -8,7 +9,7 @@ const KEEP_MS = 6 * 60 * 60_000;
 const MAX_IN_FLIGHT = 2;
 const MAX_ADMIN_IN_FLIGHT = 1;
 const MAX_ADMIN_QUEUED = 8;
-const MAX_ADMIN_RESULT_BYTES = 32 * 1024 * 1024;
+const MAX_ADMIN_RESULT_BYTES = 8 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 400;
 const MAX_CACHE_BYTES = 96 * 1024 * 1024;
 const MAX_RECENT_QUERIES = 60;
@@ -79,6 +80,13 @@ const queue: Job[] = [];
 const recentLog: QueryTelemetryRecord[] = [];
 let running = 0;
 const adminSlots = createSlots(MAX_ADMIN_IN_FLIGHT, MAX_ADMIN_QUEUED, "Too many admin queries are waiting on ClickHouse; try again in a moment.");
+const adminLane = new AsyncLocalStorage<{ slots: ReturnType<typeof createSlots> }>();
+
+function safeAdminLabel(sql: string, source: "mcp" | "workbench", explicit?: string): string {
+  if (explicit) return explicit;
+  const verb = /^\s*([A-Za-z]+)/.exec(sql)?.[1]?.toUpperCase() ?? "SQL";
+  return `${source}:${verb}`;
+}
 
 function recordTelemetry(entry: QueryTelemetryRecord) {
   recentLog.unshift(entry);
@@ -124,7 +132,7 @@ async function executeRaw(
   sql: string,
   params: QueryParams,
   signal: AbortSignal | undefined,
-  opts: { timeoutMs?: number; settings?: Record<string, string>; source: "dashboard" | "mcp" | "workbench"; maxResponseBytes?: number },
+  opts: { timeoutMs?: number; settings?: Record<string, string>; source: "dashboard" | "mcp" | "workbench"; maxResponseBytes?: number; label?: string },
 ): Promise<QueryMetaResult> {
   const user = serverEnv("CLICKHOUSE_USER");
   const password = serverEnv("CLICKHOUSE_PASSWORD");
@@ -159,7 +167,7 @@ async function executeRaw(
   const serverMs = Math.round((body.statistics?.elapsed ?? 0) * 1000);
   const rowsRead = body.statistics?.rows_read ?? 0;
   const bytesRead = body.statistics?.bytes_read ?? 0;
-  const label = sql.replace(/\s+/g, " ").trim().slice(0, 84);
+  const label = opts.source === "dashboard" ? (opts.label ?? sql.replace(/\s+/g, " ").trim().slice(0, 84)) : safeAdminLabel(sql, opts.source, opts.label);
   recordTelemetry({
     at: Date.now(),
     label,
@@ -188,8 +196,9 @@ async function executeRaw(
 
 export async function withAdminSlot<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   const release = await adminSlots.acquire(signal);
+  const slots = createSlots(1, 64, "Too many nested admin queries are waiting on ClickHouse.");
   try {
-    return await run();
+    return await adminLane.run({ slots }, run);
   } finally {
     release();
   }
@@ -203,6 +212,7 @@ export async function queryWithMeta(
     timeoutSeconds?: number;
     maxResultRows?: number;
     source?: "dashboard" | "mcp" | "workbench";
+    label?: string;
   } = {},
 ): Promise<QueryMetaResult> {
   const timeoutSec = Math.min(30, Math.max(2, Math.floor(options.timeoutSeconds ?? 20)));
@@ -217,10 +227,12 @@ export async function queryWithMeta(
         max_result_rows: String(maxRows),
         max_result_bytes: String(MAX_ADMIN_RESULT_BYTES),
         result_overflow_mode: "break",
+        output_format_json_quote_64bit_integers: "1",
         limit: String(maxRows),
       },
       source: options.source ?? "workbench",
       maxResponseBytes: MAX_ADMIN_RESULT_BYTES,
+      label: options.label,
     });
   } finally {
     release();
@@ -280,6 +292,19 @@ function refreshInBackground(key: string, sql: string, params: QueryParams, poli
   run(key, sql, params, new AbortController().signal, policy).catch(() => undefined);
 }
 
+async function runOnAdminLane(key: string, sql: string, params: QueryParams, signal: AbortSignal | undefined, policy: CachePolicy, slots: ReturnType<typeof createSlots>): Promise<Rows> {
+  const release = await slots.acquire(signal);
+  try {
+    const freshHit = cache.get(key);
+    if (freshHit && Date.now() - freshHit.at < freshHit.policy.freshMs) return freshHit.rows;
+    const result = await executeRaw(sql, params, signal, { source: "mcp", label: "mcp:analysis" });
+    remember(key, result.rows, policy);
+    return result.rows;
+  } finally {
+    release();
+  }
+}
+
 export function query(sql: string, signal?: AbortSignal, policy: CachePolicy = DEFAULT_POLICY, params: QueryParams = {}): Promise<Rows> {
   const key = Object.keys(params).length ? `${sql}\n${JSON.stringify(params)}` : sql;
   const now = Date.now();
@@ -288,11 +313,13 @@ export function query(sql: string, signal?: AbortSignal, policy: CachePolicy = D
     cacheHits++;
     cache.delete(key);
     cache.set(key, hit);
-    if (now - hit.at >= hit.policy.freshMs) refreshInBackground(key, sql, params, policy);
+    if (now - hit.at >= hit.policy.freshMs && !adminLane.getStore()) refreshInBackground(key, sql, params, policy);
     return Promise.resolve(hit.rows);
   }
   cacheMisses++;
   if (hit) forget(key);
+  const lane = adminLane.getStore();
+  if (lane && !inFlight.has(key)) return runOnAdminLane(key, sql, params, signal, policy, lane.slots);
   return run(key, sql, params, signal, policy);
 }
 

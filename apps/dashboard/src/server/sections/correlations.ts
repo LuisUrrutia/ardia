@@ -2,12 +2,12 @@ import {
   COHORT_OUTCOMES,
   CORRELATION_METRICS,
   TIMESERIES_METRICS,
-  RETENTION_SLACK_DAYS,
   alignDailySeries,
   cohortRetentionRule,
   interpretCorrelation,
   metricDef,
-  pearson,
+  pearsonWithCount,
+  scoreCohortFactors,
   tsMetricDef,
   type CohortOutcomeId,
   type CorrelationMetricId,
@@ -79,29 +79,33 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
   const logs = otelLogs(w.start);
   const seg = segmentExpr(input.segment);
   const sameSample = xSql.event === ySql.event && xSql.agg === "median" && ySql.agg === "median";
+  const bothCount = xSql.agg === "count" && ySql.agg === "count";
+  const scannedEvents = bothCount ? [...new Set([xSql.event, ySql.event, "app_launched"])] : [...new Set([xSql.event, ySql.event])];
 
   const pairsCte = sameSample
     ? `SELECT
+         Uuid AS sample_key,
          ${xSql.expr} AS x,
          ${ySql.expr} AS y,
          ${seg} AS seg
        FROM ${logs}
        WHERE Event = '${xSql.event}' AND ${OTEL_APP_SOURCE} AND ${span}
          AND (${xSql.filter}) AND (${ySql.filter})`
-    : `SELECT x, y, seg
+    : `SELECT sample_key, x, y, seg
        FROM (
          SELECT
-           DistinctId,
+           DistinctId AS sample_key,
            ${aggSql(xSql, "x")},
            ${aggSql(ySql, "y")},
            any(${seg}) AS seg,
            countIf(Event = '${xSql.event}' AND (${xSql.filter})) AS nx,
-           countIf(Event = '${ySql.event}' AND (${ySql.filter})) AS ny
+           countIf(Event = '${ySql.event}' AND (${ySql.filter})) AS ny,
+           countIf(Event = 'app_launched') AS launched
          FROM ${logs}
-         WHERE Event IN (${[...new Set([xSql.event, ySql.event])].map((e) => `'${e}'`).join(", ")})
+         WHERE Event IN (${scannedEvents.map((e) => `'${e}'`).join(", ")})
            AND ${OTEL_APP_SOURCE} AND ${span} AND DistinctId != ''
          GROUP BY DistinctId
-         HAVING (${xSql.agg === "count" ? "1" : "nx > 0"}) AND (${ySql.agg === "count" ? "1" : "ny > 0"}) AND (nx > 0 OR ny > 0)
+         HAVING ${bothCount ? "launched > 0" : `(${xSql.agg === "count" ? "1" : "nx > 0"}) AND (${ySql.agg === "count" ? "1" : "ny > 0"}) AND (nx > 0 OR ny > 0)`}
        )
        WHERE isFinite(x) AND isFinite(y)`;
 
@@ -129,7 +133,7 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
   const sampleSql = `WITH pairs AS (${pairsCte})
     SELECT x, y, seg
     FROM pairs
-    ORDER BY cityHash64(toString(x), toString(y), seg)
+    ORDER BY cityHash64(sample_key)
     LIMIT 280`;
 
   const [[statRow], segRows, sampleRows] = await Promise.all([
@@ -227,21 +231,21 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
   };
 }
 
-type FeatureSpec = { key: string; label: string; group: string; sql: string };
+type FeatureSpec = { key: string; label: string; group: string; sql: (cond: string) => string };
 
 const FEATURES: readonly FeatureSpec[] = [
-  { key: "cmd_bar", label: "Used Command Bar", group: "Power workflows", sql: "max(Event = 'command_bar_opened')" },
-  { key: "split_view", label: "Opened Split View", group: "Power workflows", sql: "max(Event = 'split_view_opened')" },
-  { key: "pip", label: "Used Picture-in-Picture", group: "Media", sql: "max(Event = 'pip_shown')" },
-  { key: "profile_switch", label: "Switched profiles", group: "Power workflows", sql: "max(Event = 'profile_switched')" },
-  { key: "settings", label: "Customized settings", group: "Personalization", sql: "max(Event = 'settings_section_opened')" },
-  { key: "extensions", label: "Loaded extensions", group: "Ecosystem", sql: "max(Event IN ('extensions_loaded', 'extension_installed'))" },
-  { key: "sync", label: "Used Sync", group: "Ecosystem", sql: "max(Event = 'sync_toggled')" },
-  { key: "translate", label: "Used Translate", group: "Features", sql: "max(Event = 'translate_used')" },
-  { key: "power_launches", label: "Frequent launches (5+)", group: "Engagement", sql: "toUInt8(countIf(Event = 'app_launched') >= 5)" },
-  { key: "updated", label: "Updated in window", group: "Release", sql: "max(Event = 'app_updated')" },
-  { key: "nightly", label: "On Nightly channel", group: "Release", sql: "max(position(toString(AppVersion), '-nightly') > 0)" },
-  { key: "cli", label: "Used Ardia CLI", group: "Developer", sql: "max(ServiceName = 'ardia-cli')" },
+  { key: "cmd_bar", label: "Used Command Bar", group: "Power workflows", sql: (c) => `maxIf(Event = 'command_bar_opened', ${c})` },
+  { key: "split_view", label: "Opened Split View", group: "Power workflows", sql: (c) => `maxIf(Event = 'split_view_opened', ${c})` },
+  { key: "pip", label: "Used Picture-in-Picture", group: "Media", sql: (c) => `maxIf(Event = 'pip_shown', ${c})` },
+  { key: "profile_switch", label: "Switched profiles", group: "Power workflows", sql: (c) => `maxIf(Event = 'profile_switched', ${c})` },
+  { key: "settings", label: "Customized settings", group: "Personalization", sql: (c) => `maxIf(Event = 'settings_section_opened', ${c})` },
+  { key: "extensions", label: "Loaded extensions", group: "Ecosystem", sql: (c) => `maxIf(Event IN ('extensions_loaded', 'extension_installed'), ${c})` },
+  { key: "sync", label: "Used Sync", group: "Ecosystem", sql: (c) => `maxIf(Event = 'sync_toggled', ${c})` },
+  { key: "translate", label: "Used Translate", group: "Features", sql: (c) => `maxIf(Event = 'translate_used', ${c})` },
+  { key: "power_launches", label: "Frequent launches (5+)", group: "Engagement", sql: (c) => `toUInt8(countIf(Event = 'app_launched' AND (${c})) >= 5)` },
+  { key: "updated", label: "Updated in window", group: "Release", sql: (c) => `maxIf(Event = 'app_updated', ${c})` },
+  { key: "nightly", label: "On Nightly channel", group: "Release", sql: (c) => `maxIf(position(toString(AppVersion), '-nightly') > 0, ${c})` },
+  { key: "cli", label: "Used Ardia CLI", group: "Developer", sql: (c) => `maxIf(ServiceName = 'ardia-cli', ${c})` },
 ];
 
 const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
@@ -281,8 +285,8 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
   const logs = otelLogs(w.start);
   const eventList = COHORT_EVENTS.map((e) => `'${e}'`).join(", ");
 
-  const features = FEATURES.filter((f) => f.key !== OUTCOME_FEATURE[outcomeDef.id]);
-  const { retentionDays, tooShort } = cohortRetentionRule(outcomeDef.id, w.end - w.start);
+  const calendarDays = w.step === "day" ? w.buckets.length : Math.max(1, Math.floor((w.end - w.start) / DAY_MS));
+  const { retentionDays, minDays, recommendedRange, tooShort } = cohortRetentionRule(outcomeDef.id, calendarDays);
   if (retentionDays !== undefined && tooShort) {
     return {
       range: input.range,
@@ -291,72 +295,82 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
       totalOutcome: 0,
       baselineRate: 0,
       factors: [],
-      note: `${outcomeDef.label} needs a range of at least ${retentionDays + RETENTION_SLACK_DAYS} days so every user has time to come back. Pick 7d or longer.`,
+      note: `${outcomeDef.label} needs a range of at least ${minDays} calendar days so every user has time to come back. Pick ${recommendedRange} or longer.`,
       sql: "",
     };
   }
-  const eligibleSince = retentionDays !== undefined ? ` AND min(Timestamp) <= ${at(w.end - retentionDays * DAY_MS)}` : "";
-  const featureSelects = features.map((f) => `${f.sql} AS f_${f.key}`).join(",\n        ");
-  const aggSelects = features.map(
-    (f) => `countIf(f_${f.key} = 1), countIf(f_${f.key} = 1 AND outcome = 1), countIf(f_${f.key} = 0), countIf(f_${f.key} = 0 AND outcome = 1)`,
-  ).join(",\n      ");
+  const features = FEATURES.filter((f) => f.key !== OUTCOME_FEATURE[outcomeDef.id] && !(retentionDays !== undefined && f.key === "power_launches"));
+  const exposureCond = retentionDays !== undefined ? "toDate(Timestamp) = base.first_day" : "1";
+  const featureSelects = features.map((f) => `${f.sql(exposureCond)} AS f_${f.key}`).join(",\n        ");
+  const aggSelects = features
+    .map((f) => `countIf(f_${f.key} = 1), countIf(f_${f.key} = 1 AND outcome = 1), countIf(f_${f.key} = 0), countIf(f_${f.key} = 0 AND outcome = 1)`)
+    .join(",\n      ");
 
-  const sql = `SELECT
-      count(),
-      countIf(outcome = 1),
-      ${aggSelects}
-    FROM (
+  const sql =
+    retentionDays !== undefined
+      ? `WITH base AS (
+        SELECT DistinctId AS base_id, min(toDate(Timestamp)) AS first_day
+        FROM ${logs}
+        WHERE Event IN ('app_launched', 'perf_launch', 'app_session_ended')
+          AND ${OTEL_APP_SOURCE}
+          AND ${span}
+          AND DistinctId != ''
+        GROUP BY DistinctId
+        HAVING min(Timestamp) <= ${at(w.end - retentionDays * DAY_MS)}
+      )
       SELECT
-        DistinctId,
-        toUInt8(${OUTCOME_SQL[outcomeDef.id]}) AS outcome,
-        ${featureSelects}
-      FROM ${logs}
-      WHERE Event IN (${eventList})
-        AND (${OTEL_APP_SOURCE} OR (ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest'))
-        AND ${span}
-        AND DistinctId != ''
-      GROUP BY DistinctId
-      HAVING countIf(${OTEL_APP_SOURCE}) > 0${eligibleSince}
-    )`;
+        count(),
+        countIf(outcome = 1),
+        ${aggSelects}
+      FROM (
+        SELECT
+          DistinctId,
+          toUInt8(uniqIf(toDate(Timestamp), Event IN ('app_launched', 'perf_launch', 'app_session_ended') AND toDate(Timestamp) > base.first_day) >= ${retentionDays - 1}) AS outcome,
+          ${featureSelects}
+        FROM ${logs}
+        INNER JOIN base ON base.base_id = DistinctId
+        WHERE Event IN (${eventList})
+          AND (${OTEL_APP_SOURCE} OR (ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest'))
+          AND ${span}
+          AND DistinctId != ''
+        GROUP BY DistinctId
+      )`
+      : `SELECT
+        count(),
+        countIf(outcome = 1),
+        ${aggSelects}
+      FROM (
+        SELECT
+          DistinctId,
+          toUInt8(${OUTCOME_SQL[outcomeDef.id]}) AS outcome,
+          ${featureSelects}
+        FROM ${logs}
+        WHERE Event IN (${eventList})
+          AND (${OTEL_APP_SOURCE} OR (ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest'))
+          AND ${span}
+          AND DistinctId != ''
+        GROUP BY DistinctId
+        HAVING countIf(${OTEL_APP_SOURCE}) > 0
+      )`;
 
   const [row] = await query(sql, signal);
   const totalUsers = num(row?.[0]);
   const totalOutcome = num(row?.[1]);
   const baselineRate = totalUsers > 0 ? totalOutcome / totalUsers : 0;
 
-  const factors = features.map((f, idx) => {
+  const rawFactors = features.map((f, idx) => {
     const base = 2 + idx * 4;
-    const withCount = num(row?.[base]);
-    const withOutcome = num(row?.[base + 1]);
-    const withoutCount = num(row?.[base + 2]);
-    const withoutOutcome = num(row?.[base + 3]);
-    const withRate = withCount > 0 ? withOutcome / withCount : 0;
-    const withoutRate = withoutCount > 0 ? withoutOutcome / withoutCount : 0;
-    const lift = withoutRate > 0 ? withRate / withoutRate : withRate > 0 ? null : 1;
-    const diff = withRate - withoutRate;
-    let zScore = 0;
-    if (withCount >= 10 && withoutCount >= 10) {
-      const pooled = (withOutcome + withoutOutcome) / (withCount + withoutCount);
-      const se = Math.sqrt(pooled * (1 - pooled) * (1 / withCount + 1 / withoutCount));
-      if (se > 0) zScore = diff / se;
-    }
     return {
       key: f.key,
       label: f.label,
       group: f.group,
-      adoption: totalUsers > 0 ? withCount / totalUsers : 0,
-      withCount,
-      withOutcome,
-      withRate,
-      withoutCount,
-      withoutOutcome,
-      withoutRate,
-      diff,
-      lift,
-      zScore,
-      significant: Math.abs(zScore) >= 1.96 && withCount >= 15 && withoutCount >= 15,
+      withCount: num(row?.[base]),
+      withOutcome: num(row?.[base + 1]),
+      withoutCount: num(row?.[base + 2]),
+      withoutOutcome: num(row?.[base + 3]),
     };
-  }).sort((a, b) => Math.abs(b.zScore) - Math.abs(a.zScore));
+  });
+  const factors = scoreCohortFactors(rawFactors, totalUsers);
 
   return {
     range: input.range,
@@ -365,7 +379,10 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
     totalOutcome,
     baselineRate,
     factors,
-    note: retentionDays !== undefined ? `Only users first seen at least ${retentionDays} days before the end of the range are counted, so newcomers are not scored as churned.` : null,
+    note:
+      retentionDays !== undefined
+        ? `Day-0 behavior predicting return on later days. Only users first seen at least ${retentionDays} days before the end of the range are counted; p-values are Holm–Bonferroni adjusted.`
+        : "Same-window behavioral associations (not causal); p-values are Holm–Bonferroni adjusted.",
     sql: sql.replace(/\s+\n/g, "\n").trim(),
   };
 }
@@ -416,22 +433,38 @@ async function fetchTimeSeries(metric: TimeSeriesMetricId, startMs: number, sign
   return new Map(rows.map((r) => [num(r[0]), num(r[1])]));
 }
 
+async function fetchCoverageDays(group: string, startMs: number, signal?: AbortSignal): Promise<Set<number>> {
+  const span = otelDateSpan(startMs);
+  const sql =
+    group === "Site"
+      ? `SELECT ${otelDayBucket} AS d FROM ${otelLogs(startMs)} WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${span} GROUP BY d`
+      : group === "Growth"
+        ? `SELECT ${otelDayBucket} AS d FROM ${otelLogs(startMs, { final: true })} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`
+        : `SELECT ${otelDayBucket} AS d FROM ${otelLogs(startMs)} WHERE Event = 'app_launched' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+  const rows = await query(sql, signal);
+  return new Set(rows.map((r) => num(r[0])));
+}
+
 export async function correlateTimeSeries(input: { range: RangeKey; left: TimeSeriesMetricId; right: TimeSeriesMetricId }, signal?: AbortSignal) {
   const w = windowFor(input.range);
   const start = floorDay(Math.min(w.start, w.end - (MIN_SERIES_DAYS - 1) * DAY_MS));
   const days = dayBuckets(start, w.end);
   const leftDef = tsMetricDef(input.left);
   const rightDef = tsMetricDef(input.right);
-  const [leftMap, rightMap] = await Promise.all([fetchTimeSeries(input.left, start, signal), fetchTimeSeries(input.right, start, signal)]);
-  const leftValues = alignDailySeries(days, leftMap, leftDef.unit === "count");
-  const rightValues = alignDailySeries(days, rightMap, rightDef.unit === "count");
+  const [leftMap, rightMap, leftCoverage, rightCoverage] = await Promise.all([
+    fetchTimeSeries(input.left, start, signal),
+    fetchTimeSeries(input.right, start, signal),
+    leftDef.unit === "count" ? fetchCoverageDays(leftDef.group, start, signal) : Promise.resolve(undefined),
+    rightDef.unit === "count" ? fetchCoverageDays(rightDef.group, start, signal) : Promise.resolve(undefined),
+  ]);
+  const leftValues = alignDailySeries(days, leftMap, leftDef.unit === "count", leftCoverage);
+  const rightValues = alignDailySeries(days, rightMap, rightDef.unit === "count", rightCoverage);
   const completeLen = Math.max(0, days.length - 1);
   const lx = leftValues.slice(0, completeLen);
   const rx = rightValues.slice(0, completeLen);
-  const lag0 = pearson(lx, rx);
-  const lagPlus1 = completeLen > 4 ? pearson(lx.slice(0, -1), rx.slice(1)) : null;
-  const lagMinus1 = completeLen > 4 ? pearson(lx.slice(1), rx.slice(0, -1)) : null;
-  const pairedDays = lx.reduce<number>((n, v, i) => (v !== null && rx[i] !== null && rx[i] !== undefined ? n + 1 : n), 0);
+  const lag0 = pearsonWithCount(lx, rx);
+  const lagPlus1 = completeLen > 4 ? pearsonWithCount(lx.slice(0, -1), rx.slice(1)) : { r: null, n: 0 };
+  const lagMinus1 = completeLen > 4 ? pearsonWithCount(lx.slice(1), rx.slice(0, -1)) : { r: null, n: 0 };
 
   return {
     range: input.range,
@@ -441,13 +474,13 @@ export async function correlateTimeSeries(input: { range: RangeKey; left: TimeSe
     extendedToDays: start < floorDay(w.start) ? days.length : null,
     leftValues,
     rightValues,
-    r: lag0,
+    r: lag0.r,
     lags: [
-      { lag: -1, label: `${rightDef.label} leads by 1d`, r: lagMinus1 },
-      { lag: 0, label: "Same day", r: lag0 },
-      { lag: 1, label: `${leftDef.label} leads by 1d`, r: lagPlus1 },
+      { lag: -1, label: `${rightDef.label} leads by 1d`, r: lagMinus1.r, n: lagMinus1.n },
+      { lag: 0, label: "Same day", r: lag0.r, n: lag0.n },
+      { lag: 1, label: `${leftDef.label} leads by 1d`, r: lagPlus1.r, n: lagPlus1.n },
     ],
-    interpretation: interpretCorrelation(lag0, pairedDays),
+    interpretation: interpretCorrelation(lag0.r, lag0.n),
   };
 }
 

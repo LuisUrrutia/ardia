@@ -295,7 +295,7 @@ export async function usersOptedIn(range: RangeKey, signal?: AbortSignal) {
   const rows = await query(
     start >= POSTHOG_CUTOFF_MS
       ? `SELECT ${otelBucket(w)} AS b, uniq(DistinctId), uniqIf(DistinctId, ${otelIsCurrent(w)}), uniqIf(DistinctId, ${otelIsPrevious(w)})
-         FROM telemetry.otel_logs
+         FROM telemetry.otel_logs FINAL
          WHERE ${OTEL_APP} AND ${otelDateSpan(start)}
          GROUP BY GROUPING SETS ((b), ())`
       : `SELECT ${bucket(w)} AS b, uniq(distinct_id), uniqIf(distinct_id, ${isCurrent(w)}), uniqIf(distinct_id, ${isPrevious(w)})
@@ -351,7 +351,7 @@ export async function usersUsage(range: RangeKey, signal?: AbortSignal) {
       ? `SELECT dim, key, uniq(DistinctId) AS people, count() AS n, max(toUnixTimestamp64Milli(Timestamp))
          FROM (
            SELECT DistinctId, Timestamp, 'event' AS dim, toString(Event) AS key
-           FROM telemetry.otel_logs
+           FROM telemetry.otel_logs FINAL
            WHERE Event IN (${APP_EVENTS_SQL}) AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(w.start)}
            UNION ALL
            SELECT DistinctId, Timestamp, pair.1 AS dim, pair.2 AS key
@@ -363,7 +363,7 @@ export async function usersUsage(range: RangeKey, signal?: AbortSignal) {
                  Event = 'app_updated', ('update', concat(LogAttributes['from_version'], ' → ', AppVersion)),
                  ('session', multiIf(${minutes} < 5, '0|< 5 min', ${minutes} < 30, '1|5–30 min', ${minutes} < 120, '2|30 min–2 h', ${minutes} < 480, '3|2–8 h', '4|8 h +'))
                ) AS pair
-             FROM telemetry.otel_logs
+             FROM telemetry.otel_logs FINAL
              WHERE Event IN ('settings_section_opened', 'suggestion_chosen', 'app_updated', 'app_session_ended') AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(w.start)}
            )
          )

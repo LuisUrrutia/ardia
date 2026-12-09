@@ -7,7 +7,8 @@ export function mergePersonRows(core: readonly PersonCore[], details: readonly P
   return core.map((row) => {
     const detail = byId.get(String(row[0]));
     const version = String(row[3] ?? "");
-    const channel = version ? (version.includes("-nightly") ? "nightly" : "stable") : "";
+    const explicitChannel = String(detail?.[7] ?? "");
+    const channel = version ? explicitChannel || (version.includes("-nightly") ? "nightly" : "stable") : "";
     return [
       row[0],
       row[1],

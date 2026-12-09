@@ -83,10 +83,11 @@ export const COHORT_OUTCOMES: readonly { id: CohortOutcomeId; label: string; des
 const RETENTION_DAYS: Partial<Record<CohortOutcomeId, number>> = { retained_2d: 2, retained_4d: 4 };
 export const RETENTION_SLACK_DAYS = 3;
 
-export function cohortRetentionRule(outcome: CohortOutcomeId, windowMs: number): { retentionDays: number | undefined; tooShort: boolean } {
+export function cohortRetentionRule(outcome: CohortOutcomeId, calendarDays: number): { retentionDays: number | undefined; minDays: number; recommendedRange: "7d" | "30d"; tooShort: boolean } {
   const retentionDays = RETENTION_DAYS[outcome];
-  if (retentionDays === undefined) return { retentionDays, tooShort: false };
-  return { retentionDays, tooShort: Math.floor(windowMs / 86_400_000) < retentionDays + RETENTION_SLACK_DAYS };
+  if (retentionDays === undefined) return { retentionDays, minDays: 0, recommendedRange: "7d", tooShort: false };
+  const minDays = retentionDays + RETENTION_SLACK_DAYS;
+  return { retentionDays, minDays, recommendedRange: minDays <= 7 ? "7d" : "30d", tooShort: calendarDays < minDays };
 }
 
 export type TimeSeriesMetricId =
@@ -162,16 +163,16 @@ export function interpretCorrelation(r: number | null, n: number): { strength: s
   return { strength: "Weak / independent", direction: "neutral", summary: `Little linear correlation across ${n.toLocaleString("en-US")} samples (r = ${r.toFixed(2)}).` };
 }
 
-export function pearson(xs: readonly (number | null)[], ys: readonly (number | null)[]): number | null {
-  const n = Math.min(xs.length, ys.length);
-  if (n < 3) return null;
+export function pearsonWithCount(xs: readonly (number | null)[], ys: readonly (number | null)[]): { r: number | null; n: number } {
+  const len = Math.min(xs.length, ys.length);
+  if (len < 3) return { r: null, n: 0 };
   let sx = 0;
   let sy = 0;
   let sxx = 0;
   let syy = 0;
   let sxy = 0;
   let count = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < len; i++) {
     const x = xs[i];
     const y = ys[i];
     if (x === undefined || y === undefined || x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -182,21 +183,150 @@ export function pearson(xs: readonly (number | null)[], ys: readonly (number | n
     sxy += x * y;
     count++;
   }
-  if (count < 3) return null;
+  if (count < 3) return { r: null, n: count };
   const num = count * sxy - sx * sy;
   const den = Math.sqrt((count * sxx - sx * sx) * (count * syy - sy * sy));
-  if (!Number.isFinite(den) || den <= 0) return null;
-  return Math.max(-1, Math.min(1, num / den));
+  if (!Number.isFinite(den) || den <= 0) return { r: null, n: count };
+  return { r: Math.max(-1, Math.min(1, num / den)), n: count };
 }
 
-export function alignDailySeries(days: readonly number[], values: ReadonlyMap<number, number>, missingDayIsZero: boolean): (number | null)[] {
+export function pearson(xs: readonly (number | null)[], ys: readonly (number | null)[]): number | null {
+  return pearsonWithCount(xs, ys).r;
+}
+
+export function alignDailySeries(
+  days: readonly number[],
+  values: ReadonlyMap<number, number>,
+  missingDayIsZero: boolean,
+  coveredDays?: ReadonlySet<number>,
+): (number | null)[] {
   let first = Infinity;
   for (const day of values.keys()) first = Math.min(first, day);
   return days.map((day) => {
     const value = values.get(day);
     if (value !== undefined) return value;
-    return missingDayIsZero && day >= first ? 0 : null;
+    if (!missingDayIsZero) return null;
+    if (coveredDays) return coveredDays.has(day) ? 0 : null;
+    return day >= first ? 0 : null;
   });
+}
+
+function normalTwoSidedP(z: number): number {
+  const abs = Math.abs(z);
+  const t = 1 / (1 + 0.2316419 * abs);
+  const d = 0.3989423 * Math.exp((-abs * abs) / 2);
+  const tail = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+  return Math.max(0, Math.min(1, 2 * tail));
+}
+
+const logFactCache = [0, 0];
+function logFact(n: number): number {
+  for (let i = logFactCache.length; i <= n; i++) logFactCache[i] = logFactCache[i - 1]! + Math.log(i);
+  return logFactCache[n]!;
+}
+
+export function fisherExactTwoSided(a: number, b: number, c: number, d: number): number {
+  const r1 = a + b;
+  const r2 = c + d;
+  const c1 = a + c;
+  const c2 = b + d;
+  const n = r1 + r2;
+  if (n <= 0 || r1 <= 0 || r2 <= 0 || c1 <= 0 || c2 <= 0) return 1;
+  const logProb = (x: number) =>
+    logFact(r1) + logFact(r2) + logFact(c1) + logFact(c2) - logFact(n) - logFact(x) - logFact(r1 - x) - logFact(c1 - x) - logFact(r2 - c1 + x);
+  const lo = Math.max(0, c1 - r2);
+  const hi = Math.min(r1, c1);
+  const obs = logProb(a);
+  let sum = 0;
+  for (let x = lo; x <= hi; x++) {
+    const lp = logProb(x);
+    if (lp <= obs + 1e-12) sum += Math.exp(lp);
+  }
+  return Math.max(0, Math.min(1, sum));
+}
+
+export type RawCohortFactor = {
+  key: string;
+  label: string;
+  group: string;
+  withCount: number;
+  withOutcome: number;
+  withoutCount: number;
+  withoutOutcome: number;
+};
+
+export type ScoredCohortFactor = RawCohortFactor & {
+  adoption: number;
+  withRate: number;
+  withoutRate: number;
+  diff: number;
+  lift: number | null;
+  zScore: number;
+  pValue: number;
+  adjustedP: number;
+  test: "exact" | "z" | "none";
+  significant: boolean;
+};
+
+export function scoreCohortFactors(raw: readonly RawCohortFactor[], totalUsers: number): ScoredCohortFactor[] {
+  const scored: ScoredCohortFactor[] = raw.map((f) => {
+    const withRate = f.withCount > 0 ? f.withOutcome / f.withCount : 0;
+    const withoutRate = f.withoutCount > 0 ? f.withoutOutcome / f.withoutCount : 0;
+    const diff = withRate - withoutRate;
+    const lift = f.withCount === 0 || f.withoutCount === 0 ? null : withoutRate > 0 ? withRate / withoutRate : withRate > 0 ? null : 1;
+    let zScore = 0;
+    let pValue = 1;
+    let test: "exact" | "z" | "none" = "none";
+    const total = f.withCount + f.withoutCount;
+    if (f.withCount > 0 && f.withoutCount > 0 && total > 0) {
+      const a = f.withOutcome;
+      const b = f.withCount - f.withOutcome;
+      const c = f.withoutOutcome;
+      const d = f.withoutCount - f.withoutOutcome;
+      const pooled = (a + c) / total;
+      const se = Math.sqrt(pooled * (1 - pooled) * (1 / f.withCount + 1 / f.withoutCount));
+      if (se > 0) zScore = diff / se;
+      const expectedMin = Math.min(
+        (f.withCount * (a + c)) / total,
+        (f.withCount * (b + d)) / total,
+        (f.withoutCount * (a + c)) / total,
+        (f.withoutCount * (b + d)) / total,
+      );
+      if (expectedMin < 5) {
+        test = "exact";
+        pValue = fisherExactTwoSided(a, b, c, d);
+      } else if (se > 0) {
+        test = "z";
+        pValue = normalTwoSidedP(zScore);
+      }
+    }
+    return {
+      ...f,
+      adoption: totalUsers > 0 ? f.withCount / totalUsers : 0,
+      withRate,
+      withoutRate,
+      diff,
+      lift,
+      zScore,
+      pValue,
+      adjustedP: 1,
+      test,
+      significant: false,
+    };
+  });
+
+  const order = scored.map((_, idx) => idx).sort((i, j) => scored[i]!.pValue - scored[j]!.pValue);
+  const m = order.length;
+  let runningMax = 0;
+  for (let rank = 0; rank < m; rank++) {
+    const item = scored[order[rank]!]!;
+    const adj = Math.min(1, item.pValue * (m - rank));
+    runningMax = Math.max(runningMax, adj);
+    item.adjustedP = runningMax;
+    item.significant = item.test !== "none" && item.adjustedP < 0.05 && item.withCount >= 15 && item.withoutCount >= 15;
+  }
+
+  return scored.sort((a, b) => a.adjustedP - b.adjustedP || Math.abs(b.zScore) - Math.abs(a.zScore));
 }
 
 const UNIT_SUFFIX: Record<MetricUnit, string> = { count: "", ms: " ms", mb: " MB", pct: "%", hours: " h", minutes: " m", per_s: "/s" };

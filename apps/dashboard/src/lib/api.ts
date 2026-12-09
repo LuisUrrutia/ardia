@@ -114,23 +114,26 @@ export const explainWorkbenchQuery = createServerFn({ method: "POST" })
     if (checked.leadingKeyword !== "SELECT" && checked.leadingKeyword !== "WITH") {
       throw new Error("EXPLAIN requires a SELECT or WITH query");
     }
-    const res = await queryWithMeta(`EXPLAIN indexes = 1 ${checked.sql}`, { maxResultRows: 500, timeoutSeconds: 15, source: "workbench", signal: getRequest().signal });
+    const res = await queryWithMeta(`EXPLAIN indexes = 1 ${checked.sql}`, { maxResultRows: 500, timeoutSeconds: 15, source: "workbench", signal: getRequest().signal, label: "workbench:EXPLAIN" });
     return { plan: res.rows.map((r) => str(r[0])).join("\n"), hints: checked.hints, serverMs: res.serverMs };
   });
 
-export const getExplorerMeta = createServerFn({ method: "POST" })
+export const getExplorerSchema = createServerFn({ method: "POST" })
   .middleware([requireAllowed])
   .handler(async () => {
-    const { runEventsInspection, runSchemaInspection, MCP_TOOLS } = await import("../server/mcp-server");
-    const [schema, events] = await Promise.all([
-      runSchemaInspection("telemetry", undefined, getRequest().signal),
-      runEventsInspection(undefined, 7, 30, getRequest().signal),
-    ]);
+    const { runSchemaInspection, MCP_TOOLS } = await import("../server/mcp-server");
+    const schema = await runSchemaInspection(undefined, undefined, getRequest().signal);
     return {
       schema,
-      events,
       tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
     };
+  });
+
+export const getExplorerEvents = createServerFn({ method: "POST" })
+  .middleware([requireAllowed])
+  .handler(async () => {
+    const { runEventsInspection } = await import("../server/mcp-server");
+    return runEventsInspection(undefined, 7, 30, getRequest().signal);
   });
 
 export const getEventSchema = createServerFn({ method: "POST" })

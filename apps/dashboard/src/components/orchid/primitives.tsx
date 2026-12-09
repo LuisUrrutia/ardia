@@ -1,5 +1,5 @@
 import { Monitor, Moon, Sun } from "lucide-react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import { useTheme, type ThemeChoice } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -137,25 +137,57 @@ export function OrchidSegmentTabs<T extends string>({
   onChange,
   items,
   ariaLabel,
+  idPrefix,
   className,
 }: {
   value: T;
   onChange: (next: T) => void;
   items: readonly { id: T; label: string; badge?: string | number }[];
   ariaLabel: string;
+  idPrefix?: string;
   className?: string;
 }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (idx: number) => {
+    const next = items[idx];
+    if (!next) return;
+    onChange(next.id);
+    refs.current[idx]?.focus();
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (!items.length) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      move((idx + 1) % items.length);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      move((idx - 1 + items.length) % items.length);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      move(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      move(items.length - 1);
+    }
+  };
   return (
     <div role="tablist" aria-label={ariaLabel} className={cn("inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-surface-subtle p-0.5", className)}>
-      {items.map((item) => {
+      {items.map((item, idx) => {
         const active = item.id === value;
         return (
           <button
             key={item.id}
+            ref={(el) => {
+              refs.current[idx] = el;
+            }}
+            id={idPrefix ? `${idPrefix}-tab-${item.id}` : undefined}
             type="button"
             role="tab"
+            tabIndex={active ? 0 : -1}
             aria-selected={active}
+            aria-controls={idPrefix ? `${idPrefix}-panel-${item.id}` : undefined}
             onClick={() => onChange(item.id)}
+            onKeyDown={(e) => onKeyDown(e, idx)}
             className={cn(
               "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-150",
               active ? "bg-surface text-foreground shadow-[var(--orchid-shadow-xs)]" : "text-muted-foreground hover:text-foreground",

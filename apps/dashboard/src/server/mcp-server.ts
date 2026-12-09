@@ -9,17 +9,22 @@ import {
   type TimeSeriesMetricId,
 } from "../lib/correlations";
 import { parseRange } from "../lib/range";
+import { BodyTooLargeError, readCappedText } from "./capped-body";
 import { clickhouseConnectionInfo, num, queryWithMeta, recentQueryStats, str, withAdminSlot } from "./clickhouse";
+import { isDev, serverEnv } from "./env";
 import { authenticateMcpRequest } from "./mcp-auth";
 import { validateReadOnlySql } from "./mcp-sql";
 import {
-  LATEST_PROTOCOL_VERSION,
   MAX_BATCH_MESSAGES,
+  MAX_MCP_REQUEST_BYTES,
+  MAX_MCP_RESPONSE_BYTES,
+  allowsBatching,
+  buildAllowedOrigins,
   classifyMessage,
+  isJsonContentType,
   negotiateProtocolVersion,
   originAllowed,
   unsupportedProtocolHeader,
-  wantsEventStream,
   type JsonRpcRequest,
 } from "./mcp-transport";
 import { correlateCohorts, correlateMetrics, correlateTimeSeries } from "./sections/correlations";
@@ -74,7 +79,7 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        database: { type: "string", description: "Database name (default: telemetry)." },
+        database: { type: "string", description: "Optional database name (omit to list telemetry and sandbox; defaults to telemetry when table is provided)." },
         table: { type: "string", description: "Optional specific table or view name to inspect columns and partitions." },
       },
     },
@@ -157,18 +162,20 @@ const MCP_PROMPTS = [
   },
 ] as const;
 
-export async function runSchemaInspection(database = "telemetry", table?: string, signal?: AbortSignal) {
-  const safeDb = /^[a-zA-Z0-9_]{1,64}$/.test(database) ? database : "telemetry";
+export async function runSchemaInspection(database?: string, table?: string, signal?: AbortSignal) {
+  const hasDb = typeof database === "string" && database.length > 0;
+  if (hasDb && !/^[a-zA-Z0-9_]{1,64}$/.test(database)) throw new Error("Invalid database name");
   if (table) {
+    const safeDb = hasDb ? database : "telemetry";
     if (!/^[a-zA-Z0-9_]{1,64}$/.test(table)) throw new Error("Invalid table name");
     const [columns, partitions] = await Promise.all([
       queryWithMeta(
         `SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = '${safeDb}' AND table = '${table}' ORDER BY position`,
-        { signal, source: "mcp", maxResultRows: 200 },
+        { signal, source: "mcp", maxResultRows: 200, label: "mcp:schema:columns" },
       ),
       queryWithMeta(
         `SELECT partition, count() AS parts, sum(rows) AS rows, formatReadableSize(sum(bytes_on_disk)) AS size FROM system.parts WHERE database = '${safeDb}' AND table = '${table}' AND active GROUP BY partition ORDER BY partition DESC LIMIT 24`,
-        { signal, source: "mcp", maxResultRows: 50 },
+        { signal, source: "mcp", maxResultRows: 50, label: "mcp:schema:partitions" },
       ),
     ]);
     return {
@@ -178,9 +185,10 @@ export async function runSchemaInspection(database = "telemetry", table?: string
       partitions: partitions.rows.map((r) => ({ partition: str(r[0]), parts: num(r[1]), rows: num(r[2]), size: str(r[3]) })),
     };
   }
+  const whereDb = hasDb ? `database = '${database}'` : `database IN ('telemetry', 'sandbox')`;
   const tables = await queryWithMeta(
-    `SELECT database, name, engine, total_rows, formatReadableSize(total_bytes) AS size FROM system.tables WHERE database IN ('telemetry', 'sandbox') ORDER BY database, name`,
-    { signal, source: "mcp", maxResultRows: 100 },
+    `SELECT database, name, engine, total_rows, formatReadableSize(total_bytes) AS size FROM system.tables WHERE ${whereDb} ORDER BY database, name`,
+    { signal, source: "mcp", maxResultRows: 100, label: "mcp:schema:tables" },
   );
   return {
     connection: clickhouseConnectionInfo(),
@@ -199,7 +207,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
         `SELECT count() AS events, uniq(DistinctId) AS users, min(Timestamp) AS first_seen, max(Timestamp) AS last_seen, groupUniqArray(5)(toString(ServiceName)) AS services
          FROM telemetry.otel_logs
          WHERE Event = '${event}' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE`,
-        { signal, source: "mcp", maxResultRows: 10 },
+        { signal, source: "mcp", maxResultRows: 10, label: "mcp:events:summary" },
       ),
       queryWithMeta(
         `SELECT k, count() AS seen, any(v) AS sample
@@ -215,7 +223,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
          GROUP BY k
          ORDER BY seen DESC, k
          LIMIT 80`,
-        { signal, source: "mcp", maxResultRows: 100 },
+        { signal, source: "mcp", maxResultRows: 100, label: "mcp:events:attributes" },
       ),
     ]);
     const s = summary.rows[0] ?? [];
@@ -238,7 +246,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
      GROUP BY Event
      ORDER BY events DESC
      LIMIT ${safeLimit}`,
-    { signal, source: "mcp", maxResultRows: safeLimit },
+    { signal, source: "mcp", maxResultRows: safeLimit, label: "mcp:events:list" },
   );
   return {
     days: safeDays,
@@ -259,11 +267,13 @@ export async function runAdminQuery(sql: string, options: { maxRows?: number; ti
   if (!checked.ok) throw new Error(checked.error);
   const maxRows = Math.max(1, Math.min(2000, Math.floor(options.maxRows ?? 200)));
   const timeoutSeconds = Math.max(2, Math.min(30, Math.floor(options.timeoutSeconds ?? 20)));
+  const source = options.source ?? "mcp";
   const result = await queryWithMeta(checked.sql, {
     maxResultRows: maxRows + 1,
     timeoutSeconds,
-    source: options.source ?? "mcp",
+    source,
     signal: options.signal,
+    label: `${source}:${checked.leadingKeyword}`,
   });
   return {
     columns: result.columns,
@@ -289,7 +299,7 @@ async function callTool(name: string, args: Record<string, unknown>, signal?: Ab
     return out;
   }
   if (name === "clickhouse_schema") {
-    return runSchemaInspection(typeof args.database === "string" ? args.database : "telemetry", typeof args.table === "string" ? args.table : undefined, signal);
+    return runSchemaInspection(typeof args.database === "string" ? args.database : undefined, typeof args.table === "string" ? args.table : undefined, signal);
   }
   if (name === "clickhouse_events") {
     return runEventsInspection(
@@ -306,7 +316,7 @@ async function callTool(name: string, args: Record<string, unknown>, signal?: Ab
       throw new Error("clickhouse_explain accepts SELECT or WITH queries only");
     }
     const mode = args.mode === "pipeline" ? "EXPLAIN PIPELINE" : args.mode === "plan" ? "EXPLAIN" : "EXPLAIN indexes = 1";
-    const res = await queryWithMeta(`${mode} ${checked.sql}`, { maxResultRows: 500, timeoutSeconds: 15, source: "mcp", signal });
+    const res = await queryWithMeta(`${mode} ${checked.sql}`, { maxResultRows: 500, timeoutSeconds: 15, source: "mcp", signal, label: "mcp:explain" });
     return { mode, plan: res.rows.map((r) => str(r[0])).join("\n"), hints: checked.hints };
   }
   if (name === "clickhouse_correlate") {
@@ -337,12 +347,12 @@ async function readResource(uri: string, signal?: AbortSignal) {
     return [{ uri, mimeType: "text/markdown", text: QUERY_GUIDE }];
   }
   if (uri === "clickhouse://schema") {
-    const data = await runSchemaInspection("telemetry", undefined, signal);
-    return [{ uri, mimeType: "application/json", text: JSON.stringify(data, null, 2) }];
+    const data = await runSchemaInspection(undefined, undefined, signal);
+    return [{ uri, mimeType: "application/json", text: JSON.stringify(data) }];
   }
   if (uri === "clickhouse://events") {
     const data = await runEventsInspection(undefined, 7, 50, signal);
-    return [{ uri, mimeType: "application/json", text: JSON.stringify(data, null, 2) }];
+    return [{ uri, mimeType: "application/json", text: JSON.stringify(data) }];
   }
   throw new RpcError(-32002, `Resource not found: ${uri}`);
 }
@@ -426,11 +436,22 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
       if (!MCP_TOOLS.some((tool) => tool.name === toolName)) throw new RpcError(-32602, `Unknown tool: ${toolName}`);
       try {
         const payload = await callTool(toolName, toolArgs, signal);
+        const text = JSON.stringify(payload);
+        if (Buffer.byteLength(text, "utf8") * 2 > MAX_MCP_RESPONSE_BYTES) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `Tool output exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB MCP response limit; add a LIMIT or select fewer columns.` }],
+              isError: true,
+            },
+          };
+        }
         return {
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+            content: [{ type: "text", text }],
             structuredContent: payload,
             isError: false,
           },
@@ -477,8 +498,12 @@ const JSON_HEADERS = {
 
 const EMPTY_HEADERS = { "Cache-Control": "private, no-store" };
 
+function rawJsonResponse(json: string, status = 200, extra: Record<string, string> = {}) {
+  return new Response(json, { status, headers: { ...JSON_HEADERS, ...extra } });
+}
+
 function jsonResponse(payload: unknown, status = 200, extra: Record<string, string> = {}) {
-  return new Response(JSON.stringify(payload), { status, headers: { ...JSON_HEADERS, ...extra } });
+  return rawJsonResponse(JSON.stringify(payload), status, extra);
 }
 
 function rpcError(id: string | number | null, code: number, message: string) {
@@ -492,8 +517,17 @@ async function handleMessage(raw: unknown, signal: AbortSignal) {
   return dispatchRpc(message.request, signal);
 }
 
+function allowedOriginsFor(request: Request) {
+  return buildAllowedOrigins({
+    allowedOrigins: serverEnv("MCP_ALLOWED_ORIGINS"),
+    dashboardUrl: serverEnv("DASHBOARD_URL"),
+    devRequestUrl: request.url,
+    isDev,
+  });
+}
+
 export async function handleMcpRequest(request: Request): Promise<Response> {
-  if (!originAllowed(request)) {
+  if (!originAllowed(request, allowedOriginsFor(request))) {
     return jsonResponse(rpcError(null, -32001, "Cross-origin MCP requests are not allowed"), 403);
   }
 
@@ -502,50 +536,75 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
     return jsonResponse(rpcError(null, -32001, auth.error), auth.status, { "WWW-Authenticate": 'Bearer realm="ardia-dashboard-mcp"' });
   }
 
-  if (request.method === "GET") {
-    if (wantsEventStream(request)) {
-      return new Response(null, { status: 405, headers: { ...EMPTY_HEADERS, Allow: "POST" } });
-    }
-    return jsonResponse({
-      server: SERVER_INFO,
-      protocolVersion: LATEST_PROTOCOL_VERSION,
-      transport: "streamable-http",
-      admin: auth.email,
-      authMethod: auth.method,
-      clickhouse: clickhouseConnectionInfo(),
-      tools: MCP_TOOLS.map((t) => t.name),
-    });
-  }
-
-  if (request.method !== "POST") {
-    return new Response(null, { status: 405, headers: { ...EMPTY_HEADERS, Allow: "GET, POST" } });
-  }
-
   const unsupported = unsupportedProtocolHeader(request);
   if (unsupported) return jsonResponse(rpcError(null, -32600, unsupported), 400);
 
+  if (request.method !== "POST") {
+    return new Response(null, { status: 405, headers: { ...EMPTY_HEADERS, Allow: "POST" } });
+  }
+
+  if (!isJsonContentType(request)) {
+    return jsonResponse(rpcError(null, -32600, "Unsupported Media Type: Content-Type must be application/json"), 415);
+  }
+
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > MAX_MCP_REQUEST_BYTES) {
+    return jsonResponse(rpcError(null, -32600, `Request body exceeds the ${Math.round(MAX_MCP_REQUEST_BYTES / 1024)} KB limit`), 413);
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await readCappedText(request.body, MAX_MCP_REQUEST_BYTES, `Request body exceeds the ${Math.round(MAX_MCP_REQUEST_BYTES / 1024)} KB limit`);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return jsonResponse(rpcError(null, -32600, err.message), 413);
+    }
+    return jsonResponse(rpcError(null, -32700, "Parse error"), 400);
+  }
+
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
     return jsonResponse(rpcError(null, -32700, "Parse error"), 400);
   }
 
   if (Array.isArray(body)) {
+    if (!allowsBatching(request)) {
+      return jsonResponse(rpcError(null, -32600, "Invalid Request: JSON-RPC batching is not supported in protocol version 2025-06-18"), 400);
+    }
     if (!body.length) return jsonResponse(rpcError(null, -32600, "Invalid Request: empty batch"), 400);
     if (body.length > MAX_BATCH_MESSAGES) {
       return jsonResponse(rpcError(null, -32600, `Invalid Request: batches are limited to ${MAX_BATCH_MESSAGES} messages`), 400);
     }
-    const responses = [];
+    const serializedParts: string[] = [];
+    let totalBytes = 2;
     for (const item of body) {
       const response = await handleMessage(item, request.signal);
-      if (response) responses.push(response);
+      if (!response) continue;
+      const serialized = JSON.stringify(response);
+      const nextBytes = totalBytes + Buffer.byteLength(serialized, "utf8") + (serializedParts.length ? 1 : 0);
+      if (nextBytes > MAX_MCP_RESPONSE_BYTES) {
+        return jsonResponse(
+          rpcError(null, -32000, `Batch response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; split the batch or narrow your queries.`),
+          413,
+        );
+      }
+      serializedParts.push(serialized);
+      totalBytes = nextBytes;
     }
-    if (!responses.length) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
-    return jsonResponse(responses);
+    if (!serializedParts.length) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
+    return rawJsonResponse(`[${serializedParts.join(",")}]`);
   }
 
   const response = await handleMessage(body, request.signal);
   if (!response) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
-  return jsonResponse(response);
+  const serialized = JSON.stringify(response);
+  if (Buffer.byteLength(serialized, "utf8") > MAX_MCP_RESPONSE_BYTES) {
+    return jsonResponse(
+      rpcError(response.id ?? null, -32000, `Response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; narrow your query.`),
+      413,
+    );
+  }
+  return rawJsonResponse(serialized);
 }

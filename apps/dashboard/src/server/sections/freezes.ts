@@ -18,23 +18,33 @@ export type FreezeSignature = {
 };
 
 export async function freezesBySignature(signal?: AbortSignal) {
-  const rows = await query(
-    `SELECT LogAttributes['signature'] AS signature,
-       uniqExact(DistinctId) AS people,
-       count() AS freezes,
-       sum(toUInt64OrZero(LogAttributes['freeze_ms'])) AS frozen_ms,
-       topK(1)(LogAttributes['freeze_thread'])[1] AS thread,
-       topK(1)(LogAttributes['activity'])[1] AS activity,
-       max(toString(AppVersion)) AS latest_version,
-       argMax(LogAttributes['freeze_frames'], Timestamp) AS frames,
-       argMax(LogAttributes['freeze_images'], Timestamp) AS images
-     FROM ${otelLogs(Date.now() - 7 * 86_400_000)}
-     WHERE Event = 'app_freeze' AND ${otelRecentDays(7)} AND ${OTEL_APP_SOURCE} AND LogAttributes['signature'] != ''
-     GROUP BY signature
-     ORDER BY people DESC, frozen_ms DESC
-     LIMIT 50`,
-    signal,
-  );
+  const from = otelLogs(Date.now() - 7 * 86_400_000);
+  const span = otelRecentDays(7);
+  const [rows, totals] = await Promise.all([
+    query(
+      `SELECT LogAttributes['signature'] AS signature,
+         uniqExact(DistinctId) AS people,
+         count() AS freezes,
+         sum(toUInt64OrZero(LogAttributes['freeze_ms'])) AS frozen_ms,
+         topK(1)(LogAttributes['freeze_thread'])[1] AS thread,
+         topK(1)(LogAttributes['activity'])[1] AS activity,
+         argMax(toString(AppVersion), Timestamp) AS latest_version,
+         argMax(LogAttributes['freeze_frames'], Timestamp) AS frames,
+         argMax(LogAttributes['freeze_images'], Timestamp) AS images
+       FROM ${from}
+       WHERE Event = 'app_freeze' AND ${span} AND ${OTEL_APP_SOURCE} AND LogAttributes['signature'] != ''
+       GROUP BY signature
+       ORDER BY people DESC, frozen_ms DESC
+       LIMIT 50`,
+      signal,
+    ),
+    query(
+      `SELECT uniqExact(DistinctId), count(), sum(toUInt64OrZero(LogAttributes['freeze_ms']))
+       FROM ${from}
+       WHERE Event = 'app_freeze' AND ${span} AND ${OTEL_APP_SOURCE}`,
+      signal,
+    ),
+  ]);
   const tops = rows.map((r) => topOwnFrames(str(r[7]), str(r[8])));
   const names = await frameNames(tops.flat(), signal);
   const signatures: FreezeSignature[] = rows.map((r, i) => ({
@@ -49,11 +59,12 @@ export async function freezesBySignature(signal?: AbortSignal) {
     rawFrames: tops[i]!.map((f) => f.raw),
     named: tops[i]!.some((f) => frameName(f, names)),
   }));
+  const total = totals[0];
   return {
     signatures,
-    people: signatures.reduce((n, s) => Math.max(n, s.people), 0),
-    freezes: signatures.reduce((n, s) => n + s.freezes, 0),
-    frozenMs: signatures.reduce((n, s) => n + s.frozenMs, 0),
+    people: total ? num(total[0]) : 0,
+    freezes: total ? num(total[1]) : 0,
+    frozenMs: total ? num(total[2]) : 0,
     namedPlaces: signatures.filter((s) => s.named).length,
   };
 }

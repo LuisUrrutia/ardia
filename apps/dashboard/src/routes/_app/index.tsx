@@ -149,14 +149,22 @@ function OverviewPage() {
                 <PulseCell
                   label="Retention"
                   value={formatPercent(p.d1Retention, 0)}
-                  sub={p.d7Retention !== null ? `D1 · ${formatPercent(p.d7Retention, 0)} D7` : `${formatExact(p.d1People)} people`}
+                  sub={
+                    p.d7Retention !== null
+                      ? `D1 · ${formatPercent(p.d7Retention, 0)} D7${p.d7Historical ? " (14d hist)" : ""}`
+                      : `${formatExact(p.d1People)} people`
+                  }
                   to="/funnels"
                 />
                 <PulseCell
-                  label={p.latestVersion ? `Crash-free · ${p.latestVersion}` : "Crash-free"}
-                  value={p.crashFree !== null ? `${(p.crashFree * 100).toFixed(2)}%` : "–"}
-                  delta={<Delta value={p.crashFree} previous={p.prevCrashFree} format="percent" />}
-                  sub={p.uncleanRate !== null ? `${formatPercent(p.uncleanRate)} unclean${p.prevStableVersion ? ` · vs ${p.prevStableVersion}` : ""}` : undefined}
+                  label={p.latestVersion ? `Clean sessions · ${p.latestVersion}` : "Clean sessions"}
+                  value={p.cleanExitRate !== null ? `${(p.cleanExitRate * 100).toFixed(1)}%` : "–"}
+                  delta={<Delta value={p.cleanExitRate} previous={p.prevCleanExitRate} format="percent" />}
+                  sub={
+                    p.crashesPer100Launches !== null
+                      ? `${p.crashesPer100Launches.toFixed(2)} crashes/100${p.prevStableVersion ? ` · vs ${p.prevStableVersion}` : ""}`
+                      : undefined
+                  }
                   to="/health"
                 />
                 <PulseCell

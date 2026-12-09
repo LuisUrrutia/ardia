@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readCappedText } from "./capped-body.ts";
+import { BodyTooLargeError, readCappedText } from "./capped-body.ts";
 
 function streamOf(chunks: string[], onCancel: () => void = () => undefined) {
   const encoder = new TextEncoder();
@@ -34,7 +34,7 @@ test("a response past the cap stops streaming, cancels the source and fails inst
       },
     }),
   );
-  await assert.rejects(readCappedText(counting, 5_000, "too large"), /too large/);
+  await assert.rejects(readCappedText(counting, 5_000, "too large"), (err: unknown) => err instanceof BodyTooLargeError && /too large/.test(err.message));
   assert.ok(pulled <= 7, `read ${pulled} chunks`);
   assert.equal(cancelled, true);
 });

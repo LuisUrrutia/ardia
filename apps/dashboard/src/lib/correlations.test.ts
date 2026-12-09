@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alignDailySeries, cohortRetentionRule, formatSlope, interpretCorrelation, pearson } from "./correlations.ts";
+import { alignDailySeries, cohortRetentionRule, fisherExactTwoSided, formatSlope, interpretCorrelation, pearson, pearsonWithCount, scoreCohortFactors } from "./correlations.ts";
 
 const DAY = 86_400_000;
 
@@ -13,20 +13,21 @@ test("a day with no percentile samples stays empty instead of becoming a 0 ms po
   assert.deepEqual(alignDailySeries(days, launch, false), [900, null, 950, null]);
 });
 
-test("count series are zero on quiet days but empty before the metric existed", () => {
+test("count series use independent coverage days to distinguish zeros from telemetry gaps", () => {
   const days = [0, DAY, 2 * DAY, 3 * DAY];
   const crashes = new Map([
     [DAY, 4],
     [3 * DAY, 1],
   ]);
   assert.deepEqual(alignDailySeries(days, crashes, true), [null, 4, 0, 1]);
-  assert.deepEqual(alignDailySeries(days, new Map(), true), [null, null, null, null]);
+  assert.deepEqual(alignDailySeries(days, crashes, true, new Set([0, DAY, 3 * DAY])), [0, 4, null, 1]);
+  assert.deepEqual(alignDailySeries(days, new Map(), true, new Set([DAY])), [null, 0, null, null]);
 });
 
-test("pearson skips unpaired days rather than reading them as zero", () => {
+test("pearson skips unpaired days and reports paired counts", () => {
   const left = [1, 2, null, 4, 5, 6];
   const right = [2, 4, 0, 8, 10, 12];
-  assert.equal(pearson(left, right), 1);
+  assert.deepEqual(pearsonWithCount(left, right), { r: 1, n: 5 });
   assert.equal(pearson([1, null, 3], [1, 2, null]), null);
   assert.equal(pearson([1, 1, 1, 1], [1, 2, 3, 4]), null);
 });
@@ -45,10 +46,31 @@ test("too few pairs never claim a strength", () => {
   assert.equal(interpretCorrelation(0.95, 30).strength, "Strong positive");
 });
 
-test("retention outcomes need room for users to come back; other outcomes work on any range", () => {
-  assert.deepEqual(cohortRetentionRule("retained_2d", 1 * DAY), { retentionDays: 2, tooShort: true });
-  assert.deepEqual(cohortRetentionRule("retained_2d", 7 * DAY), { retentionDays: 2, tooShort: false });
-  assert.deepEqual(cohortRetentionRule("retained_4d", 6 * DAY), { retentionDays: 4, tooShort: true });
-  assert.deepEqual(cohortRetentionRule("retained_4d", 7 * DAY), { retentionDays: 4, tooShort: false });
-  assert.deepEqual(cohortRetentionRule("had_freeze", 1 * DAY), { retentionDays: undefined, tooShort: false });
+test("retention outcomes check calendar day buckets so 7d allows both 2d and 4d retention", () => {
+  assert.deepEqual(cohortRetentionRule("retained_2d", 1), { retentionDays: 2, minDays: 5, recommendedRange: "7d", tooShort: true });
+  assert.deepEqual(cohortRetentionRule("retained_2d", 7), { retentionDays: 2, minDays: 5, recommendedRange: "7d", tooShort: false });
+  assert.deepEqual(cohortRetentionRule("retained_4d", 6), { retentionDays: 4, minDays: 7, recommendedRange: "7d", tooShort: true });
+  assert.deepEqual(cohortRetentionRule("retained_4d", 7), { retentionDays: 4, minDays: 7, recommendedRange: "7d", tooShort: false });
+  assert.deepEqual(cohortRetentionRule("had_freeze", 1), { retentionDays: undefined, minDays: 0, recommendedRange: "7d", tooShort: false });
+});
+
+test("cohort scoring uses Fisher exact for sparse cells, Holm-Bonferroni adjustment, and null lift for empty groups", () => {
+  assert.ok(fisherExactTwoSided(1, 14, 0, 15) > 0.4);
+  const scored = scoreCohortFactors(
+    [
+      { key: "empty", label: "Empty", group: "G", withCount: 20, withOutcome: 5, withoutCount: 0, withoutOutcome: 0 },
+      { key: "sparse", label: "Sparse", group: "G", withCount: 15, withOutcome: 3, withoutCount: 15, withoutOutcome: 0 },
+      { key: "borderline", label: "Borderline", group: "G", withCount: 100, withOutcome: 62, withoutCount: 100, withoutOutcome: 48 },
+      { key: "strong", label: "Strong", group: "G", withCount: 200, withOutcome: 160, withoutCount: 200, withoutOutcome: 80 },
+    ],
+    400,
+  );
+  const byKey = new Map(scored.map((f) => [f.key, f]));
+  assert.equal(byKey.get("empty")!.lift, null);
+  assert.equal(byKey.get("empty")!.significant, false);
+  assert.equal(byKey.get("sparse")!.test, "exact");
+  assert.equal(byKey.get("sparse")!.significant, false);
+  assert.equal(byKey.get("borderline")!.significant, false);
+  assert.equal(byKey.get("strong")!.significant, true);
+  assert.ok(byKey.get("strong")!.adjustedP < 0.001);
 });

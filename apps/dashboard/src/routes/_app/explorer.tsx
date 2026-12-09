@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { PageHeader, Panel } from "@/components/blocks";
 import { OrchidButton, OrchidKbd, OrchidSegmentTabs, SurfaceTray } from "@/components/orchid/primitives";
 import { ListSkeleton } from "@/components/section";
-import { explainWorkbenchQuery, getEventSchema, getExplorerMeta, mintAdminMcpToken, runWorkbenchQuery } from "@/lib/api";
+import { explainWorkbenchQuery, getEventSchema, getExplorerEvents, getExplorerSchema, mintAdminMcpToken, runWorkbenchQuery } from "@/lib/api";
 import { formatDate, formatExact } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -70,7 +70,11 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
 
 function ExplorerPage() {
   const search = Route.useSearch();
-  const [tab, setTab] = useState<"sql" | "mcp">(search.tab ?? "sql");
+  const navigate = Route.useNavigate();
+  const tab = search.tab ?? "sql";
+  const setTab = (next: "sql" | "mcp") => {
+    void navigate({ search: (prev) => ({ ...prev, tab: next === "sql" ? undefined : next }) });
+  };
   const [sql, setSql] = useState(search.sql ?? TEMPLATES[0].sql);
   const [selectedEvent, setSelectedEvent] = useState<string | null>(null);
   const [ttlDays, setTtlDays] = useState(30);
@@ -80,9 +84,15 @@ function ExplorerPage() {
     if (search.sql) setSql(search.sql);
   }, [search.sql]);
 
-  const meta = useQuery({
-    queryKey: ["explorer-meta"],
-    queryFn: () => getExplorerMeta(),
+  const schemaQuery = useQuery({
+    queryKey: ["explorer-schema"],
+    queryFn: () => getExplorerSchema(),
+    staleTime: 60_000,
+  });
+
+  const eventsQuery = useQuery({
+    queryKey: ["explorer-events"],
+    queryFn: () => getExplorerEvents(),
     staleTime: 60_000,
   });
 
@@ -104,6 +114,11 @@ function ExplorerPage() {
     mutationFn: (days: number) => mintAdminMcpToken({ data: { ttlDays: days } }),
     onSuccess: (res) => setMinted(res),
   });
+
+  const submitQuery = () => {
+    if (runMutation.isPending || !sql.trim()) return;
+    runMutation.mutate(sql);
+  };
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://dash.ardia.dev";
   const mcpUrl = `${origin}/mcp`;
@@ -147,24 +162,25 @@ function ExplorerPage() {
       <PageHeader
         title="SQL & MCP"
         description={
-          meta.data?.schema.connection
-            ? `Read-only ClickHouse via ${meta.data.schema.connection.mode === "internal" ? "internal network" : "direct URL"} (${meta.data.schema.connection.target ?? "unconfigured"}) and admin Streamable HTTP MCP.`
+          schemaQuery.data?.schema.connection
+            ? `Read-only ClickHouse via ${schemaQuery.data.schema.connection.mode === "internal" ? "internal network" : "direct URL"} (${schemaQuery.data.schema.connection.target ?? "unconfigured"}) and admin Streamable HTTP MCP.`
             : "Read-only ClickHouse workbench and admin Streamable HTTP MCP server."
         }
       >
         <OrchidSegmentTabs
+          idPrefix="explorer"
           ariaLabel="Explorer mode"
           value={tab}
           onChange={setTab}
           items={[
             { id: "sql", label: "SQL Workbench" },
-            { id: "mcp", label: "Admin MCP", badge: meta.data?.tools.length },
+            { id: "mcp", label: "Admin MCP", badge: schemaQuery.data?.tools.length },
           ]}
         />
       </PageHeader>
 
       {tab === "mcp" ? (
-        <div className="grid gap-5 xl:grid-cols-12">
+        <div role="tabpanel" id="explorer-panel-mcp" aria-labelledby="explorer-tab-mcp" className="grid gap-5 xl:grid-cols-12">
           <div className="grid min-w-0 content-start gap-5 xl:col-span-7">
             <Panel
               title="Admin MCP connection"
@@ -235,20 +251,36 @@ function ExplorerPage() {
 
           <div className="grid min-w-0 content-start gap-5 xl:col-span-5">
             <Panel title="MCP tools" description="Streamable HTTP JSON-RPC 2.0 tools on /mcp.">
-              <div className="divide-y divide-border/70">
-                {(meta.data?.tools ?? []).map((t) => (
-                  <div key={t.name} className="py-2.5 first:pt-0 last:pb-0">
-                    <code className="font-mono text-xs font-medium text-foreground">{t.name}</code>
-                    <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{t.description}</p>
-                  </div>
-                ))}
-              </div>
+              {schemaQuery.isError ? (
+                <div role="alert" className="flex items-center justify-between gap-3 text-xs text-[var(--orchid-danger)]">
+                  <span>{schemaQuery.error instanceof Error ? schemaQuery.error.message : "Failed to load MCP tools"}</span>
+                  <OrchidButton tone="ghost" size="xs" onClick={() => void schemaQuery.refetch()}>
+                    Retry
+                  </OrchidButton>
+                </div>
+              ) : (
+                <div className="divide-y divide-border/70">
+                  {(schemaQuery.data?.tools ?? []).map((t) => (
+                    <div key={t.name} className="py-2.5 first:pt-0 last:pb-0">
+                      <code className="font-mono text-xs font-medium text-foreground">{t.name}</code>
+                      <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{t.description}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Panel>
 
             <Panel title="Recent queries" description="Live server timings and bytes read across dashboard and MCP.">
-              {meta.data?.schema.queryStats?.recent.length ? (
+              {schemaQuery.isError ? (
+                <div role="alert" className="flex items-center justify-between gap-3 text-xs text-[var(--orchid-danger)]">
+                  <span>{schemaQuery.error instanceof Error ? schemaQuery.error.message : "Failed to load query stats"}</span>
+                  <OrchidButton tone="ghost" size="xs" onClick={() => void schemaQuery.refetch()}>
+                    Retry
+                  </OrchidButton>
+                </div>
+              ) : schemaQuery.data?.schema.queryStats?.recent.length ? (
                 <div className="max-h-72 divide-y divide-border/60 overflow-y-auto">
-                  {meta.data.schema.queryStats.recent.slice(0, 15).map((r, idx) => (
+                  {schemaQuery.data.schema.queryStats.recent.slice(0, 15).map((r, idx) => (
                     <div key={`${r.at}-${idx}`} className="flex items-center justify-between gap-3 py-2 text-[11px] tnum">
                       <span className="truncate font-mono text-muted-foreground" title={r.label}>
                         {r.label}
@@ -266,7 +298,7 @@ function ExplorerPage() {
           </div>
         </div>
       ) : (
-        <div className="grid gap-5 xl:grid-cols-12">
+        <div role="tabpanel" id="explorer-panel-sql" aria-labelledby="explorer-tab-sql" className="grid gap-5 xl:grid-cols-12">
           <div className="grid min-w-0 content-start gap-5 xl:col-span-8">
             <SurfaceTray
               innerClassName="overflow-hidden"
@@ -288,7 +320,7 @@ function ExplorerPage() {
                     <OrchidButton tone="ghost" size="sm" disabled={explainMutation.isPending} onClick={() => explainMutation.mutate(sql)}>
                       EXPLAIN
                     </OrchidButton>
-                    <OrchidButton tone="solid" size="sm" disabled={runMutation.isPending} onClick={() => runMutation.mutate(sql)}>
+                    <OrchidButton tone="solid" size="sm" disabled={runMutation.isPending} onClick={submitQuery}>
                       <Play className="size-3" />
                       {runMutation.isPending ? "Running…" : "Run"}
                       <OrchidKbd className="ml-0.5 border-background/20 bg-transparent text-background/80">⌘↵</OrchidKbd>
@@ -304,7 +336,7 @@ function ExplorerPage() {
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                     e.preventDefault();
-                    runMutation.mutate(sql);
+                    submitQuery();
                   }
                 }}
                 spellCheck={false}
@@ -397,11 +429,18 @@ function ExplorerPage() {
 
           <div className="grid min-w-0 content-start gap-5 xl:col-span-4">
             <Panel title="Tables & views" description="Click to load a preview query.">
-              {meta.isLoading ? (
+              {schemaQuery.isLoading ? (
                 <ListSkeleton rows={5} />
+              ) : schemaQuery.isError ? (
+                <div role="alert" className="flex items-center justify-between gap-3 text-xs text-[var(--orchid-danger)]">
+                  <span>{schemaQuery.error instanceof Error ? schemaQuery.error.message : "Failed to load tables"}</span>
+                  <OrchidButton tone="ghost" size="xs" onClick={() => void schemaQuery.refetch()}>
+                    Retry
+                  </OrchidButton>
+                </div>
               ) : (
                 <div className="divide-y divide-border/60">
-                  {(meta.data?.schema.tables ?? []).map((t) => (
+                  {(schemaQuery.data?.schema.tables ?? []).map((t) => (
                     <button
                       key={`${t.database}.${t.name}`}
                       type="button"
@@ -430,11 +469,18 @@ function ExplorerPage() {
             </Panel>
 
             <Panel title="Top events (7d)" description="Click to inspect LogAttributes keys.">
-              {meta.isLoading ? (
+              {eventsQuery.isLoading ? (
                 <ListSkeleton rows={8} />
+              ) : eventsQuery.isError ? (
+                <div role="alert" className="flex items-center justify-between gap-3 text-xs text-[var(--orchid-danger)]">
+                  <span>{eventsQuery.error instanceof Error ? eventsQuery.error.message : "Failed to load events"}</span>
+                  <OrchidButton tone="ghost" size="xs" onClick={() => void eventsQuery.refetch()}>
+                    Retry
+                  </OrchidButton>
+                </div>
               ) : (
                 <div className="max-h-72 divide-y divide-border/50 overflow-y-auto">
-                  {(meta.data?.events.events ?? []).map((ev) => (
+                  {(eventsQuery.data?.events ?? []).map((ev) => (
                     <button
                       key={ev.event}
                       type="button"
@@ -468,6 +514,13 @@ function ExplorerPage() {
                   </div>
                   {eventInspect.isLoading ? (
                     <ListSkeleton rows={4} />
+                  ) : eventInspect.isError ? (
+                    <div role="alert" className="flex items-center justify-between gap-3 text-xs text-[var(--orchid-danger)]">
+                      <span>{eventInspect.error instanceof Error ? eventInspect.error.message : "Failed to inspect event"}</span>
+                      <OrchidButton tone="ghost" size="xs" onClick={() => void eventInspect.refetch()}>
+                        Retry
+                      </OrchidButton>
+                    </div>
                   ) : eventInspect.data && "attributes" in eventInspect.data && eventInspect.data.attributes ? (
                     <div className="max-h-56 divide-y divide-border/50 overflow-y-auto">
                       {eventInspect.data.attributes.map((attr) => (

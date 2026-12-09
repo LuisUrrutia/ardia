@@ -145,10 +145,10 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
         id: `retention-driver-${topRetention.key}`,
         category: "Retention",
         tone: "positive",
-        headline: `${topRetention.label} predicts ${topRetention.lift.toFixed(1)}× higher repeat usage`,
+        headline: `Day-0 ${topRetention.label.toLowerCase()} predicts ${topRetention.lift.toFixed(1)}× higher return rate`,
         metric: `${Math.round(topRetention.withRate * 100)}% vs ${Math.round(topRetention.withoutRate * 100)}%`,
-        detail: `${Math.round(topRetention.adoption * 100)}% of opted-in users triggered this behavior, returning 2+ days far more often than non-users.`,
-        evidence: `${topRetention.withCount.toLocaleString("en-US")} users with feature · z = ${topRetention.zScore.toFixed(1)}`,
+        detail: `${Math.round(topRetention.adoption * 100)}% of opted-in users triggered this on their first active day and returned on a later day more often than non-users.`,
+        evidence: `${topRetention.withCount.toLocaleString("en-US")} users · adj p = ${topRetention.adjustedP < 0.001 ? "<0.001" : topRetention.adjustedP.toFixed(3)}`,
         to: "/correlations",
         correlate: { mode: "cohorts", outcome: "retained_2d" },
       });
@@ -191,16 +191,17 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     const latest = stableVersions[0];
     const prev = stableVersions[1];
     if (latest && latest.uncleanRate !== null) {
-      const crashFree = latest.launches > 0 ? Math.max(0, 1 - latest.crashes / latest.launches) : 1;
+      const cleanSession = Math.max(0, 1 - latest.uncleanRate);
+      const crashesPer100 = latest.launches > 0 ? (100 * latest.crashes) / latest.launches : 0;
       const diff = prev?.uncleanRate != null ? (latest.uncleanRate - prev.uncleanRate) * 100 : null;
       const worse = diff !== null && diff >= 1.5;
       insights.push({
         id: `stability-${latest.version}`,
         category: "Stability",
-        tone: worse ? "critical" : crashFree >= 0.995 ? "positive" : "warning",
-        headline: worse ? `Unclean exits climbed +${diff.toFixed(1)} pts on ${latest.version}` : `${latest.version} is ${(crashFree * 100).toFixed(2)}% crash-free`,
-        metric: `${(latest.uncleanRate * 100).toFixed(1)}% unclean`,
-        detail: `${latest.crashes.toLocaleString("en-US")} native crashes across ${latest.launches.toLocaleString("en-US")} launches${prev ? ` (prev ${prev.version}: ${(prev.uncleanRate! * 100).toFixed(1)}%)` : ""}.`,
+        tone: worse ? "critical" : cleanSession >= 0.99 ? "positive" : "warning",
+        headline: worse ? `Unclean exits climbed +${diff.toFixed(1)} pts on ${latest.version}` : `${latest.version} has ${(cleanSession * 100).toFixed(1)}% clean sessions`,
+        metric: `${crashesPer100.toFixed(2)} crashes / 100`,
+        detail: `${latest.crashes.toLocaleString("en-US")} native crash reports across ${latest.launches.toLocaleString("en-US")} measured launches (${(latest.uncleanRate * 100).toFixed(1)}% unclean${prev && prev.uncleanRate !== null ? `; prev ${prev.version}: ${(prev.uncleanRate * 100).toFixed(1)}%` : ""}).`,
         evidence: `${latest.users.toLocaleString("en-US")} opted-in users on ${latest.version}`,
         to: "/health",
       });
@@ -242,14 +243,17 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
   const d1Ready = retention ? retention.cohorts.filter((c) => c.d1 !== null) : [];
   const d1Size = d1Ready.reduce((s, c) => s + c.size, 0);
   const d1Rate = d1Size ? d1Ready.reduce((s, c) => s + c.d1!, 0) / d1Size : null;
-  const d7Ready = retention ? retention.allCohorts.filter((c) => c.d7 !== null) : [];
-  const d7Size = d7Ready.slice(-14).reduce((s, c) => s + c.size, 0);
-  const d7Rate = d7Size ? d7Ready.slice(-14).reduce((s, c) => s + c.d7!, 0) / d7Size : null;
+  const d7InRange = retention ? retention.cohorts.filter((c) => c.d7 !== null) : [];
+  const d7Historical = d7InRange.length === 0;
+  const d7Pool = d7Historical ? (retention ? retention.allCohorts.filter((c) => c.d7 !== null).slice(-14) : []) : d7InRange;
+  const d7Size = d7Pool.reduce((s, c) => s + c.size, 0);
+  const d7Rate = d7Size ? d7Pool.reduce((s, c) => s + c.d7!, 0) / d7Size : null;
 
   const latestStable = health?.versions.filter((v) => !v.nightly && /^0\.\d+\.\d+$/.test(v.version) && v.launches >= 30).sort((a, b) => compareVersions(b.version, a.version))[0] ?? null;
   const prevStable = health?.versions.filter((v) => !v.nightly && /^0\.\d+\.\d+$/.test(v.version) && v.launches >= 30).sort((a, b) => compareVersions(b.version, a.version))[1] ?? null;
-  const crashFree = latestStable && latestStable.launches > 0 ? Math.max(0, 1 - latestStable.crashes / latestStable.launches) : null;
-  const prevCrashFree = prevStable && prevStable.launches > 0 ? Math.max(0, 1 - prevStable.crashes / prevStable.launches) : null;
+  const cleanExitRate = latestStable && latestStable.uncleanRate !== null ? Math.max(0, 1 - latestStable.uncleanRate) : null;
+  const prevCleanExitRate = prevStable && prevStable.uncleanRate !== null ? Math.max(0, 1 - prevStable.uncleanRate) : null;
+  const crashesPer100Launches = latestStable && latestStable.launches > 0 ? (100 * latestStable.crashes) / latestStable.launches : null;
 
   const recent = recentQueryStats();
 
@@ -277,14 +281,16 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       prevMacConversion: site?.previous?.macVisitors ? site.previous.macClickers / site.previous.macVisitors : null,
       d1Retention: d1Rate,
       d7Retention: d7Rate,
+      d7Historical: d7Rate !== null && d7Historical,
       d1People: d1Size,
       warmLaunchMs: warm?.p50 ?? null,
       warmLaunchP90: warm?.p90 ?? null,
       firstLaunchMs: first?.p50 ?? null,
       memoryMb: perf?.overall.memory?.p50 ?? null,
       memoryP90: perf?.overall.memory?.p90 ?? null,
-      crashFree,
-      prevCrashFree,
+      cleanExitRate,
+      prevCleanExitRate,
+      crashesPer100Launches,
       latestVersion: latestStable?.version ?? null,
       prevStableVersion: prevStable?.version ?? null,
       uncleanRate: latestStable?.uncleanRate ?? null,

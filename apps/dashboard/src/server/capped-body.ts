@@ -1,3 +1,10 @@
+export class BodyTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BodyTooLargeError";
+  }
+}
+
 export async function readCappedText(body: ReadableStream<Uint8Array> | null, maxBytes: number, tooLarge: string): Promise<string> {
   if (!body) return "";
   const reader = body.getReader();
@@ -10,7 +17,7 @@ export async function readCappedText(body: ReadableStream<Uint8Array> | null, ma
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new Error(tooLarge);
+      throw new BodyTooLargeError(tooLarge);
     }
     text += decoder.decode(value, { stream: true });
   }

@@ -101,7 +101,7 @@ const OTEL_LOG_COLUMNS =
 const POSTHOG_AS_OTEL_LOGS = `CAST(timestamp, 'DateTime64(9)') AS Timestamp, event AS Event, uuid AS Uuid, distinct_id AS DistinctId, session_id AS SessionId, CAST('${HISTORY_SOURCE}', 'LowCardinality(String)') AS ServiceName, CAST('', 'LowCardinality(String)') AS ServiceVersion, CAST(properties, 'Map(LowCardinality(String), String)') AS LogAttributes, lib AS Lib, host AS Host, os AS Os, device_type AS DeviceType, browser AS Browser, app_version AS AppVersion, version AS Version, pathname AS Pathname, referring_domain AS ReferringDomain, country AS Country`;
 
 export const otelLogs = (startMs: number, options: { final?: boolean } = {}) => {
-  const table = options.final ? "telemetry.otel_logs FINAL" : "telemetry.otel_logs";
+  const table = options.final === false ? "telemetry.otel_logs" : "telemetry.otel_logs FINAL";
   if (startMs >= POSTHOG_CUTOFF_MS) return table;
   return `(SELECT ${OTEL_LOG_COLUMNS} FROM ${table} UNION ALL SELECT ${POSTHOG_AS_OTEL_LOGS} FROM telemetry.posthog_events)`;
 };
@@ -117,7 +117,7 @@ export const otelRecentDays = (days: number) =>
 export const fastEventsFrom = (startMs: number) => {
   if (startMs < POSTHOG_CUTOFF_MS) return "telemetry.events";
   const isoDay = new Date(startMs).toISOString().slice(0, 10);
-  return `(SELECT Uuid AS uuid, Event AS event, DistinctId AS distinct_id, SessionId AS session_id, Timestamp AS timestamp, LogAttributes AS properties, toString(ServiceName) AS source, toString(ServiceVersion) AS source_version, Lib AS lib, Host AS host, Os AS os, DeviceType AS device_type, Browser AS browser, AppVersion AS app_version, Version AS version, Pathname AS pathname, ReferringDomain AS referring_domain, Country AS country FROM telemetry.otel_logs WHERE ${OTEL_VALID} AND toDate(Timestamp) >= toDate('${isoDay}') AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE)`;
+  return `(SELECT Uuid AS uuid, Event AS event, DistinctId AS distinct_id, SessionId AS session_id, Timestamp AS timestamp, LogAttributes AS properties, toString(ServiceName) AS source, toString(ServiceVersion) AS source_version, Lib AS lib, Host AS host, Os AS os, DeviceType AS device_type, Browser AS browser, AppVersion AS app_version, Version AS version, Pathname AS pathname, ReferringDomain AS referring_domain, Country AS country FROM telemetry.otel_logs FINAL WHERE ${OTEL_VALID} AND toDate(Timestamp) >= toDate('${isoDay}') AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE)`;
 };
 
 export const compareStart = (w: Window) => w.prevStart ?? w.start;
