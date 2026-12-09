@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECORDER_LOG, XVFB_ARGS, XVFB_SCREEN, clientEnv, finishRecording, mp4Verdict, onPath, parseArgs, recorderCommand, runSmoke, startRecorder, startSway } from "./smoke-gpui.mjs";
+import { RECORDER_LOG, XVFB_ARGS, XVFB_SCREEN, clientEnv, finishRecording, mp4Verdict, onPath, parseArgs, recorderCommand, recordingSlot, runSmoke, startRecorder, startSway } from "./smoke-gpui.mjs";
 import { alive, blankScreen, fakeApp, makeTempDir, paintedScreen, script, waylandApp, waylandOptions, withEnv } from "./smoke-gpui-fixtures.mjs";
 
 function smokeApp(dir) {
@@ -276,7 +276,7 @@ function probed(file) {
 
 test("on a real Xvfb, ffmpeg films the display and SIGINT leaves an MP4 with its moov atom", { skip: !REAL_RECORDER && "needs xvfb-run and ffmpeg (the Linux workflow installs them)" }, async (t) => {
   const dir = makeTempDir(t);
-  const server = spawn("xvfb-run", [...XVFB_ARGS, "sh", "-c", 'echo "$DISPLAY $XAUTHORITY"; exec sleep 60'], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const server = spawn("xvfb-run", ["-a", "-n", String(400 + (process.pid % 300)), "-s", XVFB_ARGS.at(-1), "sh", "-c", 'echo "$DISPLAY $XAUTHORITY"; exec sleep 60'], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
   t.after(() => {
     try {
       process.kill(-server.pid, "SIGTERM");
@@ -318,4 +318,54 @@ test("on a real headless sway, wf-recorder films the still output and exits prom
   assert.ok(Date.now() - started < 5_000, `wf-recorder took ${Date.now() - started} ms to stop`);
   const seen = probed(file);
   if (seen !== null) assert.match(seen, /^1280,1024,yuvj?420p,30\/1$/);
+});
+
+test("a teardown settle while the strict settle before quit is still stopping the recorder waits for that stop, which only the strict caller reports", async () => {
+  const results = [];
+  let release;
+  let stops = 0;
+  const stopped = new Promise((done) => {
+    release = done;
+  });
+  const recording = {
+    name: "ffmpeg",
+    file: "/nonexistent/x11-smoke.mp4",
+    log: "/nonexistent/recorder.log",
+    stop: () => {
+      stops += 1;
+      return stopped;
+    },
+  };
+  const slot = recordingSlot(results);
+  slot.hold(recording);
+  const strict = slot.settle(true);
+  let teardownDone = false;
+  const teardown = slot.settle(false).then(() => {
+    teardownDone = true;
+  });
+  await new Promise((settle) => setImmediate(settle));
+  assert.equal(teardownDone, false);
+  release({ early: false, killed: false });
+  await assert.rejects(strict, /recording: x11-smoke\.mp4 was never written/);
+  await teardown;
+  assert.equal(teardownDone, true);
+  assert.equal(stops, 1);
+  assert.deepEqual(results, []);
+  await slot.settle(false);
+  assert.deepEqual(results, []);
+});
+
+test("a recorder that failed to start leaves the slot empty, and one the slot no longer holds is not dropped", async () => {
+  const results = [];
+  const slot = recordingSlot(results);
+  const first = { name: "a", file: "/nonexistent/a.mp4", log: "/nonexistent/a.log", stop: async () => ({ early: true, why: "code=1, signal=null" }) };
+  const second = { ...first, name: "b" };
+  slot.hold(first);
+  slot.release(second);
+  await slot.settle(false);
+  assert.deepEqual(results, ["INFO  recording: a stopped on its own before the smoke finished (code=1, signal=null) (recorder.log)"]);
+  slot.hold(second);
+  slot.release(second);
+  await slot.settle(false);
+  assert.equal(results.length, 1);
 });

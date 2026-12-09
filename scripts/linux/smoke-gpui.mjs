@@ -1311,6 +1311,34 @@ export async function finishRecording(recording, { strict, graceMs = RECORDER_ST
   return `INFO  ${message}${verdict.ok ? `; ${file} still holds ${Math.ceil(verdict.size / 1024)} KB` : ""}`;
 }
 
+export function recordingSlot(results, graceMs = RECORDER_STOP_MS) {
+  let held = null;
+  let settling = null;
+  return {
+    hold(handle) {
+      held = handle;
+    },
+    release(handle) {
+      if (held === handle) held = null;
+    },
+    async settle(strict) {
+      if (!held) {
+        if (settling) await settling;
+        return;
+      }
+      const finished = held;
+      held = null;
+      settling = finishRecording(finished, { strict, graceMs }).then(
+        (line) => ({ line }),
+        (error) => ({ error }),
+      );
+      const { line, error } = await settling;
+      if (error && strict) throw error;
+      results.push(line ?? `INFO  ${error.message}`);
+    },
+  };
+}
+
 export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
@@ -1706,18 +1734,8 @@ export async function runSmoke(options) {
   let sway = null;
   let swayStarting = null;
   let swayRuntime = null;
-  let recording = null;
-  const settleRecording = async (strict) => {
-    if (!recording) return;
-    const finished = recording;
-    recording = null;
-    try {
-      results.push(await finishRecording(finished, { strict, graceMs: options.recorderStopMs }));
-    } catch (error) {
-      if (strict) throw error;
-      results.push(`INFO  ${error.message}`);
-    }
-  };
+  const recording = recordingSlot(results, options.recorderStopMs);
+  const settleRecording = (strict) => recording.settle(strict);
   const record = async (spec, env) => {
     const file = join(outRoot, spec.wayland ? RECORDINGS.wayland : RECORDINGS.x11);
     const { tool, args } = recorderCommand({ ...spec, file, wfRecorder: options.wfRecorder, ffmpeg: options.ffmpeg });
@@ -1725,10 +1743,10 @@ export async function runSmoke(options) {
     try {
       await startRecorder({ tool, args, env, file, log: join(outRoot, RECORDER_LOG), settleMs: options.recorderSettleMs, onSpawn: (handle) => {
         spawned = handle;
-        recording = handle;
+        recording.hold(handle);
       } });
     } catch (error) {
-      if (recording === spawned) recording = null;
+      recording.release(spawned);
       throw error;
     }
   };
