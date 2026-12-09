@@ -541,15 +541,18 @@ fn a_hint_shown_as_a_tab_switch_closes_the_bar_still_expires(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_new_tab_bar_that_replaces_the_copied_one_still_shows_the_hint(cx: &mut TestAppContext) {
+fn opening_a_new_tab_bar_after_copying_still_hints_once(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.keys(cx, "cmd-l");
     b.keys(cx, "cmd-c");
     b.keys(cx, "cmd-t");
-    assert!(b.panel_open(cx), "the new tab bar replaces the address bar");
-    assert!(shortcut_hints(&b).is_empty());
+    assert!(b.panel_open(cx), "the new tab bar takes over");
     close_bar(&b, cx);
-    assert_eq!(shortcut_hints(&b).len(), 1);
+    assert_eq!(
+        shortcut_hints(&b).len(),
+        1,
+        "the copy hints once, when the address bar gives way"
+    );
 }
 
 #[gpui::test]

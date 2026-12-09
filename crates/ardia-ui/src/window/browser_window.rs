@@ -1164,9 +1164,7 @@ impl BrowserWindowView {
             self.last_bar = None;
             if self.panel.is_open() && !self.panel.is_hero() {
                 self.panel.close();
-                cx.defer_in(window, |view, window, cx| {
-                    view.hint_copy_url_after_bar(window, cx)
-                });
+                self.hint_copy_url_after_bar(window, cx);
                 if self
                     .active_tab()
                     .is_some_and(|t| !is_new_tab_page(Some(&t)))

@@ -630,6 +630,7 @@ impl CommandPanel {
             self.save_hero(cx);
         }
         self.reset_bar();
+        self.page_url_copied = false;
         self.open = true;
         self.variant = variant;
         self.new_tab = new_tab;
