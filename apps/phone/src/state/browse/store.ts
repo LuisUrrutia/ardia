@@ -83,7 +83,7 @@ import { dropEarlyStandby } from "../search/standbyReveal";
 import { beginInteraction, cutInteraction, INTERACTION_WINDOW_MS, markNextUiFrame, markTiming } from "../app/interactionPerf";
 import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
 import { sendDeckCommand } from "./deckCommands";
-import { countUsage, reportLaunchPage } from "../telemetry/telemetry";
+import { countTabUndo, countUsage, reportLaunchPage } from "../telemetry/telemetry";
 import { startBrowseForMe } from "../browseForMe/store";
 import { rememberPageTones, restorePageTones } from "../pages/toneMemory";
 import { followColorInWidgets } from "../settings/widgetColor";
@@ -1123,11 +1123,17 @@ function offerUndoCloseAll(closed: ClosedBy, space: string | null) {
 
 function undoCloseAll(closed: number, space: string | null) {
   if (!isLastClosed(currentTabs(), closed)) return;
+  const incognito = useTabs.getState().incognito;
   if (space !== null && currentTabs().spaces.current !== space) pickSpace(space);
   const tab = reopenClosedTab(closed);
   if (!tab) return;
+  countTabUndo("close_all", incognito);
   if (useBrowse.getState().surface === "browsing") openTab(tab.id);
-  else void showDeck();
+  else {
+    setIncognito(false);
+    useBrowse.setState({ sheet: null });
+    void showDeck();
+  }
 }
 
 export const leaveIncognito = () => closePrivateTabs();

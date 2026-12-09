@@ -24,7 +24,7 @@ import { forgetWarmPictures } from "./warmPictures";
 import { privatePagesRefused, refuseIncognito } from "./privatePages";
 import { receiveTabs, type IncomingTab } from "./received";
 import type { AutoArchiveInterval, BrowserTab, TabPatch } from "./tabModels";
-import { countUsage } from "../telemetry/telemetry";
+import { countTabUndo, countUsage } from "../telemetry/telemetry";
 import { labTrace } from "../../platform/lab";
 import {
   archiveTabs,
@@ -438,7 +438,8 @@ export function moveTabToSpace(id: string, space: string, spaceName: string | nu
       label: actionWords.undo,
       run: () => {
         if (!relocateTab(id, from)) return;
-        if (wasFront && spaceTabs(data()).some((t) => t.id === id)) selectTabById(id);
+        countTabUndo("move_to_space", useTabs.getState().incognito);
+        if (wasFront && !useTabs.getState().incognito && spaceTabs(data()).some((t) => t.id === id)) selectTabById(id);
       },
     },
   });
