@@ -351,10 +351,23 @@ pub fn started_of(token: &PeerToken) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
-    use super::{ControlPeer, PeerToken, start_time_in_stat, started_of, token_for};
+const EXECUTABLE_HASH_LIMIT: u64 = 512 * 1024 * 1024;
 
-    fn start_time(pid: i32) -> Option<u64> {
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    use sha2::{Digest, Sha256};
+
+    use super::{
+        ControlPeer, EXECUTABLE_HASH_LIMIT, PeerToken, start_time_in_stat, started_of, token_for,
+    };
+
+    const UNHASHED_PEERS: &str = "control_linux_peer_unhashed";
+    const READ_CHUNK: usize = 64 * 1024;
+
+    pub(super) fn start_time(pid: i32) -> Option<u64> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         start_time_in_stat(&stat)
     }
@@ -387,29 +400,108 @@ mod linux {
         start_time(token.pid()).is_some_and(|started| started == started_of(token))
     }
 
-    fn described(pid: i32, at: &str) -> ControlPeer {
-        let path = std::fs::read_link(format!("/proc/{at}/exe"))
+    fn named_path(link: &str) -> Option<String> {
+        std::fs::read_link(link)
             .ok()
             .and_then(|path| path.to_str().map(str::to_owned))
-            .filter(|path| path.starts_with('/') && !path.ends_with(" (deleted)"));
-        ControlPeer {
-            path,
-            ..ControlPeer::unknown(pid)
+            .filter(|path| path.starts_with('/') && !path.ends_with(" (deleted)"))
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct FileVersion {
+        device: u64,
+        inode: u64,
+        size: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
+    }
+
+    impl FileVersion {
+        fn of(meta: &std::fs::Metadata) -> Self {
+            Self {
+                device: meta.dev(),
+                inode: meta.ino(),
+                size: meta.size(),
+                modified: (meta.mtime(), meta.mtime_nsec()),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            }
         }
+    }
+
+    pub(super) fn executable_digest(file: &mut std::fs::File, limit: u64) -> Option<String> {
+        let before = file.metadata().ok()?;
+        if !before.file_type().is_file() || before.nlink() == 0 || before.len() > limit {
+            return None;
+        }
+        let mut hasher = Sha256::new();
+        let mut chunk = vec![0u8; READ_CHUNK];
+        let mut read = 0u64;
+        loop {
+            let got = match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(got) => got,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
+            read += got as u64;
+            if read > before.len() {
+                return None;
+            }
+            hasher.update(&chunk[..got]);
+        }
+        let after = file.metadata().ok()?;
+        (read == before.len()
+            && after.nlink() > 0
+            && FileVersion::of(&after) == FileVersion::of(&before))
+        .then(|| format!("{:x}", hasher.finalize()))
+    }
+
+    fn same_file(running: &std::fs::File, path: &str) -> bool {
+        match (running.metadata(), std::fs::metadata(path)) {
+            (Ok(running), Ok(named)) => {
+                running.dev() == named.dev() && running.ino() == named.ino()
+            }
+            _ => false,
+        }
+    }
+
+    fn own_install(path: &str) -> bool {
+        super::own_executable().is_some_and(|own| super::launched_from_own_install(&own, path))
+    }
+
+    fn fingerprint(running: &mut std::fs::File, link: &str, path: &str) -> Option<String> {
+        let digest = executable_digest(running, EXECUTABLE_HASH_LIMIT)?;
+        (named_path(link).as_deref() == Some(path) && same_file(running, path)).then_some(digest)
     }
 
     pub fn resolve(token: &PeerToken) -> ControlPeer {
         let pid = token.pid();
-        let peer = described(pid, &pid.to_string());
-        if alive(token) {
-            peer
-        } else {
-            ControlPeer::unknown(pid)
+        let link = format!("/proc/{pid}/exe");
+        let opened = std::fs::File::open(&link);
+        let path = named_path(&link);
+        let hashed = path.as_deref().filter(|path| !own_install(path));
+        let cdhash = match (opened, hashed) {
+            (Ok(mut running), Some(path)) => fingerprint(&mut running, &link, path),
+            _ => None,
+        };
+        if !alive(token) {
+            return ControlPeer::unknown(pid);
+        }
+        if hashed.is_some() && cdhash.is_none() {
+            ardia_telemetry::counts::count(UNHASHED_PEERS);
+        }
+        ControlPeer {
+            path,
+            cdhash,
+            ..ControlPeer::unknown(pid)
         }
     }
 
     pub fn resolve_self() -> ControlPeer {
-        described(std::process::id() as i32, "self")
+        ControlPeer {
+            path: named_path("/proc/self/exe"),
+            ..ControlPeer::unknown(std::process::id() as i32)
+        }
     }
 }
 
@@ -712,7 +804,7 @@ mod mac {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -789,7 +881,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_names_this_process_by_its_executable_for_one_time_approval() {
+    fn linux_names_its_own_executable_by_path_without_reading_it() {
         let me = resolve_self();
         assert_eq!(me.pid, std::process::id() as i32);
         assert_eq!(
@@ -799,6 +891,7 @@ mod tests {
                 .as_deref()
                 .and_then(|p| p.to_str())
         );
+        assert_eq!(me.cdhash, None);
         assert_eq!(me.approval_key(), None);
         let (one, two) = std::os::unix::net::UnixStream::pair().unwrap();
         use std::os::fd::AsRawFd;
@@ -807,13 +900,214 @@ mod tests {
         assert!(alive(&token));
         let connected = resolve(&token);
         assert_eq!(connected.path, me.path);
-        assert_eq!(connected.approval_key(), None);
+        assert_eq!(
+            connected.cdhash, None,
+            "the app's own install is never hashed"
+        );
         let policy = Policy {
             own_code: Some(me),
             ..Policy::default()
         };
         assert_eq!(policy.verdict(&connected, &[], 0.0), Verdict::Ask(None));
         drop(two);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) mod programs {
+        use std::path::{Path, PathBuf};
+        use std::process::{Child, Command};
+
+        use sha2::{Digest, Sha256};
+
+        use super::super::{PeerToken, linux, token_for};
+
+        pub(crate) struct Program {
+            child: Child,
+            pub(crate) token: PeerToken,
+        }
+
+        impl Drop for Program {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        fn system_sleep() -> &'static str {
+            ["/usr/bin/sleep", "/bin/sleep"]
+                .into_iter()
+                .find(|path| Path::new(path).is_file())
+                .expect("a sleep binary")
+        }
+
+        fn shell(script: &str, path: &Path) {
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .arg("sh")
+                .arg(system_sleep())
+                .arg(path)
+                .status()
+                .expect("sh");
+            assert!(status.success(), "{script}");
+        }
+
+        pub(crate) fn install(folder: &Path) -> PathBuf {
+            std::fs::create_dir_all(folder).expect("folder");
+            let path = folder.join("sleep");
+            shell(r#"cp "$1" "$2" && chmod 755 "$2""#, &path);
+            std::fs::canonicalize(path).expect("canonical")
+        }
+
+        pub(crate) fn change(path: &Path) {
+            shell(r#"printf '\n' >> "$2""#, path);
+        }
+
+        pub(crate) fn hash_of(path: &Path) -> String {
+            format!("{:x}", Sha256::digest(std::fs::read(path).expect("read")))
+        }
+
+        pub(crate) fn run(path: &Path) -> Program {
+            let child = Command::new(path).arg("60").spawn().expect("spawn");
+            let pid = child.id() as i32;
+            let started = linux::start_time(pid).expect("start time");
+            let token = token_for(
+                unsafe { libc::geteuid() },
+                unsafe { libc::getegid() },
+                pid,
+                started,
+            )
+            .expect("token");
+            Program { child, token }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_program_is_keyed_by_the_hash_of_the_file_it_runs() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install(dir.path());
+        let program = programs::run(&path);
+        let peer = resolve(&program.token);
+        let hash = programs::hash_of(&path);
+        let shown = path.to_str().expect("utf-8").to_owned();
+        assert_eq!(peer.path.as_deref(), Some(shown.as_str()));
+        assert_eq!(peer.cdhash.as_deref(), Some(hash.as_str()));
+        assert_eq!(hash.len(), 64);
+        let key = format!("code:{hash}:{shown}");
+        assert_eq!(peer.approval_key().as_deref(), Some(key.as_str()));
+        assert_eq!(
+            resolve(&program.token),
+            peer,
+            "the same file gives the same key"
+        );
+        assert_eq!(
+            Policy::default().verdict(&peer, &[stored(&key, None)], 0.0),
+            Verdict::Approved(key)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_changed_linux_program_is_not_let_in_by_the_old_programs_approval() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install(dir.path());
+        let first = programs::run(&path);
+        let old = resolve(&first.token).approval_key().expect("a key");
+        drop(first);
+        programs::change(&path);
+        let second = programs::run(&path);
+        let changed = resolve(&second.token);
+        let new = changed.approval_key().expect("a key");
+        assert_ne!(new, old);
+        assert_eq!(
+            Policy::default().verdict(&changed, &[stored(&old, None)], 0.0),
+            Verdict::Ask(Some(new))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_program_whose_file_is_gone_or_replaced_can_only_be_allowed_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let deleted = programs::install(&dir.path().join("deleted"));
+        let running = programs::run(&deleted);
+        std::fs::remove_file(&deleted).expect("remove");
+        let peer = resolve(&running.token);
+        assert_eq!((peer.path.as_deref(), peer.cdhash.as_deref()), (None, None));
+        assert_eq!(peer.approval_key(), None);
+        let replaced = programs::install(&dir.path().join("replaced"));
+        let running = programs::run(&replaced);
+        let other = programs::install(&dir.path().join("other"));
+        programs::change(&other);
+        std::fs::rename(&other, &replaced).expect("rename");
+        let peer = resolve(&running.token);
+        assert_eq!(peer.cdhash, None);
+        assert_eq!(peer.approval_key(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_linux_program_can_only_be_allowed_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install(dir.path());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o111)).expect("mode");
+        let running = programs::run(&path);
+        let peer = resolve(&running.token);
+        let root = unsafe { libc::geteuid() } == 0;
+        assert_eq!(peer.approval_key().is_some(), root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reused_linux_pid_is_never_keyed_as_the_new_process() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install(dir.path());
+        let running = programs::run(&path);
+        let reused = token_for(
+            unsafe { libc::geteuid() },
+            unsafe { libc::getegid() },
+            running.token.pid(),
+            started_of(&running.token) + 1,
+        )
+        .expect("token");
+        assert_eq!(resolve(&reused), ControlPeer::unknown(running.token.pid()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hashing_refuses_special_unlinked_and_oversized_files() {
+        use std::io::Write;
+        assert_eq!(
+            linux::executable_digest(
+                &mut std::fs::File::open("/dev/null").expect("null"),
+                1 << 20
+            ),
+            None
+        );
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("program");
+        let mut file = std::fs::File::create(&path).expect("create");
+        file.write_all(b"abc").expect("write");
+        drop(file);
+        let digest =
+            |limit| linux::executable_digest(&mut std::fs::File::open(&path).expect("open"), limit);
+        assert_eq!(
+            digest(3).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(digest(2), None);
+        let sparse = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open");
+        sparse.set_len(4 << 20).expect("grow");
+        drop(sparse);
+        assert_eq!(digest(1 << 20), None);
+        let mut unlinked = std::fs::File::open(&path).expect("open");
+        std::fs::remove_file(&path).expect("remove");
+        assert_eq!(linux::executable_digest(&mut unlinked, 8 << 20), None);
     }
 
     fn peer(signer: Signer) -> ControlPeer {

@@ -68,6 +68,16 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   `spec/control-socket.md` › The DevTools token), and can write its
   own entry into `ArdiaControlApprovals.json` (the file is the user's, and its entries carry no signature). The doorbell is
   so a program never drives Ardia without the user seeing its name, not a wall against malware running as the user.
+- **Who the program is (Linux).** The GPUI app reads the peer's credentials (`SO_PEERCRED`) and its start time, so a
+  reused pid can't stand in for it. A launch of the app's own install is admitted launch-only by path. Any other
+  program rings the same doorbell, keyed by path + a SHA-256 of the file it runs (`control_peer::resolve`): Ardia opens
+  `/proc/<pid>/exe` itself, so it hashes the inode the process runs rather than whatever the path names now, and keeps
+  the hash only when that file is a regular, linked file of at most 512 MiB that didn't change while it was read, its
+  path still names that same file afterwards and the process is still the one that connected. So a file changed or
+  swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A deleted,
+  replaced or in-memory executable, one the user can't read, and the app's own install have no hash and can only be
+  allowed once. The key names the executable the kernel ran, so allowing an interpreter such as `python3` or `node`
+  allows every script it runs, as on macOS.
 - **Test instances keep the old rule.** A test instance (a build not signed for distribution with a scratch
   `ARDIA_DATA_DIR`, `.agents/guides/architecture.md` › Launch variables) admits every process of the user, as before, so agents'
   and tests' clients keep working against hidden instances. `ARDIA_TEST controlDoorbell` gives one the doorbell to

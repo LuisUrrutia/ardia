@@ -1247,6 +1247,25 @@
       "detected": false
     },
     {
+      "id": "linux-control-socket:peerIdentity",
+      "source": "other-app",
+      "guard": "Linux GPUI app: a control-socket peer that isn't admitted launch-only is identified for the doorbell by the file it runs. After SO_PEERCRED and its start time (the peer token), control_peer::resolve opens /proc/<pid>/exe itself (the inode the process runs, not a path that can be swapped), requires a regular file with at least one link and at most 512 MiB, hashes that open file with SHA-256 in 64 KiB reads, and keeps the hash only when the file's device, inode, size, mtime and ctime didn't change while it was read, every byte up to its size was read, /proc/<pid>/exe still names the same absolute path afterwards and that path is still the same device and inode (so a process that exec'd, a file replaced or renamed over, or a path swapped meanwhile gets none), and the peer token is still alive after all of it (so a reused pid is an unknown program). That hash is the peer's cdhash, so the approval key is code:<sha256>:<path> and the doorbell offers Allow for 30 Minutes and Always Allow, saved in ArdiaControlApprovals.json as on macOS; a changed file hashes differently and is asked about again. A deleted, replaced or memfd executable, one this user can't open (unreadable or a non-dumpable process), a special or oversized file, and the app's own install (launched_from_own_install, admitted launch-only by path and never read) have no cdhash and can only be allowed once. The key names the executable the kernel ran, so allowing an interpreter (python3, node) allows every script it runs, as on macOS. Each peer left unhashed adds one consent-gated count (control_linux_peer_unhashed) with no path, name or pid.",
+      "checks": [
+        "crates/ardia-app/src/control_peer.rs#pub(super) fn executable_digest(",
+        "crates/ardia-app/src/control_peer.rs#fn fingerprint(",
+        "crates/ardia-app/src/control_peer.rs#a_linux_program_is_keyed_by_the_hash_of_the_file_it_runs",
+        "crates/ardia-app/src/control_peer.rs#a_changed_linux_program_is_not_let_in_by_the_old_programs_approval",
+        "crates/ardia-app/src/control_peer.rs#a_linux_program_whose_file_is_gone_or_replaced_can_only_be_allowed_once",
+        "crates/ardia-app/src/control_peer.rs#an_unreadable_linux_program_can_only_be_allowed_once",
+        "crates/ardia-app/src/control_peer.rs#a_reused_linux_pid_is_never_keyed_as_the_new_process",
+        "crates/ardia-app/src/control_peer.rs#hashing_refuses_special_unlinked_and_oversized_files",
+        "crates/ardia-app/src/control_peer.rs#linux_names_its_own_executable_by_path_without_reading_it",
+        "crates/ardia-app/src/control_doorbell.rs#a_linux_program_can_be_remembered_and_its_changed_file_is_asked_about_again",
+        "crates/ardia-app/src/control_doorbell.rs#a_deleted_linux_program_is_only_offered_allow_once_and_nothing_is_saved"
+      ],
+      "detected": false
+    },
+    {
       "id": "socket-native:tabs.input",
       "source": "socket",
       "guard": "tabs.input params pass the method's closed schema, then Rust input validation (crates/ardia-app/src/control_ops/tab_engine.rs): one of eight actions with only that action's fields (clickCount on down and up only), finite coordinates within 0-100000, left or middle buttons (a right click or control-click would open Ardia's own menu), known modifiers (no control or meta on the wheel, which zooms), wheel deltas within \u00b110000, a key that is one printable character or a key name other than ContextMenu (or Shift+F10) and a code that is a key code, and well-formed NUL-free text of at most 4096 units; private and ineligible tabs are refused. crates/ardia-app/src/control_ops/tab_engine.rs tests exercise the validator and hostile fields; the engine checks again on its own (Dispatch, KeyEvent, KeyOf, PointOf, Takes, TakesInput, Text) and packages/ardiacore/scripts/tab-tools-check.mjs exercises live socket delivery",
