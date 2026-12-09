@@ -203,7 +203,9 @@ fn a_standalone_command_tarball_never_installs_as_the_plugin_even_with_its_sha_p
     assert!(read_receipts(&bench.data).is_empty());
 
     let plugin = archive("1.0.0", "");
-    bench.manager.set_official_catalog(vec![entry(&plugin, None)]);
+    bench
+        .manager
+        .set_official_catalog(vec![entry(&plugin, None)]);
     let installed = bench
         .manager
         .install_official_archive("cli", &saved(&bench, &plugin))
