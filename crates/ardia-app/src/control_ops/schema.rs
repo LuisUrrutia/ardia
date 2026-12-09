@@ -188,7 +188,8 @@ fn problem_in(schema: &Value, value: &Value, path: &str, unconverted: &mut bool)
         }
         if let Some(each) = schema.get("items").filter(|s| s.is_object()) {
             for (i, item) in items.iter().enumerate() {
-                if let Some(problem) = problem_in(each, item, &format!("{path}[{i}]"), unconverted) {
+                if let Some(problem) = problem_in(each, item, &format!("{path}[{i}]"), unconverted)
+                {
                     return Some(problem);
                 }
             }
@@ -435,23 +436,14 @@ mod tests {
             (false, false)
         );
         let ratio = obj(json!({ "ratio": { "type": "number" } }), &[]);
-        assert_eq!(
-            unconverted(ratio, json!({ "ratio": 2.0 })),
-            (true, false)
-        );
+        assert_eq!(unconverted(ratio, json!({ "ratio": 2.0 })), (true, false));
         let nullable = obj(json!({ "n": { "type": ["integer", "null"] } }), &[]);
-        assert_eq!(
-            unconverted(nullable, json!({ "n": 2.0 })),
-            (true, true)
-        );
+        assert_eq!(unconverted(nullable, json!({ "n": 2.0 })), (true, true));
         let listed = obj(
             json!({ "at": { "type": "array", "items": { "type": "integer" } } }),
             &[],
         );
-        assert_eq!(
-            unconverted(listed, json!({ "at": [1, 2.0] })),
-            (true, true)
-        );
+        assert_eq!(unconverted(listed, json!({ "at": [1, 2.0] })), (true, true));
         let either = |options: Value| obj(json!({ "a": { "anyOf": options } }), &[]);
         assert_eq!(
             unconverted(

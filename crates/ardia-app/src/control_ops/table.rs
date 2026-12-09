@@ -244,7 +244,9 @@ mod tests {
             );
             assert!(
                 send()
-                    .checked(&json!({ "session": 3, "method": "Page.reload", "params": { "x": 1.0 } }))
+                    .checked(
+                        &json!({ "session": 3, "method": "Page.reload", "params": { "x": 1.0 } })
+                    )
                     .is_ok()
             );
         });
