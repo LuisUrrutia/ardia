@@ -110,7 +110,7 @@ mod macos {
                     "exit with a WebKit download in flight drops its NSProgress KVO observer"
                 }
                 Scenario::WaitingNavigation => {
-                    "close_main_pump cancels a navigation waiting on site settings once, on the main thread"
+                    "close_main_pump cancels a navigation waiting on site settings once, on the main thread, and its late lookup touches nothing"
                 }
             }
         }
@@ -309,33 +309,47 @@ mod macos {
         let (Some(mtm), Some(web)) = (MainThreadMarker::new(), web) else {
             return NO_PAGE_VIEW;
         };
-        let answers: Rc<RefCell<Vec<(WKNavigationActionPolicy, bool)>>> = Rc::default();
-        let heard = answers.clone();
-        let answer = Answer::new(WKNavigationActionPolicy::Cancel, move |policy| {
-            heard
-                .borrow_mut()
-                .push((policy, MainThreadMarker::new().is_some()));
-        });
         let preferences = unsafe { WKWebpagePreferences::new(mtm) };
-        let parked = site_settings::park(
-            &web,
-            &preferences,
-            PROFILE,
-            "https://waiting.example/",
-            Box::new(move || answer.give(WKNavigationActionPolicy::Allow)),
-        );
+        let park = || {
+            let answers: Rc<RefCell<Vec<(WKNavigationActionPolicy, bool)>>> = Rc::default();
+            let heard = answers.clone();
+            let answer = Answer::new(WKNavigationActionPolicy::Cancel, move |policy| {
+                heard
+                    .borrow_mut()
+                    .push((policy, MainThreadMarker::new().is_some()));
+            });
+            let id = site_settings::park(
+                &web,
+                &preferences,
+                PROFILE,
+                "https://waiting.example/",
+                Box::new(move || answer.give(WKNavigationActionPolicy::Allow)),
+            );
+            (id, answers)
+        };
+        let cancelled_once = |answers: &Rc<RefCell<Vec<(WKNavigationActionPolicy, bool)>>>| {
+            *answers.borrow() == [(WKNavigationActionPolicy::Cancel, true)]
+        };
+        let (drained, answers) = park();
         if site_settings::waiting_count() != 1 || !answers.borrow().is_empty() {
             return NAVIGATION_NEVER_WAITED;
         }
         page::close_main_pump();
-        if site_settings::waiting_count() != 0
-            || *answers.borrow() != [(WKNavigationActionPolicy::Cancel, true)]
-        {
+        if site_settings::waiting_count() != 0 || !cancelled_once(&answers) {
             return WAITING_NAVIGATION_NOT_CANCELLED;
         }
-        site_settings::finish_waiting(parked);
-        if answers.borrow().len() != 1 {
+        let (later, later_answers) = park();
+        site_settings::finish_waiting(drained);
+        if later == drained
+            || answers.borrow().len() != 1
+            || site_settings::waiting_count() != 1
+            || !later_answers.borrow().is_empty()
+        {
             return WAITING_NAVIGATION_ANSWERED_AGAIN;
+        }
+        site_settings::drain_on_exit();
+        if site_settings::waiting_count() != 0 || !cancelled_once(&later_answers) {
+            return WAITING_NAVIGATION_NOT_CANCELLED;
         }
         0
     }
@@ -502,9 +516,9 @@ mod macos {
             Some(WAITING_NAVIGATION_NOT_CANCELLED) => Some(
                 "close_main_pump did not cancel the waiting navigation exactly once on the main thread",
             ),
-            Some(WAITING_NAVIGATION_ANSWERED_AGAIN) => {
-                Some("finishing a drained site settings lookup answered its navigation again")
-            }
+            Some(WAITING_NAVIGATION_ANSWERED_AGAIN) => Some(
+                "finishing a drained site settings lookup answered a navigation or reused its id",
+            ),
             _ => Some(scenario.crashed()),
         };
         match verdict {
