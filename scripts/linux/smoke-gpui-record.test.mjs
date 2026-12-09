@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECORDER_LOG, XVFB_ARGS, XVFB_SCREEN, finishRecording, mp4Verdict, onPath, parseArgs, recorderCommand, runSmoke, startRecorder } from "./smoke-gpui.mjs";
+import { RECORDER_LOG, XVFB_ARGS, XVFB_SCREEN, clientEnv, finishRecording, mp4Verdict, onPath, parseArgs, recorderCommand, runSmoke, startRecorder, startSway } from "./smoke-gpui.mjs";
 import { alive, blankScreen, fakeApp, makeTempDir, paintedScreen, script, waylandApp, waylandOptions, withEnv } from "./smoke-gpui-fixtures.mjs";
 
 function smokeApp(dir) {
@@ -62,7 +62,7 @@ test("parseArgs takes --record and leaves it off by default", () => {
 });
 
 test("the recorder films sway's output with wf-recorder and the Xvfb screen with ffmpeg x11grab at its full size", () => {
-  assert.deepEqual(recorderCommand({ wayland: { output: "HEADLESS-1" }, file: "/o/wayland-smoke.mp4" }), { tool: "wf-recorder", args: ["-o", "HEADLESS-1", "-f", "/o/wayland-smoke.mp4"] });
+  assert.deepEqual(recorderCommand({ wayland: { output: "HEADLESS-1" }, file: "/o/wayland-smoke.mp4" }), { tool: "wf-recorder", args: ["-D", "-r", "30", "-x", "yuv420p", "-c", "libx264", "-p", "preset=ultrafast", "-o", "HEADLESS-1", "-f", "/o/wayland-smoke.mp4"] });
   assert.equal(XVFB_ARGS.at(-1), `-screen 0 ${XVFB_SCREEN.width}x${XVFB_SCREEN.height}x24`);
   const x11 = recorderCommand({ display: ":99", size: XVFB_SCREEN, file: "/o/x11-smoke.mp4", ffmpeg: "/usr/bin/ffmpeg" });
   assert.equal(x11.tool, "/usr/bin/ffmpeg");
@@ -155,7 +155,8 @@ test("--record on Wayland films sway's output with wf-recorder over sway's own d
   const res = await runSmoke({ ...waylandOptions(dir, out, procRoot), record: true, wfRecorder, recorderSettleMs: 300 });
   assert.equal(res.ok, true, res.results.join("\n"));
   const seen = JSON.parse(readFileSync(join(dir, "wf-recorder.json"), "utf8"));
-  assert.deepEqual(seen.args, ["-o", "HEADLESS-1", "-f", join(out, "wayland-smoke.mp4")]);
+  assert.deepEqual(seen.args.slice(-4), ["-o", "HEADLESS-1", "-f", join(out, "wayland-smoke.mp4")]);
+  assert.ok(seen.args.includes("-D"), seen.args.join(" "));
   assert.equal(seen.env.WAYLAND_DISPLAY, "wayland-1");
   assert.equal(seen.env.DISPLAY, null);
   const sway = JSON.parse(readFileSync(join(dir, "sway.json"), "utf8"));
@@ -254,4 +255,67 @@ test("SIGTERM to the smoke mid-run still stops the recorder with SIGINT and keep
   assert.equal(mp4Verdict(join(out, "x11-smoke.mp4")).ok, true);
   const report = readFileSync(join(out, "smoke-gpui.md"), "utf8");
   assert.match(report, /FAIL  interrupted by SIGTERM\nINFO  recording: ffmpeg saved x11-smoke\.mp4 \(1 KB: ftyp, mdat, moov\)/);
+});
+
+const installed = (...tools) => tools.every((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0);
+const REAL_RECORDER = installed("xvfb-run", "ffmpeg");
+const REAL_WF_RECORDER = installed("sway", "swaymsg", "wf-recorder");
+
+async function film(file, ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    assert.ok(existsSync(file), `the recorder never created ${file}`);
+    await new Promise((settle) => setTimeout(settle, 100));
+  }
+}
+
+function probed(file) {
+  const res = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,pix_fmt,r_frame_rate", "-of", "csv=p=0", file], { encoding: "utf8" });
+  return res.status === 0 ? res.stdout.trim() : null;
+}
+
+test("on a real Xvfb, ffmpeg films the display and SIGINT leaves an MP4 with its moov atom", { skip: !REAL_RECORDER && "needs xvfb-run and ffmpeg (the Linux workflow installs them)" }, async (t) => {
+  const dir = makeTempDir(t);
+  const server = spawn("xvfb-run", [...XVFB_ARGS, "sh", "-c", 'echo "$DISPLAY $XAUTHORITY"; exec sleep 60'], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => {
+    try {
+      process.kill(-server.pid, "SIGTERM");
+    } catch {}
+  });
+  server.stdout.setEncoding("utf8");
+  let said = "";
+  server.stdout.on("data", (chunk) => {
+    said += chunk;
+  });
+  const until = Date.now() + 20_000;
+  while (!said.includes("\n") && Date.now() < until) await new Promise((settle) => setTimeout(settle, 50));
+  const [display, xauthority] = said.trim().split(" ");
+  assert.match(display ?? "", /^:\d+$/, `xvfb-run said '${said}'`);
+  const file = join(dir, "x11-smoke.mp4");
+  const { tool, args } = recorderCommand({ display, size: XVFB_SCREEN, file });
+  const recording = await startRecorder({ tool, args, env: { ...process.env, DISPLAY: display, XAUTHORITY: xauthority }, file, log: join(dir, RECORDER_LOG) });
+  await film(file, 1_500);
+  assert.match(await finishRecording(recording, { strict: true }), /^PASS  recording: ffmpeg saved x11-smoke\.mp4 \(\d+ KB: ftyp, .*mdat.*moov/);
+  const seen = probed(file);
+  if (seen !== null) assert.equal(seen, "1280,1024,yuv420p,30/1");
+});
+
+test("on a real headless sway, wf-recorder films the still output and exits promptly on SIGINT with a playable MP4", { skip: !REAL_WF_RECORDER && "needs sway, swaymsg and wf-recorder (the Linux workflow's Wayland smoke installs them)" }, async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "run");
+  const sway = await startSway(runtime);
+  t.after(async () => {
+    await sway.stop();
+    rmSync(runtime, { recursive: true, force: true });
+  });
+  const file = join(dir, "wayland-smoke.mp4");
+  const { tool, args } = recorderCommand({ wayland: { output: sway.output.name }, file });
+  const recording = await startRecorder({ tool, args, env: clientEnv(sway), file, log: join(dir, RECORDER_LOG) });
+  spawnSync("swaymsg", ["-s", sway.ipc, "output", "*", "bg", "#ff00ff", "solid_color"], { env: clientEnv(sway) });
+  await film(file, 2_000);
+  const started = Date.now();
+  assert.match(await finishRecording(recording, { strict: true }), /^PASS  recording: wf-recorder saved wayland-smoke\.mp4 \(\d+ KB: ftyp, .*mdat.*moov/);
+  assert.ok(Date.now() - started < 5_000, `wf-recorder took ${Date.now() - started} ms to stop`);
+  const seen = probed(file);
+  if (seen !== null) assert.match(seen, /^1280,1024,yuvj?420p,30\/1$/);
 });

@@ -225,7 +225,7 @@ jobs:
             libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxkbcommon0 \
             libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64 \
             libgtk-3-0t64 libsecret-1-0 binutils dpkg fakeroot xz-utils zstd curl openssl dbus-x11 \
-            desktop-file-utils rpm cpio gdb xcompmgr
+            desktop-file-utils rpm cpio gdb xcompmgr ffmpeg
           if [ "$RELEASE_MODE" = true ] || [ "$FULL" = true ]; then
             scripts/linux/apt-install.sh flatpak flatpak-builder elfutils shared-mime-info hicolor-icon-theme gtk-update-icon-cache || true
           fi
@@ -451,9 +451,6 @@ jobs:
             fi
             timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs "${wayland_args[@]}"
           }
-          if [ "$CI_PACKAGED" = true ] && [ "$HAS_LOADER" = true ] && ! command -v ffmpeg >/dev/null; then
-            timeout -k 30s 4m scripts/linux/apt-install.sh ffmpeg
-          fi
           x11_pid="" wayland_pid=""
           if [ "$CI_PACKAGED" = true ]; then
             smoke_x11 >"$logs/x11.log" 2>&1 &
