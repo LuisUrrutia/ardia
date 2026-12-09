@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import re
 import sys
@@ -690,6 +691,34 @@ class RunnerTest(unittest.TestCase):
             [target for _, target in gpui.WINDOWS_HARNESSES],
         )
         self.assertTrue(all(e[1] == (3, 3) for e in self.events if e[0] == "harness"))
+        self.assertTrue(all(report["listed"] == sorted(every_test) for report in reports))
+        paths = sorted(self.scratch.glob("windows-*.json"))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            gpui.verify_windows(paths)
+        self.assertIn(f"all {len(every_test)} listed tests passed exactly once across 3 shards", out.getvalue())
+
+    def shard_report(self, index, count, passed, listed=("a", "b", "c")):
+        path = self.scratch / f"shard-{index}-{count}-{len(list(self.scratch.iterdir()))}.json"
+        path.write_text(json.dumps({"shard": [index, count], "listed": sorted(listed), "passed": sorted(passed)}))
+        return path
+
+    def test_verify_windows_rejects_shards_that_drop_repeat_or_disagree(self):
+        cases = {
+            "never ran \\['c'\\]": [self.shard_report(1, 2, ["a"]), self.shard_report(2, 2, ["b"])],
+            "ran twice \\['b'\\]": [self.shard_report(1, 2, ["a", "b"]), self.shard_report(2, 2, ["b", "c"])],
+            "not listed \\['d'\\]": [self.shard_report(1, 2, ["a", "b"]), self.shard_report(2, 2, ["c", "d"])],
+            "2 different test inventories": [
+                self.shard_report(1, 2, ["a", "b"]), self.shard_report(2, 2, ["c"], listed=("a", "b", "c", "d")),
+            ],
+            "not one from each of 1..2": [self.shard_report(1, 2, ["a", "b"]), self.shard_report(1, 2, ["c"])],
+        }
+        for message, paths in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                gpui.verify_windows(paths)
+        with self.assertRaisesRegex(ValueError, "not one from each"):
+            gpui.verify_windows([self.shard_report(2, 2, ["a", "b", "c"])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            gpui.verify_windows([self.shard_report(2, 2, ["c"]), self.shard_report(1, 2, ["a", "b"])])
 
     def test_windows_single_shard_runs_doctests_and_harnesses_together(self):
         jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["a"])]
@@ -707,11 +736,16 @@ class RunnerTest(unittest.TestCase):
 
     def test_slow_libtest_chunks_name_their_tests(self):
         jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["slow_one", "slow_two"])]
-        clock = iter([0.0, gpui.LIBTEST_SLOW_SECONDS + 1.0])
+        clock = itertools.count(0.0, gpui.LIBTEST_SLOW_SECONDS + 1.0)
         out = io.StringIO()
         with patch.object(gpui.time, "monotonic", side_effect=lambda: next(clock)), contextlib.redirect_stdout(out):
             gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=lambda job: set(job.names))
-        self.assertIn("2 test(s) in 61.0s: slow_one slow_two", out.getvalue())
+        self.assertRegex(out.getvalue(), r"2 test\(s\) in \d+\.\ds: slow_one slow_two")
+        fast = itertools.count(0.0, 1.0)
+        out = io.StringIO()
+        with patch.object(gpui.time, "monotonic", side_effect=lambda: next(fast)), contextlib.redirect_stdout(out):
+            gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=lambda job: set(job.names))
+        self.assertNotIn("slow_one", out.getvalue())
 
     def test_windows_fails_when_a_listed_test_never_passes(self):
         jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["a"])]

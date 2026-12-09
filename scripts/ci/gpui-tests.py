@@ -1,4 +1,5 @@
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -797,9 +798,10 @@ def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
     return passed
 
 
-def finish_portable(platform, output, harnesses, expected, ignored, passed, doctests, ignored_doctests):
+def finish_portable(platform, output, harnesses, expected, ignored, passed, doctests, ignored_doctests, extra=None):
     result = report(expected, ignored, passed, doctests, ignored_doctests)
     result["harnesses"] = [f"{pkg}/{target}" for pkg, target in harnesses]
+    result.update(extra or {})
     print(
         f"==> {platform}: {len(result['passed'])} passed, {len(result['ignored'])} ignored, "
         f"{doctests} doctests, {len(harnesses)} harnesses",
@@ -854,6 +856,7 @@ def run_windows(packages, output, *, run_harnesses=False, shard=(1, 1)):
     finish_portable(
         f"windows {index}/{count}", output, run_here, expected, ignored if first else set(),
         passed, doctests, ignored_doctests,
+        extra={"shard": [index, count], "listed": sorted(every_test)},
     )
 
 
@@ -997,6 +1000,27 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
     output.write_text(json.dumps(result, indent=2) + "\n")
 
 
+def verify_windows(paths):
+    reports = [json.loads(path.read_text()) for path in paths]
+    shards = sorted(tuple(report["shard"]) for report in reports)
+    count = shards[-1][1] if shards else 0
+    if not shards or shards != [(index, count) for index in range(1, count + 1)]:
+        raise ValueError(f"windows: reports from shards {shards}, not one from each of 1..{count}")
+    listings = {tuple(report["listed"]) for report in reports}
+    if len(listings) != 1:
+        raise ValueError(f"windows: the {count} shards listed {len(listings)} different test inventories")
+    listed = set(next(iter(listings)))
+    runs = Counter(name for report in reports for name in report["passed"])
+    twice = sorted(name for name, seen in runs.items() if seen > 1)
+    missing = sorted(listed - set(runs))
+    unlisted = sorted(set(runs) - listed)
+    if twice or missing or unlisted:
+        raise ValueError(
+            f"windows: ran twice {twice[:15]}, never ran {missing[:15]}, not listed {unlisted[:15]}"
+        )
+    print(f"==> windows: all {len(listed)} listed tests passed exactly once across {count} shards", flush=True)
+
+
 def verify(macos_path, linux_path=None):
     macos = json.loads(macos_path.read_text())
     linux = json.loads(linux_path.read_text()) if linux_path is not None else None
@@ -1052,6 +1076,9 @@ def main():
     macos_cmd.add_argument("--attached", action="store_true")
     macos_cmd.add_argument("--clippy-target-dir", type=Path)
 
+    verify_windows_cmd = subparsers.add_parser("verify-windows")
+    verify_windows_cmd.add_argument("reports", type=Path, nargs="+")
+
     verify_cmd = subparsers.add_parser("verify")
     verify_cmd.add_argument("--macos", type=Path, required=True)
     verify_cmd.add_argument("--linux", type=Path)
@@ -1080,6 +1107,8 @@ def main():
             run_attached=args.attached,
             clippy_target_dir=args.clippy_target_dir.resolve() if args.clippy_target_dir else None,
         )
+    elif args.command == "verify-windows":
+        verify_windows([path.resolve() for path in args.reports])
     else:
         verify(args.macos.resolve(), args.linux.resolve() if args.linux else None)
 
