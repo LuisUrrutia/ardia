@@ -328,6 +328,31 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn extension_grants_changed(&self, grants: &Value) {
+        let stale: Vec<SettingsQuery> = {
+            let bridge = self.bridge.lock();
+            let values = &bridge.settings_services.values;
+            values
+                .keys()
+                .filter(|query| matches!(query, SettingsQuery::Extensions(_)))
+                .filter(|query| {
+                    values
+                        .get(query)
+                        .is_some_and(|listed| grants_differ(listed, grants))
+                })
+                .cloned()
+                .collect()
+        };
+        for query in stale {
+            self.bridge
+                .lock()
+                .settings_services
+                .asked
+                .insert(query.clone());
+            self.fetch_settings_value(query);
+        }
+    }
+
     fn fetch_saved_install_id(&self) {
         let Some(dir) = self.config.data_dir.clone() else {
             return;
@@ -1182,6 +1207,25 @@ pub(crate) fn with_api_permissions(mut listed: Value, grants: &Value) -> Value {
     listed
 }
 
+pub(crate) fn grants_differ(listed: &Value, grants: &Value) -> bool {
+    let Some(id) = grants.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(apis) = grants.get("apis").filter(|apis| apis.is_array()) else {
+        return false;
+    };
+    listed
+        .get("extensions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        .is_some_and(|row| {
+            row.get("enabled").and_then(Value::as_bool) == Some(true)
+                && row.get("apis") != Some(apis)
+        })
+}
+
 pub(crate) fn shaped_reply(query: &SettingsQuery, value: serde_json::Value) -> serde_json::Value {
     match query {
         SettingsQuery::Site(..) => match value.get("settings") {
@@ -1210,6 +1254,42 @@ mod tests {
         ]});
         assert_eq!(super::enabled_extension_ids(&listed), vec!["icloud"]);
         assert!(super::enabled_extension_ids(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn only_a_grant_change_the_list_hasnt_seen_needs_a_refetch() {
+        let listed = json!({"extensions": [
+            {"id": "icloud", "enabled": true, "apis": ["privacy", "storage"]},
+            {"id": "bitwarden", "enabled": true, "apis": ["storage"]},
+            {"id": "older", "enabled": true},
+            {"id": "paused", "enabled": false}
+        ]});
+        let grants = |id: &str, apis: Value| json!({"id": id, "apis": apis});
+        assert!(!super::grants_differ(
+            &listed,
+            &grants("icloud", json!(["privacy", "storage"]))
+        ));
+        assert!(super::grants_differ(
+            &listed,
+            &grants("bitwarden", json!(["privacy", "storage"]))
+        ));
+        assert!(super::grants_differ(
+            &listed,
+            &grants("older", json!(["privacy"]))
+        ));
+        assert!(!super::grants_differ(
+            &listed,
+            &grants("paused", json!(["privacy"]))
+        ));
+        assert!(!super::grants_differ(
+            &listed,
+            &grants("loading", json!(["privacy"]))
+        ));
+        assert!(!super::grants_differ(&listed, &json!({"id": "bitwarden"})));
+        assert!(!super::grants_differ(
+            &listed,
+            &json!({"apis": ["privacy"]})
+        ));
     }
 
     #[test]

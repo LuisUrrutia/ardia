@@ -1762,6 +1762,12 @@ fn a_privacy_grant_at_runtime_reaches_the_settings_extension_list() {
             .map(|listed| listed["extensions"][0]["apis"].clone())
     };
     h.pump_until(|app| apis(app) == Some(json!(["storage"])));
+    let listings = h.service_calls("ac_extensions_list").len();
+    h.emit_service(
+        "extensions.grants",
+        json!({"id": "icloud", "apis": ["storage"]}),
+    );
+    assert_eq!(h.service_calls("ac_extensions_list").len(), listings);
     *privacy.lock() = true;
     h.emit_service(
         "extensions.grants",
