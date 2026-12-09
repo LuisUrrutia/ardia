@@ -1,8 +1,9 @@
 mod common;
 
-use ardia_state::actions::{Action, GroupPlace};
+use ardia_state::actions::{Action, GroupPatch, GroupPlace};
 use ardia_state::groups;
 use ardia_state::model::Orientation;
+use ardia_state::model::TabPin;
 use common::{World, check_invariants};
 
 #[test]
@@ -171,6 +172,73 @@ fn a_group_holding_groups_moves_with_its_tabs_nesting_and_split() {
     assert_eq!(child.tab_ids, vec![c.clone(), d.clone()]);
     let split = w.state.split_of(c.as_str()).expect("the split comes back");
     assert!(split.tab_ids().contains(&d));
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_pinned_folder_turned_into_a_profile_brings_its_tabs_and_folders_in_order_and_shares_data() {
+    let mut w = World::new();
+    let win = w.open();
+    let a = w.open_tab(&win, "https://a.test/");
+    let b = w.open_tab(&win, "https://b.test/");
+    let c = w.open_tab(&win, "https://c.test/");
+    let d = w.open_tab(&win, "https://d.test/");
+    let home = w.default_profile();
+    let outer = w
+        .act(Action::GroupTabs {
+            tabs: vec![a.clone(), b.clone(), c.clone(), d.clone()],
+            name: "Research".into(),
+            pinned: true,
+        })
+        .group
+        .expect("outer");
+    w.act(Action::UpdateGroup {
+        group: outer.clone(),
+        patch: GroupPatch {
+            icon: Some(Some("symbol:book".into())),
+            ..GroupPatch::default()
+        },
+    });
+    let inner = w
+        .act(Action::GroupTabs {
+            tabs: vec![b.clone(), c.clone()],
+            name: "Papers".into(),
+            pinned: true,
+        })
+        .group
+        .expect("inner");
+    w.act(Action::MoveGroup {
+        group: inner,
+        before: Some(d.clone()),
+        pinned: true,
+        parent: Some(outer.clone()),
+    });
+    let before: Vec<_> = profile_order(&w, &win, &home)
+        .into_iter()
+        .filter(|t| w.state.groups[&outer].tab_ids.contains(t))
+        .collect();
+    let made = w
+        .act(Action::TurnGroupIntoProfile { group: outer })
+        .profile
+        .expect("a new profile");
+    let profile = &w.state.profiles[&made];
+    assert_eq!(profile.name, "Research");
+    assert_eq!(profile.icon.as_deref(), Some("symbol:book"));
+    assert_eq!(
+        ardia_state::profile_circles::sharing_profiles(&w.state, &made),
+        vec![home.clone()]
+    );
+    assert_eq!(w.state.windows[&win].profile_id, made);
+    assert!(w.state.groups.values().all(|g| g.profile_id != home));
+    let folders: Vec<_> = w.state.groups.values().collect();
+    assert_eq!(folders.len(), 1, "only the nested folder is left");
+    assert_eq!(folders[0].name, "Papers");
+    assert!(folders[0].pinned && folders[0].parent_id.is_none());
+    assert_eq!(folders[0].tab_ids, vec![b, c]);
+    assert_eq!(profile_order(&w, &win, &made), before);
+    for t in [&a, &d] {
+        assert!(w.state.tabs[t].pin.as_ref().is_some_and(TabPin::is_row));
+    }
     check_invariants(&w.state);
 }
 

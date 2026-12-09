@@ -1,4 +1,5 @@
 use super::*;
+use crate::group_names::{Member, group_label_or_fallback};
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
@@ -253,6 +254,61 @@ impl Tx<'_> {
             self.switch_to(&last);
         }
         Ok(())
+    }
+
+    pub(super) fn turn_group_into_profile(&mut self, group: &GroupId) -> Result<(), ActionError> {
+        let g = self
+            .s
+            .groups
+            .get(group)
+            .cloned()
+            .ok_or_else(|| ActionError::NoGroup(group.to_string()))?;
+        let members: Vec<Member> = g
+            .tab_ids
+            .iter()
+            .filter_map(|id| self.s.tabs.get(id))
+            .map(|t| Member {
+                url: &t.url,
+                title: &t.title,
+            })
+            .collect();
+        let name = group_label_or_fallback(g.name.trim(), &members)
+            .unwrap_or_else(|| format!("Profile {}", self.s.profile_order.len() + 1));
+        let icon = g
+            .icon
+            .clone()
+            .filter(|icon| !icon.trim().is_empty() && icon != groups::NO_GROUP_ICON);
+        let profile = self.create_profile(&name, None, icon, None)?;
+        self.share_profile_data(&profile, &g.profile_id)?;
+        self.move_group_to_profile(group, &profile, false, None)?;
+        let moved = self
+            .out
+            .group
+            .take()
+            .ok_or(ActionError::Invalid("the folder's tabs can't move"))?;
+        self.dissolve_into_profile(moved)?;
+        self.switch_profile(&g.window_id, &profile)
+    }
+
+    fn dissolve_into_profile(&mut self, root: GroupId) -> Result<(), ActionError> {
+        let Some(g) = self.s.groups.get(&root).cloned() else {
+            return Ok(());
+        };
+        if g.pinned {
+            let nested: HashSet<TabId> = groups::descendants(&self.s.groups, root.as_str())
+                .iter()
+                .filter_map(|id| self.s.groups.get(id))
+                .flat_map(|child| child.tab_ids.iter().cloned())
+                .collect();
+            for id in g.tab_ids.iter().filter(|t| !nested.contains(*t)) {
+                if let Some(t) = self.tab_mut(id)
+                    && t.pin.is_none()
+                {
+                    t.pin = Some(TabPin::Row);
+                }
+            }
+        }
+        self.ungroup(root)
     }
 
     fn place_group(&mut self, group: &GroupId, place: &GroupPlace) -> Result<(), ActionError> {

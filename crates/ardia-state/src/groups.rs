@@ -27,6 +27,7 @@ fn group_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Grou
 }
 
 pub const FOLDER_LOOKS: &str = "folderLooks";
+pub const NO_GROUP_ICON: &str = "symbol:square.stack.fill";
 const MAX_FOLDER_LOOK_TEXT: usize = 1024;
 
 pub(crate) fn bounded_folder_looks(table: &Value) -> Option<Value> {

@@ -2654,9 +2654,9 @@ pub fn removed_group(action: &Action, s: &BrowserState) -> Option<GroupId> {
         | Action::CloseGroup { group }
         | Action::DeleteGroup { group } => group.clone(),
         Action::UpdateGroup { group, patch } if patch.pinned == Some(false) => group.clone(),
-        Action::MoveGroupToWindow { group, .. } | Action::MoveGroupToProfile { group, .. } => {
-            group.clone()
-        }
+        Action::MoveGroupToWindow { group, .. }
+        | Action::MoveGroupToProfile { group, .. }
+        | Action::TurnGroupIntoProfile { group } => group.clone(),
         _ => return None,
     };
     s.groups

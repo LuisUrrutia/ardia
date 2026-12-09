@@ -54,7 +54,7 @@ const MAX_URL: usize = 8192;
 const MAX_SYMBOL: usize = 64;
 const MAX_EMOJI: usize = 16;
 
-pub const NO_GROUP_ICON: &str = "symbol:square.stack.fill";
+pub use ardia_state::groups::NO_GROUP_ICON;
 pub const NO_ROW_ICON: &str = "symbol:ardia:no-icon";
 pub const TINTS: [&str; 9] = [
     "grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange",

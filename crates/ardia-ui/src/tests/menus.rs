@@ -196,6 +196,7 @@ fn the_group_menu_matches_the_old_sections(cx: &mut TestAppContext) {
             "-",
             "Pin Group",
             "Move to",
+            "Turn into Profile",
             "Customize",
             "Sort Tabs",
             "-",

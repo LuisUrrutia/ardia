@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::primitives::a11y::Accessible;
 use crate::scale::{px, snap_to_device};
 use ardia_state::group_names::{Member, group_label};
-use ardia_state::groups::{self, GroupColor, TabGroup};
+use ardia_state::groups::{self, GroupColor, NO_GROUP_ICON, TabGroup};
 use ardia_state::{Action, GroupId, GroupPatch, TabId};
 use ardia_theme::RgbaColor;
 use ardia_theme::layout::sidebar;
@@ -41,7 +41,6 @@ pub const TITLE_BOX_GAP: f32 = sidebar::ROW_TITLE_GAP;
 pub const HOVER_SLOT: f32 = 22.0;
 pub const CHEVRON_BOX: f32 = 10.0;
 pub const SHARED_MARK_GAP: f32 = 4.0;
-const NO_GROUP_ICON: &str = "symbol:square.stack.fill";
 
 pub fn group_surface(color: Option<GroupColor>, neutral: (Hsla, Hsla)) -> (Hsla, Hsla, bool) {
     if color == Some(GroupColor::NoColor) {

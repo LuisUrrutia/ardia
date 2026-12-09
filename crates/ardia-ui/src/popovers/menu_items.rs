@@ -412,6 +412,7 @@ pub const GROUP_SYMBOLS: &[(&str, &str)] = &[
     ("moveTo", "arrow.up.forward.square"),
     ("moveToProfile", "person"),
     ("moveToWindow", "macwindow"),
+    ("turnIntoProfile", "person"),
     ("bookmarkBar", "bookmark"),
     ("rename", "pencil"),
     ("icon", "photo"),
@@ -1538,6 +1539,16 @@ pub fn group_menu_with(
             entries
         },
     ));
+    if !g.profile_id.is_incognito() {
+        placing.push(
+            MenuItem::new("turnIntoProfile", "Turn into Profile")
+                .icon(Icon::Person)
+                .msg(store(Action::TurnGroupIntoProfile {
+                    group: group.clone(),
+                }))
+                .entry(),
+        );
+    }
     placing.push(MenuEntry::submenu(
         "customize",
         "Customize",

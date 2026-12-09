@@ -378,6 +378,9 @@ pub enum Action {
         background: bool,
         place: Option<GroupPlace>,
     },
+    TurnGroupIntoProfile {
+        group: GroupId,
+    },
     SplitTabs {
         tabs: Vec<TabId>,
         orientation: Orientation,
