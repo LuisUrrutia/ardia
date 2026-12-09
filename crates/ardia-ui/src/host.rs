@@ -818,6 +818,11 @@ pub trait UiHost: Send + Sync + 'static {
         ReaderStatus::default()
     }
 
+    fn installed_app(&self, tab_id: &TabId) -> Option<String> {
+        let _ = tab_id;
+        None
+    }
+
     fn toggle_reader(&self, tab_id: TabId) {
         let _ = tab_id;
     }
@@ -920,6 +925,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn take_pages_to_refocus(&self, _window: &WindowId) -> Vec<TabId> {
         Vec::new()
+    }
+
+    fn native_menu_open(&self) -> bool {
+        false
     }
 
     fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
@@ -1641,6 +1650,7 @@ pub enum PageCommand {
     PrintWithSystemDialog,
     SavePage,
     InstallPageAsApp,
+    OpenInApp,
     ViewSource,
 }
 
