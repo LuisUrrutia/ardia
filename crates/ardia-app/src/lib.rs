@@ -153,8 +153,6 @@ pub(crate) mod posix;
 pub mod power_up;
 pub mod private_folder;
 pub mod private_pasteboard;
-#[cfg(test)]
-mod profile_switch_focus_tests;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
