@@ -658,24 +658,35 @@ mod tests {
             if !Path::new(shell).exists() {
                 continue;
             }
-            let group = Command::new("/bin/sh")
-                .arg("-c")
-                .arg("sleep 30 & sleep 30 & wait")
+            let leader = Command::new("sleep")
+                .arg("30")
                 .process_group(0)
                 .spawn()
                 .unwrap();
-            let pgid = group.id() as libc::pid_t;
+            let pgid = leader.id() as libc::pid_t;
+            let member = Command::new("sleep")
+                .arg("30")
+                .process_group(pgid)
+                .spawn()
+                .unwrap();
             let Watchdog {
                 mut child,
                 lifeline,
             } = watchdog_in(shell, pgid).expect("the watchdog starts");
-            std::thread::sleep(Duration::from_millis(50));
             assert!(unsafe { libc::killpg(pgid, 0) } == 0, "{shell}: alive");
             drop(lifeline);
-            let mut group = group;
-            let _ = group.wait();
-            assert!(group_gone(pgid), "{shell}: the group is gone");
             assert!(child.wait().unwrap().success(), "{shell}: kill parsed");
+            for mut process in [leader, member] {
+                assert_eq!(
+                    process.wait().unwrap().signal(),
+                    Some(libc::SIGKILL),
+                    "{shell}: the kill reached every process in the group"
+                );
+            }
+            assert!(
+                unsafe { libc::killpg(pgid, 0) } != 0,
+                "{shell}: the group is gone"
+            );
         }
         assert!(watchdog_in("/bin/sh", 0).is_none());
         assert!(watchdog_in("/bin/sh", -5).is_none());
