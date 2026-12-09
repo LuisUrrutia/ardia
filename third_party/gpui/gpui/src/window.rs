@@ -1245,6 +1245,7 @@ pub(crate) struct Frame {
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
     pub(crate) tab_stops: TabStopMap,
+    pub(crate) focused_bounds: Option<(FocusId, Bounds<Pixels>)>,
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) retained: crate::fast::retained::RetainedSubtrees,
     caught_prepaints: Vec<CaughtPrepaint>,
@@ -1442,6 +1443,7 @@ impl Frame {
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector_hitboxes: FxHashMap::default(),
             tab_stops: TabStopMap::default(),
+            focused_bounds: None,
             viewport_size: Size::default(),
             retained: crate::fast::retained::RetainedSubtrees::default(),
             caught_prepaints: Vec::new(),
@@ -1465,6 +1467,7 @@ impl Frame {
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
+        self.focused_bounds = None;
         crate::fast::retained::RetainedSubtrees::clear(&mut self.retained);
         self.caught_prepaints.clear();
         self.next_caught_prepaint = 0;
@@ -3361,6 +3364,14 @@ impl Window {
     pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
         self.focus
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
+    }
+
+    #[allow(missing_docs)]
+    pub fn focused_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.rendered_frame
+            .focused_bounds
+            .filter(|(id, _)| self.focus == Some(*id))
+            .map(|(_, bounds)| bounds)
     }
 
     /// While focus-lost listeners are being dispatched, returns the closest ancestor of the

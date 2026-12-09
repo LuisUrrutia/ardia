@@ -7,6 +7,7 @@ pub mod general_subpages;
 pub mod keyword_phrases;
 pub(crate) mod memo;
 pub mod mini_window;
+pub mod paging;
 pub mod panes;
 pub mod profiles;
 pub mod rows;
@@ -36,6 +37,7 @@ use crate::host_data::{HostLink, HostTopics, SyncStatus};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{IconButton, field_box};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
@@ -265,6 +267,7 @@ pub struct SettingsWindowView {
     flash_task: Option<gpui::Task<()>>,
     pub(crate) scroll: gpui::ScrollHandle,
     restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
+    revealing_focus: bool,
     pub(crate) backdrop: BackdropDriver,
     window_active: bool,
     away: bool,
@@ -456,6 +459,7 @@ impl SettingsWindowView {
             flash_task: None,
             scroll: gpui::ScrollHandle::new(),
             restoring_scroll: None,
+            revealing_focus: false,
             backdrop: BackdropDriver::default(),
             window_active: crate::window::looks_active(window),
             away: false,
@@ -2197,6 +2201,66 @@ impl SettingsWindowView {
         } else {
             window.focus_next(cx);
         }
+        self.revealing_focus = true;
+        cx.notify();
+    }
+
+    fn reveal_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !paging::focus_in_content(window) {
+            return;
+        }
+        let Some(focused) = window.focused_bounds() else {
+            return;
+        };
+        let offset = self.scroll.offset();
+        if let Some(y) = paging::revealed_offset(
+            focused,
+            self.scroll.bounds(),
+            offset.y,
+            self.scroll.max_offset().y,
+        ) {
+            ardia_telemetry::counts::count("settings_focus_reveals");
+            self.scroll.set_offset(gpui::point(offset.x, y));
+            cx.notify();
+        }
+    }
+
+    fn page_through(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.covered() || paging::focus_in_text_field(window) {
+            return;
+        }
+        let offset = self.scroll.offset();
+        let Some(y) = paging::paged_offset(
+            &event.keystroke,
+            offset.y,
+            self.scroll.max_offset().y,
+            self.scroll.bounds().size.height,
+        ) else {
+            return;
+        };
+        cx.stop_propagation();
+        ardia_telemetry::counts::count("settings_page_keys");
+        if y != offset.y {
+            self.scroll.set_offset(gpui::point(offset.x, y));
+            cx.notify();
+        }
+    }
+
+    fn covered(&self) -> bool {
+        self.recording.is_some()
+            || self.menu.is_some()
+            || self.scale_menu
+            || self.sync.sheet.is_some()
+            || self.automations.has_sheet()
+            || self.clean_up_sheet.is_some()
+            || self.site_sheet.is_open()
+            || self.rename_sheet.is_some()
+            || self.sub.sheet_open()
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -2244,6 +2308,7 @@ impl SettingsWindowView {
         let p = self.look.p;
         div()
             .id("settings-panes")
+            .a11y(Role::ListBox, "Settings")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -2257,6 +2322,8 @@ impl SettingsWindowView {
                 let hover = p.row_hover;
                 div()
                     .id(("settings-pane", index))
+                    .a11y(Role::ListBoxOption, pane.title())
+                    .aria_selected(selected)
                     .debug_selector(move || format!("settings-pane:{}", pane.title()))
                     .flex_none()
                     .h(px(PANE_ROW_HEIGHT))
@@ -2638,6 +2705,12 @@ impl SettingsWindowView {
         if self.backdrop.apply(window, std::time::Instant::now()) || self.flash.is_some() {
             window.request_animation_frame();
         }
+        if std::mem::take(&mut self.revealing_focus) {
+            let view = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                let _ = view.update(cx, |view, cx| view.reveal_focused(window, cx));
+            });
+        }
         if let Some((saved, consent)) = self.restoring_scroll.take() {
             let view = cx.entity().downgrade();
             window.on_next_frame(move |_, cx| {
@@ -2673,6 +2746,7 @@ impl SettingsWindowView {
             .font_family(ui_font())
             .text_color(p.text)
             .on_key_down(cx.listener(Self::tab_through))
+            .on_key_down(cx.listener(Self::page_through))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))
@@ -2722,6 +2796,7 @@ impl SettingsWindowView {
                     .child(
                         div()
                             .id("settings-content")
+                            .key_context(paging::CONTENT_CONTEXT)
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
