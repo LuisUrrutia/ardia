@@ -138,6 +138,7 @@ fn open_in_container_creates_a_tab_in_that_container() {
     w.act(Action::OpenInContainer {
         profile: home,
         container: Some(banking.clone()),
+        window: None,
         url: None,
         new_window: false,
     });
@@ -251,6 +252,7 @@ fn unknown_containers_are_rejected_without_changing_anything() {
         Action::OpenInContainer {
             profile: home.clone(),
             container: Some(ghost.clone()),
+            window: None,
             url: None,
             new_window: false,
         },
@@ -306,4 +308,39 @@ fn a_container_tab_stays_on_chromium_even_when_webkit_is_the_only_engine() {
         container: Some(work),
     });
     assert_eq!(tab_engine(&w.state, tab.as_str()), PageEngine::Chromium);
+}
+
+#[test]
+fn a_pinned_container_tab_is_mirrored_into_another_window_with_its_container() {
+    use ardia_state::model::TabPin;
+    let mut w = World::new();
+    let first = w.open();
+    let home = w.default_profile();
+    let banking = first_container(&w, &home, "Banking");
+    let work = first_container(&w, &home, "Work");
+    let tab = w.open_tab(&first, "https://bank.example/");
+    w.act(Action::MoveTabToContainer {
+        tab: tab.clone(),
+        container: Some(banking.clone()),
+    });
+    w.act(Action::SetPin {
+        tab: tab.clone(),
+        pin: Some(TabPin::TILE),
+    });
+    let second = w.open();
+    let copy = |w: &World| {
+        w.state
+            .view_tabs(second.as_str(), None)
+            .into_iter()
+            .find(|t| t.pin.is_some() && t.url.starts_with("https://bank.example"))
+            .map(|t| t.id.clone())
+            .expect("the pin is mirrored")
+    };
+    assert_eq!(w.state.tabs[&copy(&w)].container_id, Some(banking));
+    w.act(Action::MoveTabToContainer {
+        tab,
+        container: Some(work.clone()),
+    });
+    assert_eq!(w.state.tabs[&copy(&w)].container_id, Some(work));
+    check_invariants(&w.state);
 }

@@ -139,6 +139,7 @@ impl Tx<'_> {
         &mut self,
         profile: &ProfileId,
         container: Option<ContainerId>,
+        window: Option<WindowId>,
         url: Option<String>,
         new_window: bool,
     ) -> Result<(), ActionError> {
@@ -150,11 +151,14 @@ impl Tx<'_> {
         if let Some(missing) = container.as_ref().filter(|c| owner.container(c).is_none()) {
             return Err(ActionError::NoContainer(missing.to_string()));
         }
-        let existing = self
-            .s
-            .main_window_for(Some(profile))
-            .filter(|_| !new_window)
-            .cloned();
+        let asked = window.filter(|id| {
+            self.s
+                .window(id.as_str())
+                .is_some_and(|w| w.kind == WindowKind::Main)
+        });
+        let existing = asked
+            .or_else(|| self.s.main_window_for(Some(profile)).cloned())
+            .filter(|_| !new_window);
         let window = match existing {
             Some(window) => window,
             None => {
@@ -192,8 +196,17 @@ impl Tx<'_> {
         {
             return Err(ActionError::NoContainer(missing.to_string()));
         }
-        if let Some(tab) = self.tab_mut(tab) {
-            tab.container_id = container;
+        let copies: Vec<TabId> = self
+            .s
+            .tabs
+            .values()
+            .filter(|t| t.profile_id == current.profile_id && t.pin_key() == current.pin_key())
+            .map(|t| t.id.clone())
+            .collect();
+        for copy in &copies {
+            if let Some(t) = self.tab_mut(copy) {
+                t.container_id = container.clone();
+            }
         }
         Ok(())
     }

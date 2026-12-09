@@ -514,6 +514,7 @@ pub enum Action {
     OpenInContainer {
         profile: ProfileId,
         container: Option<ContainerId>,
+        window: Option<WindowId>,
         url: Option<String>,
         new_window: bool,
     },
