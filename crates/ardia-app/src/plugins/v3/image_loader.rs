@@ -3,6 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::materialize::{ImageKind, ImageLoader, MAX_LOCAL_IMAGE_BYTES};
@@ -260,7 +261,17 @@ struct CachedEntry {
 
 enum RecordOutcome {
     Accepted(Vec<PluginImageSource>),
-    Full { retry_after: Option<Duration> },
+    Full { retry: Option<(u64, Duration)> },
+}
+
+static NEXT_RETRY_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct RetryState {
+    pending: Option<u64>,
+    refused: HashSet<PluginImageKey>,
+    refused_before_retry: HashSet<PluginImageKey>,
+    inserted_since_retry: bool,
 }
 
 #[derive(Default)]
@@ -268,7 +279,7 @@ struct OwnerImageCache {
     next_seq: u64,
     order: BTreeMap<u64, PluginImageKey>,
     entries: HashMap<PluginImageKey, CachedEntry>,
-    retry_scheduled: bool,
+    retry: RetryState,
 }
 
 impl OwnerImageCache {
@@ -299,9 +310,9 @@ impl OwnerImageCache {
                     now.saturating_duration_since(entry.last_used)
                 });
             if oldest_age < min_age {
-                let retry_after = (!std::mem::replace(&mut self.retry_scheduled, true))
-                    .then(|| min_age - oldest_age);
-                return RecordOutcome::Full { retry_after };
+                return RecordOutcome::Full {
+                    retry: self.refuse(key, min_age - oldest_age),
+                };
             }
             let Some((_, oldest_key)) = self.order.pop_first() else {
                 break;
@@ -310,6 +321,7 @@ impl OwnerImageCache {
                 evicted.push(removed.handle);
             }
         }
+        self.retry.inserted_since_retry = true;
         self.order.insert(seq, key.clone());
         self.entries.insert(
             key,
@@ -320,6 +332,30 @@ impl OwnerImageCache {
             },
         );
         RecordOutcome::Accepted(evicted)
+    }
+
+    fn refuse(&mut self, key: PluginImageKey, wait: Duration) -> Option<(u64, Duration)> {
+        let retry = &mut self.retry;
+        let worth_retrying = retry.pending.is_none()
+            && (retry.inserted_since_retry || !retry.refused_before_retry.contains(&key));
+        retry.refused.insert(key);
+        if !worth_retrying {
+            return None;
+        }
+        let token = NEXT_RETRY_TOKEN.fetch_add(1, Ordering::Relaxed);
+        retry.pending = Some(token);
+        Some((token, wait))
+    }
+
+    fn retry_due(&mut self, token: u64) -> bool {
+        let retry = &mut self.retry;
+        if retry.pending != Some(token) {
+            return false;
+        }
+        retry.pending = None;
+        retry.refused_before_retry = std::mem::take(&mut retry.refused);
+        retry.inserted_since_retry = false;
+        true
     }
 
     fn drain_sources(self) -> Vec<PluginImageSource> {
@@ -348,18 +384,18 @@ impl CachedPluginImages {
     }
 }
 
-fn schedule_full_cache_retry(owner: String, retry_after: Duration, cx: &mut App) {
+fn schedule_full_cache_retry(owner: String, token: u64, wait: Duration, cx: &mut App) {
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(retry_after).await;
+        cx.background_executor().timer(wait).await;
         cx.update(|cx| {
-            if let Some(cache) = cx
+            let due = cx
                 .default_global::<CachedPluginImages>()
                 .by_owner
                 .get_mut(&owner)
-            {
-                cache.retry_scheduled = false;
+                .is_some_and(|cache| cache.retry_due(token));
+            if due {
+                cx.refresh_windows();
             }
-            cx.refresh_windows();
         });
     })
     .detach();
@@ -578,9 +614,9 @@ fn custom_source(owner: String, source: PluginImageSource) -> ImageSource {
             }
             window.use_asset::<PluginImageAsset>(&source, cx)
         }
-        RecordOutcome::Full { retry_after } => {
-            if let Some(retry_after) = retry_after {
-                schedule_full_cache_retry(owner.clone(), retry_after, cx);
+        RecordOutcome::Full { retry } => {
+            if let Some((token, wait)) = retry {
+                schedule_full_cache_retry(owner.clone(), token, wait, cx);
             }
             Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
                 "plugin image cache limit reached"
@@ -762,6 +798,7 @@ mod tests {
         let img1 = Arc::new(Image::from_bytes(ImageFormat::Png, sample_png(4, 4)));
         let img2 = Arc::new(Image::from_bytes(ImageFormat::Png, sample_png(5, 5)));
         let img3 = Arc::new(Image::from_bytes(ImageFormat::Png, sample_png(6, 6)));
+        let img4 = Arc::new(Image::from_bytes(ImageFormat::Png, sample_png(7, 7)));
         let src1 = PluginImageSource {
             runtime_token: 1,
             request: PluginImageRequest::Inline(Arc::clone(&img1)),
@@ -775,6 +812,11 @@ mod tests {
         let src3 = PluginImageSource {
             runtime_token: 1,
             request: PluginImageRequest::Inline(Arc::clone(&img3)),
+            context: Arc::clone(&context),
+        };
+        let src4 = PluginImageSource {
+            runtime_token: 1,
+            request: PluginImageRequest::Inline(Arc::clone(&img4)),
             context: Arc::clone(&context),
         };
 
@@ -795,16 +837,39 @@ mod tests {
             cache.record(&src2, 2, t0, min_age),
             RecordOutcome::Accepted(evicted) if evicted.is_empty()
         ));
-        assert!(matches!(
-            cache.record(&src3, 2, t0 + Duration::from_millis(500), min_age),
-            RecordOutcome::Full { retry_after: Some(wait) } if wait == Duration::from_millis(1500)
-        ));
+        let token = match cache.record(&src3, 2, t0 + Duration::from_millis(500), min_age) {
+            RecordOutcome::Full {
+                retry: Some((token, wait)),
+            } => {
+                assert_eq!(wait, Duration::from_millis(1500));
+                token
+            }
+            _ => panic!("expected one retry after the eviction hold"),
+        };
         assert!(matches!(
             cache.record(&src3, 2, t0 + Duration::from_millis(600), min_age),
-            RecordOutcome::Full { retry_after: None }
+            RecordOutcome::Full { retry: None }
+        ));
+        assert!(cache.retry_due(token));
+        assert!(!cache.retry_due(token));
+
+        let t_retry = t0 + Duration::from_secs(2);
+        for still_shown in [&handle1, &src2] {
+            assert!(matches!(
+                cache.record(still_shown, 2, t_retry, min_age),
+                RecordOutcome::Accepted(evicted) if evicted.is_empty()
+            ));
+        }
+        assert!(matches!(
+            cache.record(&src3, 2, t_retry, min_age),
+            RecordOutcome::Full { retry: None }
+        ));
+        assert!(matches!(
+            cache.record(&src4, 2, t_retry, min_age),
+            RecordOutcome::Full { retry: Some(_) }
         ));
 
-        let t_later = t0 + Duration::from_secs(3);
+        let t_later = t0 + Duration::from_secs(5);
         assert!(matches!(
             cache.record(&src2, 2, t_later, min_age),
             RecordOutcome::Accepted(evicted) if evicted.is_empty()
