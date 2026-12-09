@@ -299,10 +299,12 @@ final class SearchStageView: ExpoView {
       }
     }
     place()
+    if !hasLanded {
+      rise = move(reduceMotion ? .timing(Motion.stageReduced) : .spring(Motion.stageOpenSpring, velocity: 0)) { [self] in self.hasLanded = true }
+      CATransaction.flush()
+    }
     focusField()
     releaseStartWaiters()
-    guard !hasLanded else { return }
-    rise = move(reduceMotion ? .timing(Motion.stageReduced) : .spring(Motion.stageOpenSpring, velocity: 0)) { [self] in self.hasLanded = true }
   }
 
   private var keyboardGeometry: StageKeyboardGeometry? {
