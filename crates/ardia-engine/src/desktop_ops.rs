@@ -435,7 +435,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         })
     }
 
-    #[cfg(not(target_os = "windows"))]
     pub(super) fn clear_container_op(
         &self,
         profile: EngineProfileId,
@@ -456,21 +455,24 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             "since": since_ms,
             "origin": origin,
         });
-        self.later("profile.op", self.profile_target(profile, payload), |_| {
-            Ok(())
-        })
+        self.later(
+            "profile.op",
+            self.profile_target(profile, payload),
+            |answer| super::acknowledged("container_clear", &answer),
+        )
     }
 
-    #[cfg(not(target_os = "windows"))]
     pub(super) fn delete_container_op(
         &self,
         profile: EngineProfileId,
         container: &str,
     ) -> Reply<()> {
         let payload = json!({ "op": "container_delete", "container": container });
-        self.later("profile.op", self.profile_target(profile, payload), |_| {
-            Ok(())
-        })
+        self.later(
+            "profile.op",
+            self.profile_target(profile, payload),
+            |answer| super::acknowledged("container_delete", &answer),
+        )
     }
 
     pub(super) fn window_op_command(

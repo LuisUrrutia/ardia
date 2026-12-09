@@ -203,6 +203,15 @@ pub(crate) fn take_text(text: *mut c_char) -> Option<String> {
     copied
 }
 
+fn checked_container(container: Option<&str>) -> EngineResult<()> {
+    match container {
+        Some(container) if !crate::types::valid_container_id(container) => {
+            Err(EngineError::bad_argument("that is not a container id"))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn status_error(status: ffi::Status, gone: impl FnOnce() -> EngineError) -> EngineError {
     status_error_with(status, |_| gone())
 }
@@ -1110,6 +1119,9 @@ impl BrowserEngine for MacEngine {
                 "the start time must be a finite number",
             ));
         }
+        if let Err(problem) = checked_container(Some(container)) {
+            return Reply::err(problem);
+        }
         self.profile_async(
             profile,
             &json!({ "op": "container_clear", "container": container, "types": kinds, "since": since_ms, "origin": origin }),
@@ -1118,6 +1130,9 @@ impl BrowserEngine for MacEngine {
     }
 
     fn delete_container(&self, profile: EngineProfileId, container: &str) -> Reply<()> {
+        if let Err(problem) = checked_container(Some(container)) {
+            return Reply::err(problem);
+        }
         self.profile_async(
             profile,
             &json!({ "op": "container_delete", "container": container }),
@@ -1181,6 +1196,7 @@ impl BrowserEngine for MacEngine {
     }
 
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId> {
+        checked_container(request.container.as_deref())?;
         let value = self.window_profile_call(
             window,
             request.profile,
@@ -1211,6 +1227,7 @@ impl BrowserEngine for MacEngine {
         foreground: bool,
         container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
+        checked_container(container)?;
         tab_id(self.window_profile_call(window, profile, &json!({ "op": "restoreTab", "state": state, "profile": profile, "foreground": foreground, "container": container }))?)
     }
 
@@ -1222,6 +1239,7 @@ impl BrowserEngine for MacEngine {
         foreground: bool,
         container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
+        checked_container(container)?;
         tab_id(self.window_profile_call(window, profile, &json!({ "op": "duplicateTab", "source": source, "profile": profile, "foreground": foreground, "container": container }))?)
     }
 

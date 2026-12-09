@@ -265,9 +265,21 @@ std::atomic<bool> gGuardInstalled{false};
 
 NSString *const kBadArgument = @"ArdiaBadArgument";
 NSString *const kUnknownProfile = @"ArdiaUnknownProfile";
+NSString *const kUnsupported = @"ArdiaUnsupported";
 
 [[noreturn]] void Bad(NSString *what) {
   @throw [NSException exceptionWithName:kBadArgument reason:what userInfo:nil];
+}
+
+NSString *ContainerOf(NSDictionary *args) {
+  NSString *container = args[@"container"];
+  return [container isKindOfClass:NSString.class] && container.length ? container : nil;
+}
+
+void NeedContainers(id target, SEL selector) {
+  if (![target respondsToSelector:selector]) {
+    @throw [NSException exceptionWithName:kUnsupported reason:@"this engine build has no tab containers" userInfo:nil];
+  }
 }
 
 NSString *Text(const char *text) {
@@ -2259,6 +2271,10 @@ ArdiaBridgeStatus Guarded(Body body) {
         NSLog(@"[ardia-engine] bad argument: %@", exception.reason);
         return ARDIA_BRIDGE_BAD_ARGUMENT;
       }
+      if ([exception.name isEqualToString:kUnsupported]) {
+        NSLog(@"[ardia-engine] unsupported: %@", exception.reason);
+        return ARDIA_BRIDGE_UNSUPPORTED;
+      }
       NSLog(@"[ardia-engine] %@: %@", exception.name, exception.reason);
       return ARDIA_BRIDGE_FAILED;
     }
@@ -2595,18 +2611,31 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
         return nil;
       },
       @"openTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:OptStr(a, @"container") ?: @""]));
+        NSString *container = ContainerOf(a);
+        if (!container) {
+          return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")]));
+        }
+        NeedContainers(window, @selector(openTab:profile:foreground:container:));
+        return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:container]));
       },
       @"openExtensionView" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
         ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url") profile:NeedProfile(a, @"profile") kind:Str(a, @"kind")];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"restoreTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        ArdiaCoreTab *tab = [window restoreTab:OptStr(a, @"state") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:OptStr(a, @"container") ?: @""];
+        NSString *container = ContainerOf(a);
+        if (container) NeedContainers(window, @selector(restoreTab:profile:foreground:container:));
+        ArdiaCoreTab *tab = container
+            ? [window restoreTab:OptStr(a, @"state") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:container]
+            : [window restoreTab:OptStr(a, @"state") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"duplicateTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        ArdiaCoreTab *tab = [window duplicateTab:NeedTab(a, @"source") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:OptStr(a, @"container") ?: @""];
+        NSString *container = ContainerOf(a);
+        if (container) NeedContainers(window, @selector(duplicateTab:profile:foreground:container:));
+        ArdiaCoreTab *tab = container
+            ? [window duplicateTab:NeedTab(a, @"source") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:container]
+            : [window duplicateTab:NeedTab(a, @"source") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"adoptTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) { return @((NSInteger)[window adoptTab:NeedTab(a, @"tab")]); },
@@ -3143,11 +3172,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
       [profile clearBrowsingData:Strings(args, @"types")
                            since:date
                       completion:^{ [done finish:@{}]; }];
+    } else if (([op isEqualToString:@"container_clear"] || [op isEqualToString:@"container_delete"]) &&
+               ![profile respondsToSelector:@selector(deleteContainer:completion:)]) {
+      [done fail:@"this engine build has no tab containers"];
     } else if ([op isEqualToString:@"container_clear"]) {
       [profile clearContainer:Str(args, @"container")
                         types:Strings(args, @"types")
-                      sinceMs:OptNum(args, @"since", OptNum(args, @"sinceMs", 0))
-                      untilMs:OptNum(args, @"until", OptNum(args, @"untilMs", 0))
+                      sinceMs:OptNum(args, @"since", 0)
+                      untilMs:OptNum(args, @"until", 0)
                        origin:OptStr(args, @"origin")
                    completion:^(BOOL cleared) {
                      if (cleared) [done finish:@{@"ok" : @YES}];
@@ -3157,7 +3189,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
       [profile deleteContainer:Str(args, @"container")
                     completion:^(BOOL deleted) {
                       if (deleted) [done finish:@{@"ok" : @YES}];
-                      else [done fail:@"container is active or could not be deleted"];
+                      else [done fail:@"container data could not be removed"];
                     }];
     } else if ([op isEqualToString:@"fetchIcon"]) {
       const int64_t maxBytes = Integer(args, @"maxBytes", 0, 1LL << 40);

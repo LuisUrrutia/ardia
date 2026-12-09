@@ -2145,6 +2145,23 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         Ok(())
     }
 
+    fn require_tab_containers(&self, container: Option<&str>) -> EngineResult<()> {
+        let Some(container) = container else {
+            return Ok(());
+        };
+        if !crate::types::valid_container_id(container) {
+            return Err(EngineError::bad_argument("that is not a container id"));
+        }
+        let info = self.sync("host.info", json!({}), 0)?;
+        if info.get("tabContainers").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err(EngineError::Unsupported(
+                "tab containers with this engine host",
+            ))
+        }
+    }
+
     fn sync(&self, verb: &str, args: Value, window: u64) -> EngineResult<Value> {
         self.on_owner()?;
         let slot: Arc<Mutex<Option<EngineResult<Value>>>> = Arc::new(Mutex::new(None));
@@ -2717,32 +2734,16 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         since_ms: Option<f64>,
         origin: Option<&str>,
     ) -> Reply<()> {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = self;
-            let _ = (profile, container, kinds, since_ms, origin);
-            Reply::err(EngineError::Unsupported(
-                "Chromium storage partitions for tab containers on Windows",
-            ))
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            self.clear_container_op(profile, container, kinds, since_ms, origin)
+        match self.require_tab_containers(Some(container)) {
+            Ok(()) => self.clear_container_op(profile, container, kinds, since_ms, origin),
+            Err(problem) => Reply::err(problem),
         }
     }
 
     fn delete_container(&self, profile: EngineProfileId, container: &str) -> Reply<()> {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = self;
-            let _ = (profile, container);
-            Reply::err(EngineError::Unsupported(
-                "Chromium storage partitions for tab containers on Windows",
-            ))
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            self.delete_container_op(profile, container)
+        match self.require_tab_containers(Some(container)) {
+            Ok(()) => self.delete_container_op(profile, container),
+            Err(problem) => Reply::err(problem),
         }
     }
 
@@ -2906,14 +2907,9 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId> {
-        #[cfg(target_os = "windows")]
-        if request.container.is_some() {
-            return Err(EngineError::Unsupported(
-                "Chromium storage partitions for tab containers on Windows",
-            ));
-        }
         self.on_owner()?;
         self.require_host("open tabs")?;
+        self.require_tab_containers(request.container.as_deref())?;
         let (tab, key, native, profile) = {
             let mut state = self.shared.state.lock();
             let native = state.window(window)?.native;
@@ -2943,12 +2939,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         foreground: bool,
         container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
-        #[cfg(target_os = "windows")]
-        if container.is_some() {
-            return Err(EngineError::Unsupported(
-                "Chromium storage partitions for tab containers on Windows",
-            ));
-        }
+        self.require_tab_containers(container)?;
         self.restore_tab_op(window, state, profile, foreground, container)
     }
 
@@ -2960,12 +2951,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         foreground: bool,
         container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
-        #[cfg(target_os = "windows")]
-        if container.is_some() {
-            return Err(EngineError::Unsupported(
-                "Chromium storage partitions for tab containers on Windows",
-            ));
-        }
+        self.require_tab_containers(container)?;
         self.duplicate_tab_op(window, source, profile, foreground, container)
     }
 
@@ -3938,45 +3924,53 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "windows"))]
+    fn container_tab(
+        engine: &DesktopEngine<FakeTransport>,
+        window: EngineWindowId,
+        profile: EngineProfileId,
+    ) -> EngineResult<EngineTabId> {
+        engine.open_tab(
+            window,
+            OpenTab {
+                url: "https://isolated.test/".into(),
+                profile,
+                foreground: true,
+                container: Some("ctr-test".into()),
+            },
+        )
+    }
+
     #[test]
-    fn tab_creation_sends_the_container_id_without_changing_the_profile() {
+    fn a_host_with_tab_containers_gets_the_container_id_without_a_profile_change() {
         let (engine, host, window, profile) = desktop();
-        engine
-            .open_tab(
-                window,
-                OpenTab {
-                    url: "https://isolated.test/".into(),
-                    profile,
-                    foreground: true,
-                    container: Some("ctr-test".into()),
-                },
-            )
-            .unwrap();
+        host.replies
+            .lock()
+            .insert("host.info:".into(), json!({ "tabContainers": true }));
+        container_tab(&engine, window, profile).unwrap();
         let (verb, args, _) = host.calls.lock().last().cloned().unwrap();
         assert_eq!(verb, "tab.create");
         assert_eq!(args["container"], "ctr-test");
         assert_eq!(args["profile"], "");
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
-    fn windows_refuses_container_tabs_instead_of_using_default_storage() {
+    fn a_host_without_tab_containers_refuses_them_instead_of_using_default_storage() {
         let (engine, host, window, profile) = desktop();
-        let before = host.calls.lock().len();
         assert!(matches!(
-            engine.open_tab(
-                window,
-                OpenTab {
-                    url: "https://isolated.test/".into(),
-                    profile,
-                    foreground: true,
-                    container: Some("ctr-test".into()),
-                },
-            ),
+            container_tab(&engine, window, profile),
             Err(EngineError::Unsupported(_))
         ));
-        assert_eq!(host.calls.lock().len(), before);
+        assert!(
+            host.calls
+                .lock()
+                .iter()
+                .all(|(verb, _, _)| verb != "tab.create"),
+            "no page opens in the profile's default storage"
+        );
+        assert!(matches!(
+            futures::executor::block_on(engine.delete_container(profile, "ctr-test")),
+            Err(EngineError::Unsupported(_))
+        ));
     }
 
     #[test]
