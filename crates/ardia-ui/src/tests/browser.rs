@@ -542,6 +542,29 @@ fn a_toast_shown_under_the_open_bar_stays_put_when_the_bar_closes(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_hint_under_the_open_bar_clears_it_while_another_toast_shows(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.push_toast(cx, mk_toast(1, "Before", 0, None));
+    b.redraw(cx);
+    let at_rest = b.rect(cx, "toast-slot:0");
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    assert_eq!(shortcut_hints(&b).len(), 1);
+    b.redraw(cx);
+    assert_eq!(
+        b.rect(cx, "toast-slot:0"),
+        at_rest,
+        "the toast already on screen stays put"
+    );
+    let panel = b.rect(cx, "command-panel");
+    let hint = b.rect(cx, "toast-slot:1");
+    assert!(
+        hint.top() >= panel.bottom(),
+        "the hint stays clear of the open bar: {hint:?} under {panel:?}"
+    );
+}
+
+#[gpui::test]
 fn a_toast_from_a_command_run_in_the_bar_shows_at_the_top(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.push_toast(cx, mk_toast(1, "Before", 0, None));

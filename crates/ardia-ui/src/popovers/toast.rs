@@ -1051,6 +1051,7 @@ enum StackAnchor {
 #[derive(Debug, Default)]
 pub struct ToastStack {
     anchor: StackAnchor,
+    placed: HashMap<u64, StackAnchor>,
     shown: Vec<u64>,
     shifts: HashMap<u64, Shift>,
     clocks: HashMap<u64, MotionClock>,
@@ -1091,17 +1092,19 @@ impl ToastStack {
     }
 
     pub fn settle_clear_of_bar(&mut self, bar_open: bool) {
-        if self.shown.is_empty() {
-            self.anchor = if bar_open {
-                StackAnchor::Bottom
-            } else {
-                StackAnchor::Top
-            };
-        }
+        self.anchor = if bar_open {
+            StackAnchor::Bottom
+        } else {
+            StackAnchor::Top
+        };
     }
 
-    pub fn at_bottom(&self) -> bool {
-        self.anchor == StackAnchor::Bottom
+    fn anchor_of(&self, id: u64) -> StackAnchor {
+        self.placed.get(&id).copied().unwrap_or(self.anchor)
+    }
+
+    pub fn at_bottom(&self, id: u64) -> bool {
+        self.anchor_of(id) == StackAnchor::Bottom
     }
 
     pub fn note_painted(&mut self, shown: &[&Toast], now_ms: i64, still: bool) -> Vec<u64> {
@@ -1291,31 +1294,34 @@ impl ToastStack {
         height: impl Fn(u64) -> Option<f32>,
     ) -> bool {
         if ids != self.shown.as_slice() {
+            for id in ids {
+                self.placed.entry(*id).or_insert(self.anchor);
+            }
             let mut lifts = Vec::new();
-            match self.anchor {
-                StackAnchor::Top => {
-                    let mut lift = 0.0;
-                    for id in &self.shown {
-                        if ids.contains(id) {
-                            if lift > 0.0 {
-                                lifts.push((*id, lift));
-                            }
-                        } else {
-                            lift += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
-                        }
-                    }
+            let mut top_lift = 0.0;
+            for id in &self.shown {
+                if self.anchor_of(*id) != StackAnchor::Top {
+                    continue;
                 }
-                StackAnchor::Bottom => {
-                    let mut drop = 0.0;
-                    for id in self.shown.iter().rev() {
-                        if ids.contains(id) {
-                            if drop > 0.0 {
-                                lifts.push((*id, -drop));
-                            }
-                        } else {
-                            drop += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
-                        }
+                if ids.contains(id) {
+                    if top_lift > 0.0 {
+                        lifts.push((*id, top_lift));
                     }
+                } else {
+                    top_lift += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
+                }
+            }
+            let mut bottom_drop = 0.0;
+            for id in self.shown.iter().rev() {
+                if self.anchor_of(*id) != StackAnchor::Bottom {
+                    continue;
+                }
+                if ids.contains(id) {
+                    if bottom_drop > 0.0 {
+                        lifts.push((*id, -bottom_drop));
+                    }
+                } else {
+                    bottom_drop += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
                 }
             }
             if !still {
@@ -1323,21 +1329,28 @@ impl ToastStack {
                     let from = self.offset(id, now) + delta;
                     self.shifts.insert(id, Shift { from, at: now });
                 }
-                if self.anchor == StackAnchor::Top {
-                    let sliding = ids
+                let on_top = |id: &&u64| self.anchor_of(**id) == StackAnchor::Top;
+                let sliding = ids
+                    .iter()
+                    .filter(on_top)
+                    .rev()
+                    .find(|id| self.shown.contains(id))
+                    .and_then(|id| self.shifts.get(id))
+                    .filter(|shift| shift.running(now))
+                    .copied();
+                if let Some(shift) = sliding {
+                    let arrivals: Vec<u64> = ids
                         .iter()
-                        .rev()
-                        .find(|id| self.shown.contains(id))
-                        .and_then(|id| self.shifts.get(id))
-                        .filter(|shift| shift.running(now))
-                        .copied();
-                    if let Some(shift) = sliding {
-                        for id in ids.iter().filter(|id| !self.shown.contains(id)) {
-                            self.shifts.insert(*id, shift);
-                        }
+                        .filter(on_top)
+                        .filter(|id| !self.shown.contains(id))
+                        .copied()
+                        .collect();
+                    for id in arrivals {
+                        self.shifts.insert(id, shift);
                     }
                 }
             }
+            self.placed.retain(|id, _| ids.contains(id));
             self.shown = ids.to_vec();
         }
         self.shifts
@@ -1371,7 +1384,14 @@ fn toasts_anchored(
     stack: &ToastStack,
 ) -> Option<AnyElement> {
     let shown: Vec<&Toast> = shown_toasts(c.state, c.window).collect();
-    if shown.is_empty() {
+    let at_bottom = bottom_inset.is_some();
+    let layer: Vec<(usize, &Toast)> = shown
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, toast)| stack.at_bottom(toast.id) == at_bottom)
+        .collect();
+    if layer.is_empty() {
         return None;
     }
     let focus_owner = focus_owner(shown.iter().copied(), &c.ui.toast_hold);
@@ -1380,7 +1400,7 @@ fn toasts_anchored(
     let now_ms = stack.frame_ms();
     Some(
         div()
-            .id("toasts")
+            .id(if at_bottom { "toasts-bottom" } else { "toasts" })
             .debug_selector(|| "toasts".into())
             .absolute()
             .left(px(page.x))
@@ -1393,7 +1413,7 @@ fn toasts_anchored(
             .flex_col()
             .items_center()
             .gap(px(toast_layout::STACK_GAP))
-            .children(shown.into_iter().enumerate().map(|(index, toast)| {
+            .children(layer.into_iter().map(|(index, toast)| {
                 let late = stack.lateness(toast);
                 div()
                     .debug_selector(move || format!("toast-slot:{index}"))
@@ -1986,35 +2006,52 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_moves_clear_of_the_bar_only_while_it_is_empty() {
+    fn each_toast_keeps_the_side_of_the_page_it_arrived_on() {
         let now = Instant::now();
         let mut stack = ToastStack::default();
-        assert!(!stack.at_bottom());
         stack.settle_clear_of_bar(true);
+        stack.sync_with(&[1], true, now, |_| None);
         assert!(
-            stack.at_bottom(),
+            stack.at_bottom(1),
             "a toast arriving under the open bar goes to the bottom"
         );
-        stack.sync_with(&[1], true, now, |_| None);
         stack.settle_clear_of_bar(false);
+        stack.sync_with(&[1], true, now, |_| None);
         assert!(
-            stack.at_bottom(),
+            stack.at_bottom(1),
             "a toast on screen never jumps when the bar closes"
         );
-        stack.sync_with(&[], true, now, |_| None);
-        stack.settle_clear_of_bar(true);
-        assert!(stack.at_bottom());
-        stack.settle_clear_of_bar(false);
+        stack.sync_with(&[1, 2], true, now, |_| None);
         assert!(
-            !stack.at_bottom(),
-            "a toast arriving as the bar closes goes to the top"
+            !stack.at_bottom(2),
+            "a toast arriving after the bar closes goes to the top"
         );
-        stack.sync_with(&[2], true, now, |_| None);
         stack.settle_clear_of_bar(true);
+        stack.sync_with(&[2, 3], true, now, |_| None);
         assert!(
-            !stack.at_bottom(),
+            !stack.at_bottom(2),
             "a toast on screen never jumps when the bar opens"
         );
+        assert!(
+            stack.at_bottom(3),
+            "a toast arriving under the open bar goes to the bottom even while another shows at the top"
+        );
+    }
+
+    #[test]
+    fn a_toast_leaving_one_side_slides_only_the_toasts_on_that_side() {
+        let start = Instant::now();
+        let height = |_| Some(32.0);
+        let mut stack = ToastStack::default();
+        stack.sync_with(&[1, 2], false, start, height);
+        stack.settle_clear_of_bar(true);
+        stack.sync_with(&[1, 2, 3], false, start, height);
+        assert!(stack.sync_with(&[2, 3], false, start, height));
+        assert!(
+            stack.offset(2, start) > 0.0,
+            "the top toast below it slides up"
+        );
+        assert_eq!(stack.offset(3, start), 0.0, "the bottom toast stays put");
     }
 
     #[test]

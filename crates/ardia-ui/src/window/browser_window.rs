@@ -6498,17 +6498,16 @@ impl BrowserWindowView {
             .when_some(menu, |this, (target, at)| {
                 this.child(context_menu_cached(&chrome, &state, &target, at))
             })
+            .when_some(toasts(&chrome, page, &self.toast_stack), |this, toasts| {
+                this.child(deferred(toasts).with_priority(2))
+            })
             .when_some(
-                if self.toast_stack.at_bottom() {
-                    crate::popovers::toast::toasts_bottom(
-                        &chrome,
-                        page,
-                        crate::scale::points(window.viewport_size().height),
-                        &self.toast_stack,
-                    )
-                } else {
-                    toasts(&chrome, page, &self.toast_stack)
-                },
+                crate::popovers::toast::toasts_bottom(
+                    &chrome,
+                    page,
+                    crate::scale::points(window.viewport_size().height),
+                    &self.toast_stack,
+                ),
                 |this, toasts| this.child(deferred(toasts).with_priority(2)),
             )
             .when_some(
