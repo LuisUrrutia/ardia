@@ -4,11 +4,13 @@
 #   1. ast-grep pattern rules (scripts/lint-patterns.sh --test) and the render-reach pass (scripts/lint-render-reach.mjs)
 #   2. cargo clippy on our crates with the workspace lints, --all-targets, -D warnings (third_party is not linted)
 #   3. rustfmt --check on .rs files under crates/ changed since the last run, plus last run's failures (--all-files checks every file)
-# Honours CARGO_TARGET_DIR and CARGO_BUILD_JOBS. Exits 1 when any step fails.
+# On a Mac without a Metal compiler (outside CI), clippy builds GPUI's shaders at run time, as scripts/gpui-checks.sh does.
+# Honours CARGO_TARGET_DIR, CARGO_BUILD_JOBS and GPUI_CHECKS_RUNTIME_SHADERS=1|0. Exits 1 when any step fails.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+. "$root/scripts/lib/runtime-shaders.sh"
 
 clippy=1
 fmt=1
@@ -18,7 +20,7 @@ for arg in "$@"; do
     --no-clippy) clippy=0 ;;
     --no-fmt) fmt=0 ;;
     --all-files) all_files=1 ;;
-    -h|--help) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "check-fast: unknown option $arg" >&2; exit 2 ;;
   esac
 done
@@ -28,6 +30,11 @@ crates=(
   ardia-crypto ardia-ffi ardia-import-core ardia-import-ffi ardia-sync-core ardia-sync-vectors
   ardia-update-core ardia-update-ffi ardia-shell-migration ardia-apple-ffi
 )
+
+packages=()
+selected=()
+for crate in "${crates[@]}"; do [ -d "crates/$crate" ] && packages+=(-p "$crate") && selected+=("$crate"); done
+[ "$clippy" -eq 0 ] || set_shader_flags "${selected[@]}"
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/check-fast.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
@@ -90,9 +97,7 @@ if [ "$fmt" -eq 1 ]; then
 fi
 
 if [ "$clippy" -eq 1 ]; then
-  packages=()
-  for crate in "${crates[@]}"; do [ -d "crates/$crate" ] && packages+=(-p "$crate"); done
-  step clippy cargo clippy "${packages[@]}" --no-deps --all-targets --message-format=short -- -D warnings
+  step clippy cargo clippy "${packages[@]}" ${shader_flags[@]+"${shader_flags[@]}"} --no-deps --all-targets --message-format=short -- -D warnings
 fi
 wait
 

@@ -16,9 +16,16 @@ mkdirSync(join(tree, "scripts", "lib"), { recursive: true });
 mkdirSync(join(tree, "scripts", "agent"), { recursive: true });
 mkdirSync(bin, { recursive: true });
 copyFileSync(join(repo, "scripts", "gpui-checks.sh"), join(tree, "scripts", "gpui-checks.sh"));
+copyFileSync(join(repo, "scripts", "check-fast.sh"), join(tree, "scripts", "check-fast.sh"));
 copyFileSync(join(repo, "scripts", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
+copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
 copyFileSync(join(repo, "scripts", "agent", "deadline"), join(tree, "scripts", "agent", "deadline"));
 chmodSync(join(tree, "scripts", "gpui-checks.sh"), 0o755);
+chmodSync(join(tree, "scripts", "check-fast.sh"), 0o755);
+writeFileSync(join(tree, "scripts", "lint-patterns.sh"), "#!/bin/sh\n");
+chmodSync(join(tree, "scripts", "lint-patterns.sh"), 0o755);
+writeFileSync(join(tree, "scripts", "lint-render-reach.mjs"), "");
+for (const crate of ["ardia-state", "ardia-ui", "ardia-app"]) mkdirSync(join(tree, "crates", crate), { recursive: true });
 chmodSync(join(tree, "scripts", "agent", "deadline"), 0o755);
 
 const dependency = (name, extra = {}) => ({ name, rename: null, kind: null, target: null, optional: false, ...extra });
@@ -71,10 +78,10 @@ function hostEnv() {
 }
 
 let runs = 0;
-function run(args, { os = "Darwin", metal = false, env = {} } = {}) {
+function run(args, { os = "Darwin", metal = false, env = {}, script = "gpui-checks.sh" } = {}) {
   const log = join(root, `run-${++runs}.log`);
   writeFileSync(log, "");
-  const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), args, {
+  const result = spawnSync(join(tree, "scripts", script), args, {
     cwd: tree,
     encoding: "utf8",
     env: {
@@ -207,6 +214,15 @@ test("a failed cargo metadata stops the run instead of building without the feat
   assert.equal(result.status, 1);
   assert.match(result.stderr, /cargo metadata failed, so the runtime_shaders features for ardia-ui are unknown/);
   assert.deepEqual(result.cargo, []);
+});
+
+test("check-fast lints its Metal crates with runtime shaders on a Mac without a Metal compiler, and only there", () => {
+  const fast = (options) => onlyCall(run(["--no-fmt"], { script: "check-fast.sh", env: { CARGO_TARGET_DIR: join(root, "target") }, ...options }), "cargo clippy");
+  assert.equal(fast({}), "cargo clippy -p ardia-state -p ardia-ui -p ardia-app --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --no-deps --all-targets --message-format=short -- -D warnings");
+  const plain = "cargo clippy -p ardia-state -p ardia-ui -p ardia-app --no-deps --all-targets --message-format=short -- -D warnings";
+  assert.equal(fast({ metal: true }), plain);
+  assert.equal(fast({ os: "Linux" }), plain);
+  assert.equal(fast({ env: { CI: "1", CARGO_TARGET_DIR: join(root, "target") } }), plain);
 });
 
 const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: hostEnv() });
