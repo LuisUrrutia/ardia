@@ -111,6 +111,7 @@ mod macos {
         attached_launch_leaves_the_host_application_alone(app, &host_delegate);
         a11y_window_teardown_preserves_kvo_observers();
         appearance_change_defers_traffic_light_layout();
+        a_hidden_native_titlebar_takes_the_window_buttons_with_it();
         attached_application_runs_embedded();
         windows_keep_key_appearance_while_the_app_is_inactive();
         hosted_window_composites_glass_in_paint_order();
@@ -5351,6 +5352,60 @@ mod macos {
 
         window.set_background_appearance(WindowBackgroundAppearance::Blurred);
         window.show_character_palette();
+        drop(window);
+        run_main_queue(0.1);
+    }
+
+    fn a_hidden_native_titlebar_takes_the_window_buttons_with_it() {
+        let platform = MacPlatform::new_attached();
+        let mut params = window_params(None);
+        params.titlebar = Some(gpui::TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(22.), px(18.))),
+            ..Default::default()
+        });
+        let window = platform
+            .open_window(
+                WindowHandle::<Blank>::new(WindowId::from(84)).into(),
+                params,
+            )
+            .expect("titled window");
+        let ns_window = gpui_ns_window(&*window);
+        let close_button: *mut AnyObject =
+            unsafe { msg_send![ns_window, standardWindowButton: 0usize] };
+        assert!(!close_button.is_null(), "close button exists");
+        let container: *mut AnyObject = unsafe {
+            let group: *mut AnyObject = msg_send![close_button, superview];
+            msg_send![group, superview]
+        };
+        assert!(
+            !container.is_null(),
+            "the buttons sit in a titlebar container"
+        );
+        let hidden = || {
+            let hidden: Bool = unsafe { msg_send![container, isHidden] };
+            hidden.as_bool()
+        };
+        assert!(!hidden(), "a window starts with its titlebar shown");
+
+        window.set_native_titlebar_visibility(false);
+        assert!(hidden(), "a hidden titlebar takes the buttons with it");
+
+        window.set_traffic_light_origin(point(px(40.), px(30.)));
+        run_main_queue(0.1);
+        assert!(hidden(), "a layout pass leaves the titlebar hidden");
+        let moved: Rect = unsafe { msg_send![close_button, frame] };
+        assert_eq!(
+            (moved.x, moved.y),
+            (40., 30.),
+            "the buttons still follow their requested origin while hidden"
+        );
+
+        window.set_native_titlebar_visibility(true);
+        assert!(!hidden(), "showing the titlebar brings the buttons back");
+        let shown: Rect = unsafe { msg_send![close_button, frame] };
+        assert_eq!((shown.x, shown.y), (40., 30.));
+
         drop(window);
         run_main_queue(0.1);
     }
