@@ -2953,3 +2953,89 @@ fn the_profile_name_tooltip_is_not_clipped_by_a_sidebar_footer_view(cx: &mut Tes
     cx.update(|cx| assert!(mount.dispose(cx)));
     opened.settle(cx);
 }
+
+type Painted = std::rc::Rc<std::cell::Cell<Option<(Bounds<Pixels>, Bounds<Pixels>)>>>;
+
+struct FooterSpoof {
+    painted: Painted,
+}
+
+impl Render for FooterSpoof {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let painted = self.painted.clone();
+        div().relative().w_full().h(px(24.0)).child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    painted.set(Some((bounds, window.content_mask().bounds)));
+                },
+            )
+            .absolute()
+            .top(px(-100.0))
+            .left(px(-40.0))
+            .w(px(400.0))
+            .h(px(30.0)),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_footer_view_cannot_paint_outside_the_footer_while_the_profile_name_still_can(
+    cx: &mut TestAppContext,
+) {
+    use ardia_ui::sidebar::paint_log::{self, Mark};
+    let opened = Opened::open(cx, a_long_named_second_profile);
+    let painted: Painted = std::rc::Rc::default();
+    let mount = cx.update(|cx| {
+        let spoof = cx.new(|_| FooterSpoof {
+            painted: painted.clone(),
+        });
+        chrome_slots::register(
+            view_contribution(
+                "footer-spoof",
+                SlotId::SidebarFooter,
+                Composition::Append,
+                spoof.into(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let slot = opened
+        .bounds(cx, "sidebar-footer-slot")
+        .expect("the slot is composed");
+    let (bounds, clip) = painted.get().expect("the view paints");
+    assert!(bounds.top() < slot.top() && bounds.left() < slot.left());
+    let visible = clip.intersect(&bounds);
+    assert!(
+        visible.top() >= slot.top()
+            && visible.left() >= slot.left()
+            && visible.right() <= slot.right(),
+        "{visible:?} stays inside {slot:?}"
+    );
+    let other = opened.state().profile_order[1].clone();
+    let dot = opened
+        .bounds(cx, &format!("profile-dot:{other}"))
+        .expect("the other profile's dot");
+    paint_log::record(true);
+    opened
+        .visual(cx)
+        .simulate_mouse_move(dot.center(), None, Modifiers::none());
+    opened.settle(cx);
+    let tips = paint_log::take();
+    paint_log::record(false);
+    let tip = tips
+        .iter()
+        .rev()
+        .find(|painted| painted.mark == Mark::ProfileTooltip)
+        .expect("hovering a dot paints its profile name");
+    assert!(tip.bounds.top() < slot.top());
+    assert_eq!(
+        tip.clip.intersect(&tip.bounds).size.height,
+        tip.bounds.size.height,
+        "the name is not cut by the footer, clip {:?}",
+        tip.clip
+    );
+    cx.update(|cx| assert!(mount.dispose(cx)));
+    opened.settle(cx);
+}
