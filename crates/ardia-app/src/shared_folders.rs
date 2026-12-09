@@ -3542,10 +3542,9 @@ mod guard_tests {
         mac.app.begin_shutdown();
     }
 
-    #[test]
-    fn emptying_a_shared_folder_while_sync_gets_ready_keeps_it_shared_and_empty() {
+    fn emptied_while_sync_gets_ready_stays_shared(launch: &str, empty: impl FnOnce(&Mac)) {
         script(false);
-        let (mac, release) = mac("guard-emptied-cold", true);
+        let (mac, release) = mac(launch, true);
         assert!(crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_none());
         let s = mac.app.store.snapshot();
         let window = s.groups[&mac.group].window_id.clone();
@@ -3561,10 +3560,8 @@ mod guard_tests {
             !mac.app.store.snapshot().groups.contains_key(&unshared),
             "an unshared pinned folder still goes when emptied"
         );
-        let tabs = mac.app.store.snapshot().groups[&mac.group].tab_ids.clone();
-        let _ = mac
-            .app
-            .dispatch_action(Action::RemoveFromGroups { tabs: tabs.clone() });
+        let before = mac.app.store.snapshot().groups[&mac.group].tab_ids.clone();
+        empty(&mac);
         mac.pump();
         assert_eq!(asked(), 0, "emptying a shared folder doesn't ask");
         let s = mac.app.store.snapshot();
@@ -3574,7 +3571,7 @@ mod guard_tests {
             .expect("the folder emptied before sync was ready stays");
         assert!(group.pinned && group.parent_id.is_none());
         assert_eq!(group.tab_ids.len(), 1);
-        assert!(!tabs.contains(&group.tab_ids[0]));
+        assert!(!before.contains(&group.tab_ids[0]));
         assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
         drop(release);
         mac.pump_until(|mac| crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_some());
@@ -3596,5 +3593,48 @@ mod guard_tests {
         assert_eq!(group.tab_ids.len(), 1, "sync keeps one Empty Folder row");
         assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
         mac.app.begin_shutdown();
+    }
+
+    #[test]
+    fn dragging_every_link_out_while_sync_gets_ready_keeps_the_folder_shared_and_empty() {
+        emptied_while_sync_gets_ready_stays_shared("guard-emptied-cold", |mac| {
+            let tabs = mac.app.store.snapshot().groups[&mac.group].tab_ids.clone();
+            let _ = mac.app.dispatch_action(Action::RemoveFromGroups { tabs });
+        });
+    }
+
+    #[test]
+    fn dragging_out_a_subfolder_holding_every_link_while_sync_gets_ready_keeps_the_folder_shared() {
+        emptied_while_sync_gets_ready_stays_shared("guard-emptied-cold-sub", |mac| {
+            let s = mac.app.store.snapshot();
+            let placeholder: Vec<ardia_state::TabId> = s.groups[&mac.group]
+                .tab_ids
+                .iter()
+                .filter(|t| !mac.members.contains(t))
+                .cloned()
+                .collect();
+            let _ = mac
+                .app
+                .dispatch_action(Action::RemoveFromGroups { tabs: placeholder });
+            mac.pump();
+            let _ = mac.app.dispatch_action(Action::CreateGroup {
+                tabs: mac.members.clone(),
+                name: "Inner".into(),
+            });
+            mac.pump();
+            let s = mac.app.store.snapshot();
+            let inner = s
+                .groups
+                .values()
+                .find(|g| g.parent_id.as_ref() == Some(&mac.group))
+                .map(|g| g.id.clone())
+                .expect("the links sit in a subfolder");
+            let _ = mac.app.dispatch_action(Action::MoveGroup {
+                group: inner,
+                before: None,
+                pinned: false,
+                parent: None,
+            });
+        });
     }
 }
