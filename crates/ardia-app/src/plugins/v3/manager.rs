@@ -117,7 +117,7 @@ pub struct Manager {
     official_transport: Mutex<Option<Arc<dyn crate::plugins::official::Download>>>,
     intact_cache: Mutex<BTreeMap<String, IntactCacheEntry>>,
     #[cfg(test)]
-    intact_hash_passes: AtomicUsize,
+    tree_hashes_before: AtomicUsize,
 }
 
 struct WorkGuard(Arc<Manager>);
@@ -156,6 +156,10 @@ impl Manager {
             &config.data_dir,
             config.persist_grants,
         ));
+        #[cfg(test)]
+        let tree_hashes_before = crate::plugins::official::tree_hashes_beneath(
+            &discovery::roots(&config.data_dir, &config.config_dir)[1].0,
+        );
         let manager = Arc::new(Manager {
             config,
             env,
@@ -186,7 +190,7 @@ impl Manager {
             official_transport: Mutex::new(official_transport),
             intact_cache: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
-            intact_hash_passes: AtomicUsize::new(0),
+            tree_hashes_before: AtomicUsize::new(tree_hashes_before),
         });
         manager.start_journal_watch();
         manager
@@ -199,12 +203,16 @@ impl Manager {
 
     #[cfg(test)]
     pub fn intact_hash_passes(&self) -> usize {
-        self.intact_hash_passes.load(Ordering::Acquire)
+        crate::plugins::official::tree_hashes_beneath(&self.official_root())
+            - self.tree_hashes_before.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
     pub fn reset_intact_hash_passes(&self) {
-        self.intact_hash_passes.store(0, Ordering::Release);
+        self.tree_hashes_before.store(
+            crate::plugins::official::tree_hashes_beneath(&self.official_root()),
+            Ordering::Release,
+        );
     }
 
     #[cfg(test)]
@@ -481,7 +489,7 @@ impl Manager {
                 .map_err(|problems| problems.join("; "))?;
             (entry.found.dir.clone(), entry.found.source, manifest)
         };
-        let manifest = self.runtime_manifest(id, &dir, manifest)?;
+        let (manifest, pinned) = self.runtime_manifest(id, &dir, manifest)?;
         let effective = {
             let book = self.book.lock();
             let grants = book
@@ -640,7 +648,7 @@ impl Manager {
             pillars.start();
         }
         self.refresh_hot();
-        self.link_programs(id);
+        self.link_programs(id, pinned);
         telemetry::note(Event::Enabled);
         telemetry::took(Timing::Enable, started.elapsed());
         Ok(())

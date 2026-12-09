@@ -345,8 +345,8 @@ fn start_hashes_an_enabled_official_plugin_once_and_serves_the_ui_from_that_veri
     assert!(bench.manager.is_running("cli"));
     assert_eq!(
         bench.manager.intact_hash_passes(),
-        0,
-        "the launch verification of a running official plugin seeds the cache"
+        1,
+        "launching, linking programs and warming the cache share one hash of the package"
     );
 
     let listed = bench.manager.official_plugins();
@@ -358,7 +358,7 @@ fn start_hashes_an_enabled_official_plugin_once_and_serves_the_ui_from_that_veri
             .iter()
             .any(|p| p == super::official::TAMPERED_OFFICIAL)
     );
-    assert_eq!(bench.manager.intact_hash_passes(), 0);
+    assert_eq!(bench.manager.intact_hash_passes(), 1);
     bench.manager.shutdown();
 }
 
@@ -385,6 +385,19 @@ fn start_verifies_an_installed_official_plugin_that_will_not_launch_before_the_u
         Arc::new(super::programs_tests::Quiet),
     );
     fresh.set_official_catalog(catalog);
+    fresh.discover();
+    for on in [true, false] {
+        assert_eq!(
+            fresh.set_grant(
+                "cli",
+                ardia_ui::plugins::disclosure::AccessToggle::Enabled,
+                on
+            ),
+            Ok(true)
+        );
+    }
+    fresh.reset_intact_hash_passes();
+
     fresh.start();
     assert!(!fresh.is_running("cli"));
     assert_eq!(fresh.intact_hash_passes(), 1);
