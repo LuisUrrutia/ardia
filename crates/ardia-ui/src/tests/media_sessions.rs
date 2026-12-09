@@ -1231,3 +1231,54 @@ fn a_drag_to_zero_let_go_outside_the_window_still_keeps_the_level_to_come_back_t
     );
     crate::sidebar::motion_clock::run_freely();
 }
+
+#[gpui::test]
+fn a_shared_card_that_goes_away_mid_drag_drops_the_drag(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("playingNowAcrossProfiles", true),
+            from_sync: false,
+        },
+    );
+    let tab = playing_in_background(cx, &browser, 1, |_| None).remove(0);
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    browser
+        .host
+        .set_now_playing(&tab, Some(voiced(0.6)), now_ms());
+    let rest = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, rest.center());
+    let track = browser
+        .bounds(cx, "sidebar-player-volume-track")
+        .expect("track");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(
+        at_level(track, 0.4),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let shared = format!("sidebar-player:{}", browser.window.as_str());
+    assert!(crate::media::volume::volume_dragging(&shared));
+
+    browser.host.set_now_playing(&tab, None, now_ms());
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "sidebar-player").is_none());
+    assert!(
+        !crate::media::volume::volume_dragging(&shared),
+        "the drag ends with the card"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}

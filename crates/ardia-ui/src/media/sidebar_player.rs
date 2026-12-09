@@ -1549,6 +1549,7 @@ pub fn shared_card(
     let players = shown_players(c, profile);
     if players.is_empty() {
         end_seek(&format!("{key}:seek"));
+        crate::media::volume::end_drag(&key);
         return None;
     }
     let docked = docked_of(profile);
