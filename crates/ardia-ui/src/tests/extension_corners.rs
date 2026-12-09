@@ -3,7 +3,9 @@ use std::time::Duration;
 use ardia_engine::NativeViewHandle;
 use ardia_state::TabId;
 use ardia_theme::layout::panel;
-use gpui::{Bounds, Corners, NativeViewId, Pixels, TestAppContext, point, px};
+use gpui::{
+    AppContext as _, Bounds, Corners, NativeViewId, Pixels, ScaledPixels, TestAppContext, point, px,
+};
 
 use super::support::Browser;
 use crate::host_data::{ExtensionPopupView, SidePanelView};
@@ -76,6 +78,35 @@ fn assert_clipped_to(
         Some(corners),
         "{case}: the platform clips the view to the card's corners"
     );
+    let (rounds_visible_clip, hole, scale) = painted_hole(browser, cx, view);
+    assert!(
+        rounds_visible_clip,
+        "{case}: GPUI rounds the hole it cuts for the view"
+    );
+    assert_eq!(
+        hole,
+        corners.scale(scale),
+        "{case}: the hole GPUI cuts follows the card's corners"
+    );
+}
+
+fn painted_hole(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    view: NativeViewId,
+) -> (bool, Corners<ScaledPixels>, f32) {
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let painted = window
+            .rendered_scene()
+            .attached_native_views()
+            .find(|painted| painted.id == view)
+            .map(|painted| (painted.round_visible_clip, painted.hole_corner_radii))
+            .expect("the extension view is painted");
+        (painted.0, painted.1, window.scale_factor())
+    })
+    .expect("open")
 }
 
 fn popup_body(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
