@@ -64,7 +64,11 @@ impl Manager {
         claims || official::read_receipts(&self.config.data_dir).contains_key(id)
     }
 
-    pub(super) fn link_programs(&self, id: &str, pinned: Option<Arc<Pinned>>) -> Option<LinkState> {
+    pub(super) fn link_programs(
+        &self,
+        id: &str,
+        launch_verified: Option<(PathBuf, Arc<Pinned>)>,
+    ) -> Option<LinkState> {
         let manifest = self.manifest(id)?;
         if manifest.contributions.programs.is_empty() {
             self.programs.unlink(id, false);
@@ -73,16 +77,17 @@ impl Manager {
         let dir = self.folder(id)?;
         let official = self.pins(id, manifest.official);
         let approved_hash = self.book.lock().get(id)?.approved.clone();
-        self.programs.link_verified(
-            Request {
-                id: id.to_owned(),
-                dir,
-                manifest,
-                official,
-                approved_hash,
-            },
-            pinned,
-        )
+        let request = Request {
+            id: id.to_owned(),
+            dir,
+            manifest,
+            official,
+            approved_hash,
+        };
+        match launch_verified.filter(|(verified_dir, _)| *verified_dir == request.dir) {
+            Some((_, pinned)) => self.programs.link_verified(request, Some(pinned)),
+            None => self.programs.link(request),
+        }
     }
 
     pub(super) fn runtime_manifest(
