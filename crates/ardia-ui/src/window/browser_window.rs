@@ -1138,7 +1138,7 @@ impl BrowserWindowView {
         self.sync_split_empty(window, cx);
         let state = Arc::clone(&self.state);
         let own = self.window_id.clone();
-        let closed_page_held_focus = self.natives.retain_handing_focus_to(
+        let (_, closed_page_held_focus) = self.natives.retain_handing_focus_to(
             self.gpui_window,
             |tab| {
                 let tab = tab.as_str();
@@ -4528,12 +4528,16 @@ impl BrowserWindowView {
             self.look.p.card,
             private,
         );
+        let mut detached_viewport_held_focus = false;
         if root_replaced {
-            let detached = self.natives.retain(
+            let (detached, held_focus) = self.natives.retain_handing_focus_to(
                 me,
                 |tab| stock.contains_key(tab) || frame.mounted.iter().any(|(kept, _)| kept == tab),
+                &self.focus,
+                window,
                 cx,
             );
+            detached_viewport_held_focus = held_focus;
             for pointer in &detached {
                 self.focus_watch.remove(pointer);
             }
@@ -4547,11 +4551,25 @@ impl BrowserWindowView {
                 .filter(|tab| !stock.contains_key(tab))
                 .collect();
             if !gone.is_empty() {
-                for pointer in self.natives.retain(me, |tab| !gone.contains(tab), cx) {
+                let (detached, held_focus) = self.natives.retain_handing_focus_to(
+                    me,
+                    |tab| !gone.contains(tab),
+                    &self.focus,
+                    window,
+                    cx,
+                );
+                detached_viewport_held_focus = held_focus;
+                for pointer in detached {
                     self.focus_watch.remove(&pointer);
                 }
                 ardia_telemetry::counts::add("tab_viewports_detached", gone.len() as u64);
             }
+        }
+        if detached_viewport_held_focus {
+            ardia_telemetry::counts::count("page_focus_released_by_detached_viewport");
+            self.focused_viewport = None;
+            self.focus_tab = None;
+            cx.defer_in(window, |view, window, cx| view.restore_page_focus(window, cx));
         }
         let mounted: Vec<TabId> = frame.mounted.iter().map(|(tab, _)| tab.clone()).collect();
         if self

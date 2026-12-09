@@ -1,11 +1,17 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use ardia_state::model::Orientation;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, TabId};
-use gpui::{AppContext as _, Focusable as _, TestAppContext};
+use gpui::{
+    AppContext as _, Focusable as _, IntoElement as _, ParentElement as _, Styled as _,
+    TestAppContext, div, px,
+};
 
 use super::support::Browser;
+use crate::chrome_slots::{self, Composition, Contribution, SlotId};
 use crate::host::UiHost as _;
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
 
@@ -297,4 +303,75 @@ fn a_closed_page_that_held_focus_under_a_peek_leaves_the_keyboard_on_the_browser
             .is_none(),
         "escape still reaches the browser window and dismisses the peek"
     );
+}
+
+#[gpui::test]
+fn unmounting_a_focused_tab_viewport_hands_keyboard_focus_to_the_active_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs) = pages_with_views(cx, 2);
+    focused_on(&browser, cx, &tabs[0]);
+    let shown = Rc::new(Cell::new(true));
+    let side = tabs[1].clone();
+    let showing = Rc::clone(&shown);
+    let slot = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                "side-viewport",
+                SlotId::WindowRoot,
+                Composition::Append,
+                move |_, _| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(200.0))
+                        .h(px(200.0))
+                        .children(
+                            showing
+                                .get()
+                                .then(|| crate::window::viewports::tab_viewport(side.clone())),
+                        )
+                        .into_any_element()
+                },
+            ),
+            cx,
+        )
+    });
+    browser.redraw(cx);
+    frames(&browser, cx, 2);
+    assert_eq!(
+        browser.host.mounted_viewports(&browser.window),
+        vec![tabs[1].clone()]
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            assert!(
+                view.natives.focus(&tabs[1], window, cx),
+                "the side viewport's page takes keyboard focus"
+            );
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    let focused_viewport = browser
+        .handle
+        .read_with(cx, |view, _| view.focused_viewport())
+        .expect("the window is open");
+    assert_eq!(focused_viewport, Some(tabs[1].clone()));
+    shown.set(false);
+    browser.redraw(cx);
+    frames(&browser, cx, retry_frames());
+    assert!(browser.host.mounted_viewports(&browser.window).is_empty());
+    assert_eq!(browser.active(), tabs[0]);
+    assert!(
+        page_holds_focus(&browser, cx, &tabs[0]),
+        "the active page takes keyboard focus back when the focused viewport unmounts"
+    );
+    let focused_viewport = browser
+        .handle
+        .read_with(cx, |view, _| view.focused_viewport())
+        .expect("the window is open");
+    assert_eq!(focused_viewport, None);
+    cx.update(|cx| assert!(slot.dispose(cx)));
 }

@@ -376,7 +376,7 @@ impl NativeViews {
         fallback: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
-    ) -> bool {
+    ) -> (Vec<usize>, bool) {
         let released_held_focus = self
             .slots
             .iter()
@@ -385,8 +385,7 @@ impl NativeViews {
         if released_held_focus {
             window.focus(fallback, cx);
         }
-        self.retain(owner, keep, cx);
-        released_held_focus
+        (self.retain(owner, keep, cx), released_held_focus)
     }
 
     pub fn release_retired(&mut self, owner: WindowId, cx: &mut App) -> Vec<usize> {
