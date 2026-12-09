@@ -64,17 +64,21 @@ tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ "$1" = metadata ]; then [ -z
 tool("uname", 'if [ "$1" = -s ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi');
 tool("xcrun", 'echo "xcrun $*" >> "$FAKE_LOG"\nif [ -n "$FAKE_METAL" ]; then echo "Apple metal version 32023.922"; exit 0; fi\necho \'xcrun: error: unable to find utility "metal", not a developer tool or in PATH\' >&2\nexit 72');
 
+function hostEnv() {
+  const env = { ...process.env };
+  for (const name of ["CI", "GPUI_CHECKS_RUNTIME_SHADERS", "GPUI_CHECKS_CI", "GPUI_CHECKS_OUT", "ARDIA_REQUIRE_TRANSLATE_SHIM", "GITHUB_ACTIONS", "SDKROOT"]) delete env[name];
+  return env;
+}
+
 let runs = 0;
 function run(args, { os = "Darwin", metal = false, env = {} } = {}) {
   const log = join(root, `run-${++runs}.log`);
   writeFileSync(log, "");
-  const base = { ...process.env };
-  for (const name of ["CI", "GPUI_CHECKS_RUNTIME_SHADERS", "GPUI_CHECKS_CI", "GPUI_CHECKS_OUT", "ARDIA_REQUIRE_TRANSLATE_SHIM", "GITHUB_ACTIONS"]) delete base[name];
   const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), args, {
     cwd: tree,
     encoding: "utf8",
     env: {
-      ...base,
+      ...hostEnv(),
       PATH: `${bin}:${process.env.PATH}`,
       GPUI_CHECKS_HERE: "1",
       FAKE_LOG: log,
@@ -205,7 +209,7 @@ test("a failed cargo metadata stops the run instead of building without the feat
   assert.deepEqual(result.cargo, []);
 });
 
-const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28 });
+const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: hostEnv() });
 const offlineWorkspace = realCargo.status === 0 ? false : "needs cargo and this workspace's dependencies already fetched";
 
 test("every flag the real workspace gets is one Cargo accepts, and it turns runtime_shaders on wherever gpui_apple builds", { skip: offlineWorkspace }, () => {
@@ -220,12 +224,12 @@ test("every flag the real workspace gets is one Cargo accepts, and it turns runt
     const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), ["--crates", crate, "clippy"], {
       cwd: tree,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${realBin}:${bin}:${process.env.PATH}`, GPUI_CHECKS_HERE: "1", GPUI_CHECKS_RUNTIME_SHADERS: "1", FAKE_LOG: log },
+      env: { ...hostEnv(), PATH: `${realBin}:${bin}:${process.env.PATH}`, GPUI_CHECKS_HERE: "1", GPUI_CHECKS_RUNTIME_SHADERS: "1", FAKE_LOG: log },
     });
     assert.equal(result.status, 0, result.stderr);
     const line = readFileSync(log, "utf8").trim();
     const features = featuresOf(line);
-    const resolved = spawnSync(cargo, ["tree", "--locked", "--offline", "--target", "aarch64-apple-darwin", "-e", "normal,build,dev", "-p", crate, "-i", "gpui_apple", "-f", "{p} {f}", ...(features.length ? ["--features", features.join(",")] : [])], { cwd: repo, encoding: "utf8" });
+    const resolved = spawnSync(cargo, ["tree", "--locked", "--offline", "--target", "aarch64-apple-darwin", "-e", "normal,build,dev", "-p", crate, "-i", "gpui_apple", "-f", "{p} {f}", ...(features.length ? ["--features", features.join(",")] : [])], { cwd: repo, encoding: "utf8", env: hostEnv() });
     if (features.length === 0) {
       assert.match(resolved.stderr, /did not match any packages/, `${crate}: ${resolved.stderr}`);
     } else {
