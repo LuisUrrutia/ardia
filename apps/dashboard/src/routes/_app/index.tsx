@@ -108,6 +108,7 @@ function OverviewPage() {
 
       <Loaded
         query={insightsQuery}
+        className="grid gap-6"
         skeleton={
           <div className="grid gap-6">
             <Skeleton className="h-24 rounded-xl" />
@@ -292,15 +293,17 @@ function OverviewPage() {
       </Loaded>
 
       <Panel title="Needs attention" description="Automated triage items and pinned goals.">
-        <Loaded query={attentionQuery} skeleton={<ListSkeleton rows={4} />}>
-          {(d) => <AttentionBoard items={d.items} />}
-        </Loaded>
-        <details className="rounded-xl border border-border bg-card px-4 py-3">
+        <div className="grid gap-4">
+          <Loaded query={attentionQuery} skeleton={<ListSkeleton rows={4} />}>
+            {(d) => <AttentionBoard items={d.items} />}
+          </Loaded>
+          <details className="rounded-xl border border-border bg-card px-4 py-3">
           <summary className="cursor-pointer text-sm text-muted-foreground">Key numbers</summary>
           <div className="mt-4">
             <KeyNumbers data={attentionQuery.data} loading={attentionQuery.isLoading} />
           </div>
-        </details>
+          </details>
+        </div>
       </Panel>
     </>
   );

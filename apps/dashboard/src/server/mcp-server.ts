@@ -9,7 +9,7 @@ import {
   type TimeSeriesMetricId,
 } from "../lib/correlations";
 import { parseRange } from "../lib/range";
-import { clickhouseConnectionInfo, num, queryWithMeta, recentQueryStats, str } from "./clickhouse";
+import { clickhouseConnectionInfo, num, queryWithMeta, recentQueryStats, str, withAdminSlot } from "./clickhouse";
 import { authenticateMcpRequest } from "./mcp-auth";
 import { serverEnv } from "./env";
 import { validateReadOnlySql } from "./mcp-sql";
@@ -315,20 +315,20 @@ async function callTool(name: string, args: Record<string, unknown>, signal?: Ab
     const range = parseRange(args.range);
     if (mode === "cohorts") {
       const outcome = COHORT_OUTCOMES.some((o) => o.id === args.outcome) ? (args.outcome as CohortOutcomeId) : "retained_2d";
-      return correlateCohorts({ range, outcome }, signal);
+      return withAdminSlot(signal, () => correlateCohorts({ range, outcome }, signal));
     }
     if (mode === "timeseries") {
       const left = TIMESERIES_METRICS.some((m) => m.id === args.left) ? (args.left as TimeSeriesMetricId) : "site_mac_visitors";
       const right = TIMESERIES_METRICS.some((m) => m.id === args.right) ? (args.right as TimeSeriesMetricId) : "new_installs";
-      return correlateTimeSeries({ range, left, right }, signal);
+      return withAdminSlot(signal, () => correlateTimeSeries({ range, left, right }, signal));
     }
     const x = CORRELATION_METRICS.some((m) => m.id === args.x) ? (args.x as CorrelationMetricId) : "tabs";
     const y = CORRELATION_METRICS.some((m) => m.id === args.y) ? (args.y as CorrelationMetricId) : "total_mb";
     const segment = CORRELATION_SEGMENTS.some((s) => s.id === args.segment) ? (args.segment as SegmentId) : "channel";
-    return correlateMetrics({ range, x, y, segment }, signal);
+    return withAdminSlot(signal, () => correlateMetrics({ range, x, y, segment }, signal));
   }
   if (name === "ardia_insights") {
-    return executiveInsights(parseRange(args.range), signal);
+    return withAdminSlot(signal, () => executiveInsights(parseRange(args.range), signal));
   }
   throw new RpcError(-32602, `Unknown tool: ${name}`);
 }
@@ -541,7 +541,11 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
     if (body.length > MAX_BATCH_MESSAGES) {
       return jsonResponse(rpcError(null, -32600, `Invalid Request: batches are limited to ${MAX_BATCH_MESSAGES} messages`), 400);
     }
-    const responses = (await Promise.all(body.map((item) => handleMessage(item, request.signal)))).filter(Boolean);
+    const responses = [];
+    for (const item of body) {
+      const response = await handleMessage(item, request.signal);
+      if (response) responses.push(response);
+    }
     if (!responses.length) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
     return jsonResponse(responses);
   }

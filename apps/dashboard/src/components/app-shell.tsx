@@ -124,7 +124,7 @@ function NavLinks() {
     <div className="grid gap-4">
       {NAV_GROUPS.map((group) => (
         <SidebarGroup key={group.label} className="p-0">
-          <SidebarGroupLabel className="h-6 px-2.5 text-[11px] font-medium text-muted-foreground/70">{group.label}</SidebarGroupLabel>
+          <SidebarGroupLabel className="h-6 px-2.5 text-[11px] font-medium text-muted-foreground">{group.label}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu className="gap-0.5">
               {group.items.map((item) => {
@@ -364,6 +364,7 @@ export function AppShell({ email, children }: { email: string; children: ReactNo
             <span className="truncate text-xs text-muted-foreground" title={email}>
               {email}
             </span>
+            <OrchidThemeSwitcher className="sm:hidden" />
             <SignOutButton />
           </div>
         </SidebarFooter>
@@ -392,7 +393,7 @@ export function AppShell({ email, children }: { email: string; children: ReactNo
             </button>
             <RefreshCw className={cn("size-3.5 text-muted-foreground transition-opacity duration-150", loading ? "animate-spin opacity-100" : "opacity-0")} aria-hidden />
             <RangePicker />
-            <OrchidThemeSwitcher />
+            <OrchidThemeSwitcher className="hidden sm:inline-flex" />
           </div>
         </header>
         <main className="mx-auto grid w-full max-w-[1320px] gap-6 px-4 py-6 sm:px-8 sm:py-8">{children}</main>

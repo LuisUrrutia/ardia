@@ -108,9 +108,13 @@ function SqlPreview({ sql }: { sql: string }) {
           tone="ghost"
           size="xs"
           onClick={() => {
-            void navigator.clipboard.writeText(sql);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
+            navigator.clipboard.writeText(sql).then(
+              () => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1600);
+              },
+              () => setCopied(false),
+            );
           }}
         >
           {copied ? <Check className="size-3 text-[var(--orchid-success)]" /> : <Copy className="size-3" />}
@@ -549,7 +553,7 @@ function CohortsLab({
 
       <Panel
         title={data ? `Predictors of: ${data.outcome.label}` : "Computing cohort lift…"}
-        description={data ? [data.outcome.description, data.note].filter(Boolean).join(". ") : "Evaluating product behaviors against the target outcome."}
+        description={data ? [data.outcome.description, data.factors.length ? data.note : null].filter(Boolean).join(". ") : "Evaluating product behaviors against the target outcome."}
       >
         {q.isError ? (
           <QueryError what="cohort lift" error={q.error} onRetry={() => void q.refetch()} />
@@ -722,11 +726,11 @@ function TimeSeriesLab({
                           <div className="text-[11px] text-muted-foreground">{formatBucket(Number(label), "day")}</div>
                           <div className="flex items-center justify-between gap-4">
                             <span className="text-[var(--chart-1)]">{data.left.label}</span>
-                            <span className="font-semibold text-foreground">{formatMetricValue(tooltipNumber(payload[0]?.value), data.left.unit)}</span>
+                            <span className="font-semibold text-foreground">{formatMetricValue(tooltipNumber(payload.find((p) => p.dataKey === "left")?.value), data.left.unit)}</span>
                           </div>
                           <div className="flex items-center justify-between gap-4">
                             <span className="text-[var(--chart-2)]">{data.right.label}</span>
-                            <span className="font-semibold text-foreground">{formatMetricValue(tooltipNumber(payload[1]?.value), data.right.unit)}</span>
+                            <span className="font-semibold text-foreground">{formatMetricValue(tooltipNumber(payload.find((p) => p.dataKey === "right")?.value), data.right.unit)}</span>
                           </div>
                         </div>
                       );

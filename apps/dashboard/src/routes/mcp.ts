@@ -11,10 +11,6 @@ export const Route = createFileRoute("/mcp")({
         const { handleMcpRequest } = await import("../server/mcp-server");
         return handleMcpRequest(request);
       },
-      DELETE: async ({ request }) => {
-        const { handleMcpRequest } = await import("../server/mcp-server");
-        return handleMcpRequest(request);
-      },
     },
   },
 });

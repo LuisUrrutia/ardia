@@ -4,6 +4,7 @@ import { num, query, str } from "./clickhouse";
 import { reportsFor, withStatus, type ReportWithStatus } from "./feedback-reports";
 import { describeEvent, groupSessions, markReports, SLOW_JOURNEYS, type TimelineEvent, type TimelineSession } from "./people-timeline";
 import { DATA_START_MS } from "../lib/range";
+import { mergePersonRows } from "./people-list";
 import { OTEL_APP_SOURCE, OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
 
 export const PEOPLE_PAGE_SIZE = 50;
@@ -99,16 +100,33 @@ function personRow(r: unknown[]): PersonRow {
   };
 }
 
+const PEOPLE_CORE_COLUMNS = `DistinctId,
+  min(toUnixTimestamp64Milli(Timestamp)),
+  max(toUnixTimestamp64Milli(Timestamp)),
+  argMaxIf(toString(AppVersion), Timestamp, ${OTEL_APP_SOURCE} AND AppVersion != ''),
+  countIf(${FEEDBACK_EVENTS}),
+  count(),
+  countIf(${OTEL_APP_SOURCE}) > 0,
+  countIf(${CLI_SOURCE}) > 0`;
+
+const PEOPLE_DETAIL_EVENTS = `Event IN ('app_launched', '$exception', 'feedback_submitted', 'cli_feedback', 'cli_command', 'watch_started', 'watch_ended')`;
+
+const PEOPLE_DETAIL_COLUMNS = `DistinctId,
+  argMaxIf(LogAttributes['cli_version'], Timestamp, ${CLI_SOURCE}),
+  argMaxIf(LogAttributes['chip'], Timestamp, Event = 'app_launched' AND LogAttributes['chip'] != ''),
+  argMaxIf(LogAttributes['memory_gb'], Timestamp, Event = 'app_launched' AND LogAttributes['memory_gb'] != ''),
+  countIf(${CRASH}),
+  argMaxIf(LogAttributes['watch_report'], Timestamp, LogAttributes['watch_report'] != ''),
+  argMaxIf(LogAttributes['watch_until'], Timestamp, Event = 'feedback_submitted' AND LogAttributes['watch_until'] != '')`;
+
 export async function allPeople(signal?: AbortSignal): Promise<PersonRow[]> {
-  const rows = await query(
-    `SELECT ${PEOPLE_COLUMNS}
-     FROM ${otelLogs(DATA_START_MS)}
-     WHERE ${PERSON_EVENTS} AND ${otelDateSpan(DATA_START_MS)}
-     GROUP BY DistinctId`,
-    signal,
-    PEOPLE_CACHE,
-  );
-  return rows.map(personRow);
+  const from = otelLogs(DATA_START_MS);
+  const span = otelDateSpan(DATA_START_MS);
+  const [core, details] = await Promise.all([
+    query(`SELECT ${PEOPLE_CORE_COLUMNS} FROM ${from} WHERE ${PERSON_EVENTS} AND ${span} GROUP BY DistinctId`, signal, PEOPLE_CACHE),
+    query(`SELECT ${PEOPLE_DETAIL_COLUMNS} FROM ${from} WHERE ${PERSON_EVENTS} AND ${PEOPLE_DETAIL_EVENTS} AND ${span} GROUP BY DistinctId`, signal, PEOPLE_CACHE),
+  ]);
+  return mergePersonRows(core, details).map(personRow);
 }
 
 export type PeopleInput = { search: string; page: number; sort: PeopleSort; channel: "" | "stable" | "nightly"; only: "" | "crashed" | "reported" | "cli" | "watching" };

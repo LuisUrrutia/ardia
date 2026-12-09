@@ -84,3 +84,25 @@ test("keeps everyday analysis functions and quoted column names usable", () => {
     assert.equal(validateReadOnlySql(sql).ok, true, `Expected allowed: ${sql}`);
   }
 });
+
+test("comment and string syntaxes the stripper cannot see through are refused, so inline SETTINGS cannot hide", () => {
+  const blocked = [
+    "SELECT 1 # '\nSETTINGS max_memory_usage = 3000000000, max_execution_time = 120 # '",
+    "SELECT $$'$$ AS a SETTINGS max_execution_time = 99 -- '",
+    "SELECT 1 # '\n, (SELECT count() FROM url($$http://x/$$, $$CSV$$, $$a String$$)) # '",
+    "SELECT 1 /* /* */ ' */ SETTINGS max_memory_usage = 3000000000 '",
+    "SELECT 1 /* never closed",
+    "SELECT 'never closed",
+    "SELECT 1 -- note\rSETTINGS max_execution_time = 99",
+  ];
+  for (const sql of blocked) {
+    assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
+  }
+});
+
+test("replace() and format() are ordinary functions, not the REPLACE statement or FORMAT clause", () => {
+  assert.equal(validateReadOnlySql("SELECT replace(ServiceName, '-', '_') FROM telemetry.otel_logs WHERE toDate(Timestamp) = today() LIMIT 1").ok, true);
+  assert.equal(validateReadOnlySql("SELECT format('{} {}', 'a', 'b')").ok, true);
+  assert.equal(validateReadOnlySql("SELECT 1 FORMAT JSON").ok, false);
+  assert.equal(validateReadOnlySql("SELECT count() FROM telemetry.otel_logs WHERE Event = '$pageview' AND toDate(Timestamp) = today()").ok, true);
+});

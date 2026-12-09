@@ -7,6 +7,7 @@ const KEEP_MS = 6 * 60 * 60_000;
 const MAX_IN_FLIGHT = 2;
 const MAX_ADMIN_IN_FLIGHT = 1;
 const MAX_ADMIN_QUEUED = 8;
+const MAX_ADMIN_RESULT_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 400;
 const MAX_CACHE_BYTES = 96 * 1024 * 1024;
 const MAX_RECENT_QUERIES = 60;
@@ -181,6 +182,15 @@ async function executeRaw(
   };
 }
 
+export async function withAdminSlot<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  const release = await adminSlots.acquire(signal);
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
+
 export async function queryWithMeta(
   sql: string,
   options: {
@@ -201,7 +211,9 @@ export async function queryWithMeta(
         readonly: "2",
         max_execution_time: String(timeoutSec),
         max_result_rows: String(maxRows),
+        max_result_bytes: String(MAX_ADMIN_RESULT_BYTES),
         result_overflow_mode: "break",
+        limit: String(maxRows),
       },
       source: options.source ?? "workbench",
     });

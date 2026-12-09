@@ -72,7 +72,7 @@ export type ValidatedSql =
   | { ok: true; sql: string; leadingKeyword: string; hints: string[] }
   | { ok: false; error: string };
 
-function stripCommentsAndStrings(input: string): { unquoted: string; clean: string; hasSemicolonInside: boolean } {
+function stripCommentsAndStrings(input: string): { unquoted: string; clean: string; hasSemicolonInside: boolean; error?: string } {
   let clean = "";
   let unquoted = "";
   let i = 0;
@@ -109,8 +109,12 @@ function stripCommentsAndStrings(input: string): { unquoted: string; clean: stri
       continue;
     }
 
+    if (ch === "#" || ch === "$") {
+      return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Use -- or /* */ comments and '...' strings; # comments and $ heredocs are not accepted" };
+    }
+
     if (ch === "-" && next === "-") {
-      while (i < n && input[i] !== "\n") i++;
+      while (i < n && input[i] !== "\n" && input[i] !== "\r") i++;
       clean += " ";
       unquoted += " ";
       continue;
@@ -118,8 +122,14 @@ function stripCommentsAndStrings(input: string): { unquoted: string; clean: stri
 
     if (ch === "/" && next === "*") {
       i += 2;
-      while (i < n && !(input[i] === "*" && input[i + 1] === "/")) i++;
-      i = Math.min(n, i + 2);
+      while (i < n && !(input[i] === "*" && input[i + 1] === "/")) {
+        if (input[i] === "/" && input[i + 1] === "*") {
+          return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Nested /* */ comments are not accepted" };
+        }
+        i++;
+      }
+      if (i >= n) return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Unterminated /* comment" };
+      i += 2;
       clean += " ";
       unquoted += " ";
       continue;
@@ -138,6 +148,7 @@ function stripCommentsAndStrings(input: string): { unquoted: string; clean: stri
     i++;
   }
 
+  if (quote) return { unquoted: "", clean: "", hasSemicolonInside: false, error: "Unterminated quoted string or identifier" };
   const trimmedUnquoted = unquoted.trim().replace(/;+\s*$/, "");
   const hasSemicolonInside = trimmedUnquoted.includes(";");
   return { unquoted: trimmedUnquoted, clean: clean.trim().replace(/;+\s*$/, ""), hasSemicolonInside };
@@ -149,7 +160,8 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (!trimmed) return { ok: false, error: "SQL query is empty" };
   if (trimmed.length > MAX_SQL_LENGTH) return { ok: false, error: `SQL exceeds ${MAX_SQL_LENGTH} characters` };
 
-  const { unquoted, clean, hasSemicolonInside } = stripCommentsAndStrings(trimmed);
+  const { unquoted, clean, hasSemicolonInside, error } = stripCommentsAndStrings(trimmed);
+  if (error) return { ok: false, error };
   if (!clean) return { ok: false, error: "SQL query is empty after stripping comments" };
   if (hasSemicolonInside) return { ok: false, error: "Multiple statements are not allowed" };
 
@@ -160,7 +172,7 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   }
 
   for (const kw of FORBIDDEN_KEYWORDS) {
-    const pattern = new RegExp(`\\b${kw}\\b(?!\\s*\\.)`, "i");
+    const pattern = new RegExp(`\\b${kw}\\b(?!\\s*[.(])`, "i");
     if (pattern.test(unquoted)) {
       if (kw === "FORMAT") return { ok: false, error: "Omit FORMAT clauses; results are returned as structured JSON" };
       if (kw === "SETTINGS") return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };

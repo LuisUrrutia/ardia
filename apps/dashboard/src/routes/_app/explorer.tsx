@@ -53,9 +53,13 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
       tone="ghost"
       size="xs"
       onClick={() => {
-        void navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
+        navigator.clipboard.writeText(text).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+          },
+          () => setCopied(false),
+        );
       }}
     >
       {copied ? <Check className="size-3 text-[var(--orchid-success)]" /> : <Copy className="size-3" />}
@@ -154,7 +158,7 @@ function ExplorerPage() {
           onChange={setTab}
           items={[
             { id: "sql", label: "SQL Workbench" },
-            { id: "mcp", label: "Admin MCP", badge: meta.data?.tools.length ?? 6 },
+            { id: "mcp", label: "Admin MCP", badge: meta.data?.tools.length },
           ]}
         />
       </PageHeader>
@@ -455,7 +459,7 @@ function ExplorerPage() {
                       size="xs"
                       onClick={() =>
                         setSql(
-                          `SELECT Timestamp, ServiceName, AppVersion, DistinctId, LogAttributes\nFROM telemetry.otel_logs\nWHERE Event = '${selectedEvent}' AND toDate(Timestamp) >= today() - 7 AND toDate(Timestamp) <= today()\nORDER BY Timestamp DESC\nLIMIT 50`,
+                          `SELECT Timestamp, ServiceName, AppVersion, DistinctId, LogAttributes\nFROM telemetry.otel_logs\nWHERE Event = '${selectedEvent.replace(/\\/g, "\\\\").replace(/'/g, "''")}' AND toDate(Timestamp) >= today() - 7 AND toDate(Timestamp) <= today()\nORDER BY Timestamp DESC\nLIMIT 50`,
                         )
                       }
                     >
