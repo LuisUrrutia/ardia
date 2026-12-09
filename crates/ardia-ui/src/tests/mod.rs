@@ -34,6 +34,7 @@ mod group_panel_typing;
 mod group_rename;
 mod hide_tabs_keys;
 mod history_page;
+mod extension_corners;
 mod host_data;
 mod hover_card_aim;
 mod hover_card_fade;
