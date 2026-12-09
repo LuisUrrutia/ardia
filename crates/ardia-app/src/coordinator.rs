@@ -1556,6 +1556,7 @@ impl AppCoordinator {
         if self.is_started() && !showing_windows {
             self.run_launch_tail();
             self.tend_readers();
+            self.sync_cli_active_tab();
             self.load_engine_history();
             self.watch_engine_downloads();
             self.load_engine_bookmarks();

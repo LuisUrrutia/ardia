@@ -72,7 +72,7 @@ pub struct ProgramControlBook {
     drags_ended: DragsEnded,
     statuses_applied: u64,
     last_status: Option<StatusShown>,
-    sent_active: Option<(ardia_engine::EngineTabId, i32)>,
+    sent_active: Option<ardia_engine::EngineTabId>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -512,15 +512,12 @@ impl ProgramControlBook {
         matches!(self.server_state.as_deref(), Some("on" | "starting"))
     }
 
-    pub fn active_to_send(
-        &mut self,
-        shown: Option<(ardia_engine::EngineTabId, i32)>,
-    ) -> Option<i32> {
+    pub fn active_changed(&mut self, shown: Option<ardia_engine::EngineTabId>) -> bool {
         if !self.serving() || self.sent_active == shown {
-            return None;
+            return false;
         }
         self.sent_active = shown;
-        Some(shown.map_or(-1, |(_, chrome_tab)| chrome_tab))
+        true
     }
 
     pub fn stopping_for_failure(&mut self) {
@@ -776,13 +773,15 @@ impl AppCoordinator {
                     .cloned()
             })
             .filter(|tab| self.internal_page_of(tab).is_none())
-            .and_then(|tab| self.engine_tab(&tab))
-            .and_then(|live| Some((live, engine.tab_info(live).ok()?.tab_id)));
-        let active = self.bridge.lock().program_control.active_to_send(shown);
-        if let Some(active) = active {
-            let args = json!({ "active": active });
-            drop(engine.call_service("ac_cli_control", "", &args.to_string()));
+            .and_then(|tab| self.engine_tab(&tab));
+        if !self.bridge.lock().program_control.active_changed(shown) {
+            return;
         }
+        let active = shown
+            .and_then(|live| engine.tab_info(live).ok())
+            .map_or(-1, |info| info.tab_id);
+        let args = json!({ "active": active });
+        drop(engine.call_service("ac_cli_control", "", &args.to_string()));
     }
 
     pub(crate) fn send_control(
