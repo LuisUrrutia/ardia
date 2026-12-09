@@ -2200,10 +2200,10 @@ pub fn strip_ring_width(setting: ardia_state::settings::SelectedTopApp) -> f32 {
 
 fn strip_glass_ring(c: &Chrome, tab: &Tab, outline: bool) -> Vec<AnyElement> {
     use crate::sidebar::pinned_grid::{
-        glass_ring, glass_selection, icon_theme, selected_tile_look, sized_glass_hue, top_app_look,
+        glass_ring, glass_selection, selected_tile_look, sized_glass_hue, top_app_look,
     };
     let setting = c.state.settings.shown_selected_top_app();
-    let theme = icon_theme(c, tab);
+    let theme = c.pinned_face(tab).theme;
     let look = glass_ring(
         glass_selection(top_app_look(selected_tile_look(theme, c), setting, c.p)),
         theme,

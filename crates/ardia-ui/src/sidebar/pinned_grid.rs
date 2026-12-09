@@ -453,7 +453,8 @@ fn tile(
     let glass = c.look.glass;
     let bare = row_look::closed_top_app(c.state, tab);
     let radius = sidebar::PINNED_TILE_RADIUS;
-    let theme = icon_theme(c, tab);
+    let face = c.pinned_face(tab);
+    let theme = face.theme;
     let selection = (active && !quiet && !joined).then(|| {
         let look = top_app_look(
             selected_tile_look(theme, c),
@@ -466,7 +467,7 @@ fn tile(
             look
         }
     });
-    let favicon = c.pinned_favicon(tab);
+    let favicon = face.favicon;
     let blurred_ring = c.state.settings.shown_selected_top_app() == SelectedTopApp::Ring
         && matches!(theme, IconTheme::Blur { .. });
     if blurred_ring && !active && !quiet {

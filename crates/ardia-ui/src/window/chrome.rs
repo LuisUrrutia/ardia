@@ -95,9 +95,16 @@ impl<'a> Chrome<'a> {
     }
 
     pub fn pinned_favicon(&self, tab: &Tab) -> Favicon {
-        crate::primitives::favicon::pinned_tab_favicon(
+        self.pinned_face(tab).favicon
+    }
+
+    pub fn pinned_face(&self, tab: &Tab) -> crate::primitives::favicon::PinnedFace {
+        crate::primitives::favicon::pinned_tab_face(
             tab,
-            self.unadjusted_favicon(tab),
+            crate::primitives::favicon::PinnedFace {
+                favicon: self.unadjusted_favicon(tab),
+                theme: crate::sidebar::pinned_grid::icon_theme(self, tab),
+            },
             self.favicon_appearance(),
             self.host.as_ref(),
         )
