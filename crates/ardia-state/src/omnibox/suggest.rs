@@ -703,10 +703,11 @@ fn segment_end(q: &str, c: &Candidate) -> Option<usize> {
     let typed = typed_end(&c.shown, q)?;
     let slash = typed + c.shown[typed..].find(['/', '?', '#'])?;
     let folder = &c.shown[..=slash];
+    let folder_path = &folder[host_len..];
     (folder.ends_with('/')
         && !folder.contains(['?', '#'])
-        && slash + 1 < c.shown.len()
-        && path.starts_with(&folder[host_len..]))
+        && path.len() > folder_path.len()
+        && path.starts_with(folder_path))
     .then_some(slash)
 }
 
@@ -1170,7 +1171,14 @@ pub fn build_suggestions(
         .collect();
     let target = inline.as_ref().map(|i| {
         let (text, url) = inline_target(&q, i.c);
-        let saved = segment_folder.filter(|_| segment_cut);
+        let saved = segment_cut
+            .then(|| {
+                segment_folder.or_else(|| {
+                    let page = &index.pages[*index.by_key.get(&page_key(&url))?];
+                    (page.url.trim_end_matches('/') == url.trim_end_matches('/')).then_some(page)
+                })
+            })
+            .flatten();
         (text, saved.map_or(url, |c| c.url.clone()))
     });
     let completion: String = target
@@ -2017,6 +2025,77 @@ mod tests {
         let result = build_suggestions("example.com/al", &index, &[], &options);
         assert_eq!(result.completion, "pha/");
         assert_eq!(via_of(&result), Some(SuggestionVia::PathSegment));
+    }
+
+    #[test]
+    fn a_path_ending_in_two_slashes_completes_one_segment() {
+        let result = suggest_in("example.com/do", &[("https://example.com/docs//", 5)]);
+        assert_eq!(result.completion, "cs/");
+        assert_eq!(first_url(&result), Some("https://example.com/docs/"));
+        assert_eq!(via_of(&result), Some(SuggestionVia::PathSegment));
+    }
+
+    #[test]
+    fn a_renamed_tab_on_a_folder_still_opens_the_saved_folder_page() {
+        let id = TabId::new("tab-1");
+        let tabs = [OpenTabRow {
+            id: &id,
+            url: "https://example.com/docs/#overview",
+            title: "Docs",
+            custom_title: Some("Guide"),
+            favicon: None,
+        }];
+        let result = suggest_in_with_tabs(
+            "example.com/do",
+            &[
+                ("https://example.com/docs", 10),
+                ("https://example.com/docs/intro", 5),
+            ],
+            &tabs,
+        );
+        assert_eq!(result.completion, "cs/");
+        assert_eq!(first_url(&result), Some("https://example.com/docs"));
+        assert!(
+            matches!(&result.items[1], Suggestion::Page { tab_id: Some(tab), .. } if *tab == id),
+            "{:?}",
+            result.items
+        );
+    }
+
+    #[test]
+    fn an_open_tab_on_a_completed_folder_is_offered_right_below_it() {
+        let id = TabId::new("tab-1");
+        let tabs = [OpenTabRow {
+            id: &id,
+            url: "https://example.com/docs/",
+            title: "Docs",
+            custom_title: None,
+            favicon: None,
+        }];
+        let result = suggest_in_with_tabs(
+            "example.com/do",
+            &[("https://example.com/docs/intro", 5)],
+            &tabs,
+        );
+        assert_eq!(result.completion, "cs/");
+        assert!(
+            matches!(
+                &result.items[0],
+                Suggestion::Page { url, tab_id: None, .. } if url == "https://example.com/docs/"
+            ),
+            "{:?}",
+            result.items
+        );
+        assert!(
+            matches!(&result.items[1], Suggestion::Page { tab_id: Some(tab), .. } if *tab == id),
+            "{:?}",
+            result.items
+        );
+        assert_eq!(via_of(&result), Some(SuggestionVia::PathSegment));
+        assert_eq!(
+            result.via_of(&result.items[1]),
+            Some(SuggestionVia::OpenTab)
+        );
     }
 
     #[test]
