@@ -118,6 +118,7 @@ pub struct EventJournal {
     inner: Mutex<Inner>,
     disk_tx: Mutex<Option<mpsc::Sender<DiskOp>>>,
     rewrite_dirty: Arc<AtomicBool>,
+    pending_wipes: Arc<Mutex<Vec<(PathBuf, String)>>>,
 }
 
 fn non_private_window(state: &BrowserState, window: &ardia_state::WindowId) -> bool {
@@ -190,6 +191,7 @@ impl EventJournal {
             }),
             disk_tx: Mutex::new(None),
             rewrite_dirty: Arc::new(AtomicBool::new(false)),
+            pending_wipes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -205,6 +207,7 @@ impl EventJournal {
             }),
             disk_tx: Mutex::new(None),
             rewrite_dirty: Arc::new(AtomicBool::new(false)),
+            pending_wipes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -213,12 +216,13 @@ impl EventJournal {
         if slot.is_none() {
             let (tx, rx) = mpsc::channel::<DiskOp>();
             let dirty = Arc::clone(&self.rewrite_dirty);
+            let pending_wipes = Arc::clone(&self.pending_wipes);
             if crate::counted::thread_under(
                 "ardia-plugin-journal",
                 crate::counted::token(),
                 move || {
                     while let Ok(op) = rx.recv() {
-                        run_disk_op(op, &dirty);
+                        run_disk_op(op, &dirty, &pending_wipes);
                     }
                 },
             )
@@ -230,7 +234,7 @@ impl EventJournal {
         if let Some(tx) = slot.as_ref() {
             let _ = tx.send(op);
         } else {
-            run_disk_op(op, &self.rewrite_dirty);
+            run_disk_op(op, &self.rewrite_dirty, &self.pending_wipes);
         }
     }
 
@@ -734,7 +738,37 @@ fn prepare_persist_batch(
     Some(DiskOp::Append { path, lines })
 }
 
-fn run_disk_op(op: DiskOp, rewrite_dirty: &AtomicBool) {
+fn retry_pending_wipes(pending_wipes: &Mutex<Vec<(PathBuf, String)>>) {
+    let queued = {
+        let mut guard = pending_wipes.lock();
+        if guard.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *guard)
+    };
+    let mut remaining = Vec::new();
+    for (data_dir, profile) in queued {
+        let (_, complete) = super::host::storage::wipe_profile_storage(&data_dir, &profile);
+        if !complete {
+            remaining.push((data_dir, profile));
+        }
+    }
+    if !remaining.is_empty() {
+        let mut guard = pending_wipes.lock();
+        for item in remaining {
+            if !guard.contains(&item) {
+                guard.push(item);
+            }
+        }
+    }
+}
+
+fn run_disk_op(
+    op: DiskOp,
+    rewrite_dirty: &AtomicBool,
+    pending_wipes: &Mutex<Vec<(PathBuf, String)>>,
+) {
+    retry_pending_wipes(pending_wipes);
     match op {
         DiskOp::Append { path, lines } => {
             if let Some(parent) = path.parent() {
@@ -793,7 +827,14 @@ fn run_disk_op(op: DiskOp, rewrite_dirty: &AtomicBool) {
             }
         }
         DiskOp::WipeProfile { data_dir, profile } => {
-            super::host::storage::wipe_profile_storage(&data_dir, &profile);
+            let (_, complete) = super::host::storage::wipe_profile_storage(&data_dir, &profile);
+            if !complete {
+                let item = (data_dir, profile);
+                let mut guard = pending_wipes.lock();
+                if !guard.contains(&item) {
+                    guard.push(item);
+                }
+            }
         }
         DiskOp::Flush(done) => {
             let _ = done.send(());
@@ -1393,5 +1434,31 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["seq"], json!(1));
         assert_eq!(events[1]["seq"], json!(2));
+    }
+
+    #[test]
+    fn failed_profile_storage_wipe_stays_pending_and_retries_on_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage_root = dir.path().join(super::super::host::storage::STORAGE_FOLDER);
+        std::fs::write(&storage_root, b"blocking-file").unwrap();
+
+        let journal = EventJournal::open(dir.path(), true);
+        journal.enqueue_wipe_profile(dir.path().to_path_buf(), "work".into());
+        assert_eq!(
+            journal.pending_wipes.lock().as_slice(),
+            &[(dir.path().to_path_buf(), "work".to_owned())]
+        );
+
+        std::fs::remove_file(&storage_root).unwrap();
+        let profile_dir = storage_root
+            .join("alpha")
+            .join(super::super::host::storage::PROFILES_FOLDER)
+            .join("work");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(profile_dir.join("kv.json"), "{}").unwrap();
+
+        journal.flush();
+        assert!(!profile_dir.exists());
+        assert!(journal.pending_wipes.lock().is_empty());
     }
 }

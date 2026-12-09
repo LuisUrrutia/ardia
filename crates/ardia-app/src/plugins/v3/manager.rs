@@ -103,6 +103,7 @@ pub struct Manager {
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     journal: Arc<super::event_journal::EventJournal>,
     journal_watch: Mutex<Option<super::env::Guard>>,
+    profile_gate: Arc<host::storage::ProfileStoreGate>,
     cdp_routes: Arc<host::cdp::Routes>,
     pillar_shared: Arc<pillars::Shared>,
     safe_mode: Mutex<Option<super::safe_mode::SafeModeReason>>,
@@ -167,6 +168,7 @@ impl Manager {
             folder_watch: Mutex::new(None),
             journal,
             journal_watch: Mutex::new(None),
+            profile_gate: Arc::default(),
             cdp_routes: Arc::default(),
             pillar_shared,
             safe_mode: Mutex::new(None),
@@ -267,15 +269,17 @@ impl Manager {
     }
 
     fn drop_profile_stores(&self, profile: &str) {
-        let running: Vec<Arc<PluginCtx>> = self
-            .plugins
-            .lock()
-            .values()
-            .filter_map(|entry| entry.running.as_ref().map(|r| Arc::clone(&r.ctx)))
-            .collect();
-        for ctx in running {
-            ctx.stores.drop_profile(profile);
-        }
+        self.profile_gate.revoke_with(profile, || {
+            let running: Vec<Arc<PluginCtx>> = self
+                .plugins
+                .lock()
+                .values()
+                .filter_map(|entry| entry.running.as_ref().map(|r| Arc::clone(&r.ctx)))
+                .collect();
+            for ctx in running {
+                ctx.stores.invalidate_profile_locked(profile);
+            }
+        });
     }
 
     pub(super) fn start_journal_watch(self: &Arc<Self>) {
@@ -491,6 +495,7 @@ impl Manager {
             theme: Arc::clone(&self.theme),
             cdp_routes: Arc::clone(&self.cdp_routes),
             journal: Arc::clone(&self.journal),
+            profile_gate: Arc::clone(&self.profile_gate),
         });
         let pillars = if pillars::wanted(&manifest) {
             match Pillars::new(&ctx, &self.pillar_shared) {
@@ -735,7 +740,7 @@ pub(super) fn image_policy(ctx: &PluginCtx) -> ardia_shell::ImagePolicy {
             };
             std::fs::metadata(&real).is_ok_and(|meta| {
                 meta.is_file()
-                    && meta.len() <= ardia_shell::materialize::MAX_INLINE_IMAGE_BYTES as u64
+                    && meta.len() <= ardia_shell::materialize::MAX_LOCAL_IMAGE_BYTES as u64
             })
         }
     })

@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use ardia_shell::{HostModule, Signature};
 use parking_lot::Mutex;
@@ -33,22 +33,42 @@ pub fn storage_dir(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join(STORAGE_FOLDER).join(id)
 }
 
-pub fn wipe_profile_storage(data_dir: &Path, profile_id: &str) -> usize {
+pub fn wipe_profile_storage(data_dir: &Path, profile_id: &str) -> (usize, bool) {
     if !valid_profile_segment(profile_id) {
-        return 0;
+        return (0, true);
     }
     let root = data_dir.join(STORAGE_FOLDER);
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return 0;
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (0, true),
+        Err(_) => return (0, false),
     };
     let mut wiped = 0;
-    for entry in entries.flatten() {
+    let mut complete = true;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
         let target = entry.path().join(PROFILES_FOLDER).join(profile_id);
-        if target.exists() && std::fs::remove_dir_all(&target).is_ok() {
-            wiped += 1;
+        match std::fs::remove_dir_all(&target) {
+            Ok(()) => wiped += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => complete = false,
         }
     }
-    wiped
+    (wiped, complete)
+}
+
+fn profile_key(profile: &str) -> String {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        profile.to_ascii_lowercase()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        profile.to_owned()
+    }
 }
 
 fn valid_profile_segment(profile: &str) -> bool {
@@ -237,49 +257,72 @@ impl KvStore {
     }
 }
 
+#[derive(Default)]
+pub struct ProfileStoreGate {
+    revoked_profiles: Mutex<HashSet<String>>,
+    profile_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+}
+
+impl ProfileStoreGate {
+    pub fn lock_for(&self, profile: &str) -> Arc<Mutex<()>> {
+        let key = profile_key(profile);
+        let mut locks = self.profile_locks.lock();
+        if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if locks.len() >= 64 {
+            locks.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let created = Arc::new(Mutex::new(()));
+        locks.insert(key, Arc::downgrade(&created));
+        created
+    }
+
+    pub fn is_revoked(&self, profile: &str) -> bool {
+        self.revoked_profiles.lock().contains(&profile_key(profile))
+    }
+
+    pub fn revoke_with(&self, profile: &str, invalidate: impl FnOnce()) {
+        if !valid_profile_segment(profile) {
+            return;
+        }
+        let lock = self.lock_for(profile);
+        let _guard = lock.lock();
+        self.revoked_profiles.lock().insert(profile_key(profile));
+        invalidate();
+    }
+}
+
 pub struct ScopedStores {
     base: PathBuf,
     stores: Mutex<HashMap<Option<String>, Arc<KvStore>>>,
-    revoked_profiles: Mutex<std::collections::HashSet<String>>,
-    profile_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    gate: Arc<ProfileStoreGate>,
 }
 
 impl ScopedStores {
     pub fn new(base: PathBuf) -> Self {
+        Self::with_gate(base, Arc::new(ProfileStoreGate::default()))
+    }
+
+    pub fn with_gate(base: PathBuf, gate: Arc<ProfileStoreGate>) -> Self {
         Self {
             base,
             stores: Mutex::new(HashMap::new()),
-            revoked_profiles: Mutex::new(std::collections::HashSet::new()),
-            profile_locks: Mutex::new(HashMap::new()),
+            gate,
         }
-    }
-
-    fn profile_lock(&self, profile: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.profile_locks.lock();
-        Arc::clone(
-            locks
-                .entry(profile.to_owned())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
     }
 
     pub fn drop_profile(&self, profile: &str) {
-        let lock = self.profile_lock(profile);
-        let _guard = lock.lock();
-        self.revoked_profiles.lock().insert(profile.to_owned());
-        let removed = self.stores.lock().remove(&Some(profile.to_owned()));
+        self.gate.revoke_with(profile, || {
+            self.invalidate_profile_locked(profile);
+        });
+    }
+
+    pub fn invalidate_profile_locked(&self, profile: &str) {
+        let removed = self.stores.lock().remove(&Some(profile_key(profile)));
         if let Some(store) = removed {
             store.invalidate();
         }
-    }
-
-    fn ensure_active(&self, profile: Option<&str>) -> Result<(), String> {
-        if let Some(profile) = profile
-            && self.revoked_profiles.lock().contains(profile)
-        {
-            return Err("that profile was deleted".into());
-        }
-        Ok(())
     }
 
     fn with_profile_lock<T>(
@@ -288,35 +331,54 @@ impl ScopedStores {
         run: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         if let Some(profile) = profile {
-            let lock = self.profile_lock(profile);
+            if !valid_profile_segment(profile) {
+                return Err("profile must be a plain profile id".into());
+            }
+            let lock = self.gate.lock_for(profile);
             let _guard = lock.lock();
-            self.ensure_active(Some(profile))?;
+            if self.gate.is_revoked(profile) {
+                return Err("that profile was deleted".into());
+            }
             run()
         } else {
             run()
         }
     }
 
-    fn store(&self, profile: Option<&str>) -> Result<Arc<KvStore>, String> {
+    fn store_locked(&self, profile: Option<&str>) -> Result<Arc<KvStore>, String> {
+        let dir = scope_dir(&self.base, profile)?;
+        let key = profile.map(profile_key);
+        let mut stores = self.stores.lock();
+        Ok(Arc::clone(
+            stores
+                .entry(key)
+                .or_insert_with(|| Arc::new(KvStore::new(&dir))),
+        ))
+    }
+
+    fn with_store<T>(
+        &self,
+        profile: Option<&str>,
+        run: impl FnOnce(&KvStore) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.with_profile_lock(profile, || {
-            let dir = scope_dir(&self.base, profile)?;
-            let key = profile.map(str::to_owned);
-            let mut stores = self.stores.lock();
-            Ok(Arc::clone(
-                stores
-                    .entry(key)
-                    .or_insert_with(|| Arc::new(KvStore::new(&dir))),
-            ))
+            let store = self.store_locked(profile)?;
+            run(&store)
         })
+    }
+
+    #[cfg(test)]
+    fn store(&self, profile: Option<&str>) -> Result<Arc<KvStore>, String> {
+        self.with_profile_lock(profile, || self.store_locked(profile))
     }
 }
 
-fn profile_option(args: &[Value], index: usize) -> Option<String> {
-    options_arg(args, index)
-        .get("profile")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+fn profile_option(args: &[Value], index: usize) -> Result<Option<String>, String> {
+    match options_arg(args, index).get("profile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if valid_profile_segment(value) => Ok(Some(value.clone())),
+        Some(_) => Err("profile must be a plain profile id".into()),
+    }
 }
 
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
@@ -348,9 +410,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 let stores = Arc::clone(&get_stores);
                 get_ctx.io(responder, move |_| {
-                    let profile = profile_option(&args, 1);
-                    let store = stores.store(profile.as_deref())?;
-                    Ok(store.get(&text_arg(&args, 0, "key")?))
+                    let key = text_arg(&args, 0, "key")?;
+                    let profile = profile_option(&args, 1)?;
+                    stores.with_store(profile.as_deref(), |store| Ok(store.get(&key)))
                 });
             },
         )
@@ -365,10 +427,12 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 let stores = Arc::clone(&set_stores);
                 set_ctx.io(responder, move |_| {
                     let key = text_arg(&args, 0, "key")?;
-                    let profile = profile_option(&args, 2);
-                    let store = stores.store(profile.as_deref())?;
-                    store.set(&key, args.get(1).cloned().unwrap_or(Value::Null))?;
-                    Ok(Value::Null)
+                    let profile = profile_option(&args, 2)?;
+                    let value = args.get(1).cloned().unwrap_or(Value::Null);
+                    stores.with_store(profile.as_deref(), |store| {
+                        store.set(&key, value)?;
+                        Ok(Value::Null)
+                    })
                 });
             },
         )
@@ -381,9 +445,11 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 let stores = Arc::clone(&delete_stores);
                 delete_ctx.io(responder, move |_| {
-                    let profile = profile_option(&args, 1);
-                    let store = stores.store(profile.as_deref())?;
-                    Ok(Value::Bool(store.delete(&text_arg(&args, 0, "key")?)?))
+                    let key = text_arg(&args, 0, "key")?;
+                    let profile = profile_option(&args, 1)?;
+                    stores.with_store(profile.as_deref(), |store| {
+                        Ok(Value::Bool(store.delete(&key)?))
+                    })
                 });
             },
         )
@@ -395,11 +461,12 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 let stores = Arc::clone(&keys_stores);
                 keys_ctx.io(responder, move |_| {
-                    let profile = profile_option(&args, 0);
-                    let store = stores.store(profile.as_deref())?;
-                    Ok(Value::Array(
-                        store.keys().into_iter().map(Value::String).collect(),
-                    ))
+                    let profile = profile_option(&args, 0)?;
+                    stores.with_store(profile.as_deref(), |store| {
+                        Ok(Value::Array(
+                            store.keys().into_iter().map(Value::String).collect(),
+                        ))
+                    })
                 });
             },
         )
@@ -411,9 +478,10 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 let stores = Arc::clone(&clear_stores);
                 clear_ctx.io(responder, move |_| {
-                    let profile = profile_option(&args, 0);
-                    let store = stores.store(profile.as_deref())?;
-                    store.clear().map(|()| Value::Null)
+                    let profile = profile_option(&args, 0)?;
+                    stores.with_store(profile.as_deref(), |store| {
+                        store.clear().map(|()| Value::Null)
+                    })
                 });
             },
         )
@@ -426,7 +494,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 read_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
-                    let profile = profile_option(&args, 1);
+                    let profile = profile_option(&args, 1)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
@@ -458,7 +526,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 write_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
-                    let profile = profile_option(&args, 2);
+                    let profile = profile_option(&args, 2)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
@@ -488,7 +556,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 append_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
-                    let profile = profile_option(&args, 2);
+                    let profile = profile_option(&args, 2)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
@@ -513,7 +581,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("string[]"),
             move |args, responder| {
                 list_files_ctx.io(responder, move |ctx| {
-                    let profile = profile_option(&args, 0);
+                    let profile = profile_option(&args, 0)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let dir =
                             scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
@@ -545,7 +613,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 remove_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
-                    let profile = profile_option(&args, 1);
+                    let profile = profile_option(&args, 1)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
@@ -566,7 +634,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .opt_param("options", "{ profile?: string }")
                 .returns("string"),
             move |args| {
-                let profile = profile_option(&args, 0);
+                let profile = profile_option(&args, 0)?;
                 path_ctx.stores.with_profile_lock(profile.as_deref(), || {
                     let dir = scope_dir(&path_ctx.storage_dir, profile.as_deref())?;
                     Ok(json!(dir.to_string_lossy()))
@@ -630,16 +698,17 @@ mod tests {
             std::fs::create_dir_all(path).unwrap();
             std::fs::write(path.join("kv.json"), "{}").unwrap();
         }
-        assert_eq!(wipe_profile_storage(dir.path(), "work"), 2);
+        assert_eq!(wipe_profile_storage(dir.path(), "work"), (2, true));
         assert!(!p1.exists() && !p2.exists());
         assert!(kept.exists());
-        assert_eq!(wipe_profile_storage(dir.path(), "../escape"), 0);
+        assert_eq!(wipe_profile_storage(dir.path(), "../escape"), (0, true));
     }
 
     #[test]
     fn drop_profile_invalidates_loaded_store_and_temp_paths_never_collide() {
         let dir = tempfile::tempdir().unwrap();
-        let stores = ScopedStores::new(dir.path().to_path_buf());
+        let gate = Arc::new(ProfileStoreGate::default());
+        let stores = ScopedStores::with_gate(dir.path().to_path_buf(), Arc::clone(&gate));
         let store = stores.store(Some("work")).unwrap();
         store.set("secret", json!("value")).unwrap();
         assert_eq!(store.get("secret"), json!("value"));
@@ -648,6 +717,24 @@ mod tests {
         assert!(store.set("resurrect", json!("nope")).is_err());
         assert!(stores.store(Some("work")).is_err());
         assert!(stores.with_profile_lock(Some("work"), || Ok(())).is_err());
+
+        let reloaded = ScopedStores::with_gate(dir.path().to_path_buf(), Arc::clone(&gate));
+        assert!(reloaded.store(Some("work")).is_err());
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert!(reloaded.store(Some("Work")).is_err());
+
+        assert!(
+            reloaded
+                .with_profile_lock(Some("../escape"), || Ok(()))
+                .is_err()
+        );
+        assert!(profile_option(&[json!({ "profile": "" })], 0).is_err());
+        assert!(profile_option(&[json!({ "profile": 42 })], 0).is_err());
+        assert_eq!(profile_option(&[json!({})], 0).unwrap(), None);
+        assert_eq!(
+            profile_option(&[json!({ "profile": "work" })], 0).unwrap(),
+            Some("work".into())
+        );
 
         let report_tmp = resolve_storage_file(dir.path(), None, "report.tmp").unwrap();
         let report_json = resolve_storage_file(dir.path(), None, "report.json").unwrap();

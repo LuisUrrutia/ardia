@@ -105,10 +105,11 @@ Styles.
   `cancelAnimationFrame`, and `performance.now()` are built into the JS runtime and wake the worker
   thread cleanly without polling when idle.
 - `<img src="..." />` accepts bundled relative paths, `data:<mime>;base64,...` inline images up to
-  16 MiB (`image/png`, `image/jpeg`, `image/jpg`, `image/webp`, `image/gif`, `image/svg+xml`,
+  4 MiB (`image/png`, `image/jpeg`, `image/jpg`, `image/webp`, `image/gif`, `image/svg+xml`,
   `image/bmp`, `image/x-icon`, `image/vnd.microsoft.icon`, `image/ico`), `http(s)://` URLs (gated
-  by `capabilities.net` and any declared host allow-list), and `file://` / local paths (gated by
-  `capabilities.fs` or `ardiaData` and the protected-path guard).
+  by `capabilities.net` and any declared host allow-list, bounded to 16 MiB with same-host
+  redirects only), and `file://` / local paths (gated by `capabilities.fs` or `ardiaData` and the
+  protected-path guard, regular files up to 16 MiB).
 - Standard native widgets in `ardia/widgets`: `TextInput`, `LiquidGlass`, `VirtualList`, `Markdown`,
   `TabViewport`, `NativeSlot`, `DockArea`, `WebView`, `Canvas`, `Favicon`, `Modal`, and `Animated`.
 - `<Animated>` interpolates `x`, `y`, `width`, `height`, `opacity`, and `radius` (`linear`,

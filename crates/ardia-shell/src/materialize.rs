@@ -342,7 +342,8 @@ fn path_id(path: &str) -> ElementId {
 
 pub const MAX_ASSET_PATH_BYTES: usize = 1024;
 pub const MAX_IMAGE_URI_BYTES: usize = 8 * 1024;
-pub const MAX_INLINE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_LOCAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn is_asset_path(path: &str) -> bool {
     !path.is_empty()

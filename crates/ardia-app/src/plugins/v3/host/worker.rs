@@ -39,6 +39,16 @@ impl Worker {
 struct Book {
     live: HashMap<u64, Worker>,
     starting: usize,
+    stopping: usize,
+}
+
+struct StoppingGuard<'a>(&'a Mutex<Book>);
+
+impl Drop for StoppingGuard<'_> {
+    fn drop(&mut self) {
+        let mut book = self.0.lock();
+        book.stopping = book.stopping.saturating_sub(1);
+    }
 }
 
 #[derive(Default)]
@@ -50,7 +60,7 @@ struct Workers {
 impl Workers {
     fn reserve(&self) -> bool {
         let mut book = self.book.lock();
-        if book.live.len() + book.starting >= MAX_WORKERS {
+        if book.live.len() + book.starting + book.stopping >= MAX_WORKERS {
             return false;
         }
         book.starting += 1;
@@ -66,6 +76,7 @@ impl Workers {
         book.starting = book.starting.saturating_sub(1);
         let (id, worker) = started?;
         if !alive() {
+            book.stopping += 1;
             return Some(worker);
         }
         book.live.insert(id, worker);
@@ -73,9 +84,17 @@ impl Workers {
     }
 
     fn stop(&self, id: u64) -> bool {
-        let worker = self.book.lock().live.remove(&id);
+        let worker = {
+            let mut book = self.book.lock();
+            let removed = book.live.remove(&id);
+            if removed.is_some() {
+                book.stopping += 1;
+            }
+            removed
+        };
         match worker {
             Some(worker) => {
+                let _guard = StoppingGuard(&self.book);
                 worker.shutdown();
                 true
             }
@@ -84,14 +103,14 @@ impl Workers {
     }
 
     fn stop_all(&self) {
-        let all: Vec<Worker> = self
-            .book
-            .lock()
-            .live
-            .drain()
-            .map(|(_, worker)| worker)
-            .collect();
+        let all: Vec<Worker> = {
+            let mut book = self.book.lock();
+            let all: Vec<Worker> = book.live.drain().map(|(_, worker)| worker).collect();
+            book.stopping += all.len();
+            all
+        };
         for worker in all {
+            let _guard = StoppingGuard(&self.book);
             worker.shutdown();
         }
     }
@@ -201,6 +220,7 @@ fn start(ctx: &Arc<PluginCtx>, workers: &Arc<Workers>, args: &[Value]) -> Result
         }
     };
     if let Some(refused) = workers.settle(Some((id, worker)), || ctx.alive()) {
+        let _guard = StoppingGuard(&workers.book);
         refused.shutdown();
         return Err(STOPPED.into());
     }
@@ -280,5 +300,19 @@ mod tests {
         assert!(workers.settle(None, || true).is_none());
         assert!(workers.reserve(), "a failed start frees its slot");
         assert_eq!(workers.book.lock().starting, MAX_WORKERS);
+    }
+
+    #[test]
+    fn stopping_workers_hold_their_slot_until_shutdown_completes() {
+        let workers = Workers::default();
+        workers.book.lock().stopping = MAX_WORKERS;
+        assert!(
+            !workers.reserve(),
+            "workers still shutting down count against the cap"
+        );
+        {
+            let _guard = StoppingGuard(&workers.book);
+        }
+        assert!(workers.reserve(), "finished shutdown releases its slot");
     }
 }

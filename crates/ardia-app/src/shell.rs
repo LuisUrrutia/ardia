@@ -1331,6 +1331,7 @@ const MAX_GPUI_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GPUI_IMAGE_DIM: u32 = 8192;
 const MAX_GPUI_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT_GPUI_HTTP: usize = 16;
+const MAX_GPUI_IMAGE_REDIRECTS: usize = 5;
 
 struct ImageFetchSlot(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -1392,22 +1393,125 @@ fn check_decoded_image_dimensions(bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn validate_redirect_target(
+    current: &http_client::Url,
+    initial_host: &str,
+    location: &str,
+) -> anyhow::Result<http_client::Url> {
+    let next = current
+        .join(location)
+        .map_err(|error| anyhow::anyhow!("invalid image redirect target: {error}"))?;
+    if !matches!(next.scheme(), "http" | "https") {
+        anyhow::bail!("unsupported image redirect scheme");
+    }
+    if current.scheme() == "https" && next.scheme() == "http" {
+        anyhow::bail!("image redirect downgrade refused");
+    }
+    let next_host = next
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("image redirect missing host"))?;
+    if !next_host.eq_ignore_ascii_case(initial_host) {
+        anyhow::bail!("cross-host image redirect refused");
+    }
+    let port_allowed = next.port() == current.port()
+        || (current.scheme() == "http"
+            && next.scheme() == "https"
+            && current.port().is_none()
+            && next.port().is_none());
+    if !port_allowed {
+        anyhow::bail!("cross-port image redirect refused");
+    }
+    Ok(next)
+}
+
 impl http_client::HttpClient for BoundedImageHttpClient {
     fn send(
         &self,
-        req: http_client::Request<http_client::AsyncBody>,
+        mut req: http_client::Request<http_client::AsyncBody>,
     ) -> futures::future::BoxFuture<
         'static,
         anyhow::Result<http_client::Response<http_client::AsyncBody>>,
     > {
         use futures::{AsyncReadExt as _, FutureExt as _};
+        use http_client::{HttpRequestExt as _, RedirectPolicy};
 
         let slot = self.claim_slot();
         let inner = Arc::clone(&self.inner);
         let max_bytes = self.max_bytes;
+        let requested_policy = req
+            .extensions()
+            .get::<RedirectPolicy>()
+            .cloned()
+            .unwrap_or(RedirectPolicy::NoFollow);
+        req.extensions_mut().insert(RedirectPolicy::NoFollow);
+        let max_hops = match requested_policy {
+            RedirectPolicy::NoFollow => 0,
+            RedirectPolicy::FollowLimit(limit) => (limit as usize).min(MAX_GPUI_IMAGE_REDIRECTS),
+            RedirectPolicy::FollowAll => MAX_GPUI_IMAGE_REDIRECTS,
+        };
+        let timeout = req
+            .extensions()
+            .get::<http_client::RequestTimeout>()
+            .copied();
+        let original_headers = req.headers().clone();
+        let mut method = req.method().clone();
+        let initial_uri = req.uri().to_string();
         async move {
             let _slot = slot?;
-            let response = inner.send(req).await?;
+            let mut current_url = http_client::Url::parse(&initial_uri)
+                .map_err(|error| anyhow::anyhow!("invalid image url: {error}"))?;
+            if !matches!(current_url.scheme(), "http" | "https") {
+                anyhow::bail!("unsupported image url scheme");
+            }
+            let initial_host = current_url
+                .host_str()
+                .ok_or_else(|| anyhow::anyhow!("image url missing host"))?
+                .to_ascii_lowercase();
+            let mut current_req = req;
+            let response = {
+                let mut hop = 0usize;
+                loop {
+                    let response = inner.send(current_req).await?;
+                    let status = response.status();
+                    let location = response
+                        .headers()
+                        .get(http_client::http::header::LOCATION)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    if status.is_redirection()
+                        && let Some(location) = location
+                    {
+                        if max_hops == 0 {
+                            break response;
+                        }
+                        if hop >= max_hops {
+                            anyhow::bail!("too many image redirects");
+                        }
+                        let next_url =
+                            validate_redirect_target(&current_url, &initial_host, &location)?;
+                        if matches!(status.as_u16(), 301..=303) {
+                            method = http_client::Method::GET;
+                        }
+                        let mut builder = http_client::Request::builder()
+                            .method(method.clone())
+                            .uri(next_url.as_str())
+                            .follow_redirects(RedirectPolicy::NoFollow);
+                        if let Some(timeout) = timeout {
+                            builder = builder.timeout(timeout.0);
+                        }
+                        if let Some(headers) = builder.headers_mut() {
+                            for (name, value) in &original_headers {
+                                headers.append(name.clone(), value.clone());
+                            }
+                        }
+                        current_req = builder.body(http_client::AsyncBody::empty())?;
+                        current_url = next_url;
+                        hop += 1;
+                        continue;
+                    }
+                    break response;
+                }
+            };
             if let Some(len) = response
                 .headers()
                 .get(http_client::http::header::CONTENT_LENGTH)
@@ -3106,7 +3210,7 @@ mod tests {
 
         let limited = BoundedImageHttpClient {
             inner: Arc::new(StubClient {
-                body: tiny_png,
+                body: tiny_png.clone(),
                 content_length: None,
             }),
             in_flight: Arc::new(AtomicUsize::new(1)),
@@ -3117,5 +3221,78 @@ mod tests {
             .body(AsyncBody::empty())
             .unwrap();
         assert!(futures::executor::block_on(limited.send(req)).is_err());
+
+        struct RedirectStub {
+            location: String,
+            body: Vec<u8>,
+        }
+
+        impl HttpClient for RedirectStub {
+            fn send(
+                &self,
+                req: Request<AsyncBody>,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<Response<AsyncBody>>>
+            {
+                let uri = req.uri().to_string();
+                let location = self.location.clone();
+                let body = self.body.clone();
+                async move {
+                    if uri.ends_with("/start") {
+                        Ok(Response::builder()
+                            .status(302)
+                            .header("location", location)
+                            .body(AsyncBody::empty())?)
+                    } else {
+                        Ok(Response::builder()
+                            .status(200)
+                            .body(AsyncBody::from(body))?)
+                    }
+                }
+                .boxed()
+            }
+
+            fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&http_client::Url> {
+                None
+            }
+        }
+
+        use http_client::{HttpRequestExt as _, RedirectPolicy};
+        let cross_host = BoundedImageHttpClient::with_limits(
+            Arc::new(RedirectStub {
+                location: "https://evil.example/pixel.png".into(),
+                body: tiny_png.clone(),
+            }),
+            4,
+            1024,
+        );
+        let req = Request::builder()
+            .uri("https://cdn.example/start")
+            .follow_redirects(RedirectPolicy::FollowAll)
+            .body(AsyncBody::empty())
+            .unwrap();
+        let err = futures::executor::block_on(cross_host.send(req))
+            .err()
+            .expect("cross-host redirect must fail");
+        assert!(err.to_string().contains("cross-host"), "{err}");
+
+        let same_host = BoundedImageHttpClient::with_limits(
+            Arc::new(RedirectStub {
+                location: "/final.png".into(),
+                body: tiny_png,
+            }),
+            4,
+            1024,
+        );
+        let req = Request::builder()
+            .uri("https://cdn.example/start")
+            .follow_redirects(RedirectPolicy::FollowAll)
+            .body(AsyncBody::empty())
+            .unwrap();
+        let ok = futures::executor::block_on(same_host.send(req)).unwrap();
+        assert_eq!(ok.status(), 200);
     }
 }

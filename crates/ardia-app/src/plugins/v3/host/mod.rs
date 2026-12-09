@@ -115,6 +115,7 @@ pub struct PluginCtx {
     pub cdp_routes: Arc<cdp::Routes>,
     pub processes: Arc<super::inspector::ProcessLedger>,
     pub next_process_id: Arc<AtomicU64>,
+    pub running_processes: Arc<AtomicUsize>,
     pub audit: Arc<super::inspector::AccessAudit>,
     pub journal: Arc<super::event_journal::EventJournal>,
     pub stores: Arc<storage::ScopedStores>,
@@ -136,11 +137,15 @@ pub struct CtxParts {
     pub theme: Arc<RwLock<ThemeInfo>>,
     pub cdp_routes: Arc<cdp::Routes>,
     pub journal: Arc<super::event_journal::EventJournal>,
+    pub profile_gate: Arc<storage::ProfileStoreGate>,
 }
 
 impl PluginCtx {
     pub fn new(parts: CtxParts) -> Arc<PluginCtx> {
-        let stores = Arc::new(storage::ScopedStores::new(parts.storage_dir.clone()));
+        let stores = Arc::new(storage::ScopedStores::with_gate(
+            parts.storage_dir.clone(),
+            parts.profile_gate,
+        ));
         Arc::new(PluginCtx {
             id: parts.id,
             runtime_token: RUNTIMES.fetch_add(1, Ordering::AcqRel) + 1,
@@ -158,6 +163,7 @@ impl PluginCtx {
             cdp_routes: parts.cdp_routes,
             processes: Arc::default(),
             next_process_id: Arc::new(AtomicU64::new(0)),
+            running_processes: Arc::new(AtomicUsize::new(0)),
             audit: Arc::default(),
             journal: parts.journal,
             stores,
@@ -185,6 +191,7 @@ impl PluginCtx {
             cdp_routes: Arc::clone(&self.cdp_routes),
             processes: Arc::clone(&self.processes),
             next_process_id: Arc::clone(&self.next_process_id),
+            running_processes: Arc::clone(&self.running_processes),
             audit: Arc::clone(&self.audit),
             journal: Arc::clone(&self.journal),
             stores: Arc::clone(&self.stores),

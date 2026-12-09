@@ -176,7 +176,7 @@ fn window_visible(state: &BrowserState, window: &WindowId, private_windows: bool
     })
 }
 
-pub fn tab_info(state: &BrowserState, tab: &TabId) -> Option<TabInfo> {
+fn tab_info_with_order(state: &BrowserState, tab: &TabId, order: Option<usize>) -> Option<TabInfo> {
     let found = state.tab(tab.as_str())?;
     let profile_name = state
         .profile(found.profile_id.as_str())
@@ -187,9 +187,6 @@ pub fn tab_info(state: &BrowserState, tab: &TabId) -> Option<TabInfo> {
         Some(TabPin::Row) => Some("row"),
         None => None,
     };
-    let order = state
-        .window(found.window_id.as_str())
-        .and_then(|window| window.tab_ids.iter().position(|id| id == &found.id));
     Some(TabInfo {
         id: found.id.to_string(),
         window: found.window_id.to_string(),
@@ -222,6 +219,14 @@ pub fn tab_info(state: &BrowserState, tab: &TabId) -> Option<TabInfo> {
     })
 }
 
+pub fn tab_info(state: &BrowserState, tab: &TabId) -> Option<TabInfo> {
+    let found = state.tab(tab.as_str())?;
+    let order = state
+        .window(found.window_id.as_str())
+        .and_then(|window| window.tab_ids.iter().position(|id| id == &found.id));
+    tab_info_with_order(state, tab, order)
+}
+
 pub fn focused_window(state: &BrowserState, private_windows: bool) -> Option<WindowId> {
     state
         .focus_order
@@ -238,11 +243,19 @@ pub fn active_tab(state: &BrowserState, private_windows: bool) -> Option<TabInfo
 }
 
 pub fn visible_tabs(state: &BrowserState, private_windows: bool) -> HashMap<String, TabInfo> {
+    let mut positions: HashMap<&TabId, usize> = HashMap::new();
+    for window in state.windows.values() {
+        if window_visible(state, &window.id, private_windows) {
+            for (index, tab_id) in window.tab_ids.iter().enumerate() {
+                positions.insert(tab_id, index);
+            }
+        }
+    }
     state
         .tabs
         .values()
         .filter(|tab| window_visible(state, &tab.window_id, private_windows))
-        .filter_map(|tab| tab_info(state, &tab.id))
+        .filter_map(|tab| tab_info_with_order(state, &tab.id, positions.get(&tab.id).copied()))
         .map(|info| (info.id.clone(), info))
         .collect()
 }
@@ -694,7 +707,7 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
             Signature::new()
                 .param(
                     "options",
-                    "{ windowId?: string; profile?: string; closeOthers?: boolean; tabs: Array<{ url: string; pin?: \"tile\" | \"row\" | boolean; active?: boolean }> }",
+                    "{ windowId?: string; profile?: string; closeOthers?: boolean; tabs: Array<{ url: string; pin?: \"tile\" | \"row\" | boolean; pinKind?: \"tile\" | \"row\" | null; homeUrl?: string | null; profile?: string; active?: boolean }> }",
                 )
                 .returns("{ tabIds: string[] }"),
             move |args, responder| {
@@ -745,7 +758,22 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                         } else {
                             plugin_openable_url(raw_url)?
                         };
-                        let pin = parse_pin(entry.get("pin"));
+                        let pin = parse_pin(entry.get("pin").or_else(|| entry.get("pinKind")));
+                        let home_url = match entry
+                            .get("homeUrl")
+                            .and_then(Value::as_str)
+                            .filter(|raw| !raw.is_empty())
+                        {
+                            Some(raw) if pin.is_some() => {
+                                let checked = if ctx.manifest.capabilities.browser {
+                                    plugin_browser_url(raw)?
+                                } else {
+                                    plugin_openable_url(raw)?
+                                };
+                                Some(checked)
+                            }
+                            _ => None,
+                        };
                         let profile = checked_profile(
                             entry.get("profile").and_then(Value::as_str),
                             ctx.effective.private_windows,
@@ -762,6 +790,12 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                             },
                         })?;
                         if let Some(tab) = tab {
+                            if let Some(home_url) = home_url {
+                                let _ = ctx.env.dispatch(Action::SetPinnedUrl {
+                                    tab: tab.clone(),
+                                    url: Some(home_url),
+                                });
+                            }
                             if entry.get("active").and_then(Value::as_bool) == Some(true) {
                                 active_target = Some(tab.clone());
                             }
