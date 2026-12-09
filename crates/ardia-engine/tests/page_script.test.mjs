@@ -1006,6 +1006,16 @@ test("a playing video without Media Session artwork offers its poster as the art
   assert.equal(reports.at(-1).artwork, "https://site.example/thumbs/clip.jpg");
 });
 
+test("a data or oversized poster is never offered as artwork, so the report stays small", () => {
+  for (const poster of [`data:image/png;base64,${"A".repeat(80 * 1024)}`, `https://site.example/${"p".repeat(4096)}.jpg`, "blob:https://site.example/1"]) {
+    const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+    playingVideo(env, { poster });
+    const reports = nowPlayingReports(env);
+    assert.ok(reports.length > 0, "the playing video is reported");
+    assert.equal(reports.at(-1).artwork, null, poster.slice(0, 32));
+  }
+});
+
 test("a playing video with no poster reports no artwork, so the site icon stands in", () => {
   const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
   playingVideo(env, { poster: "" });

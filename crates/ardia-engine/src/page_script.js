@@ -276,7 +276,12 @@
     const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(/\s+/).map((s) => parseInt(s, 10) || 0));
     return absolute([...art].sort((a, b) => size(b) - size(a))[0].src);
   };
-  const posterOf = (m) => (m && m.tagName === "VIDEO" && typeof m.poster === "string" && m.poster ? absolute(m.poster) : null);
+  const POSTER_MAX_LENGTH = 2048;
+  const posterOf = (m) => {
+    if (!m || m.tagName !== "VIDEO" || typeof m.poster !== "string" || !m.poster) return null;
+    const src = absolute(m.poster);
+    return src && src.length <= POSTER_MAX_LENGTH && /^https?:/i.test(src) ? src : null;
+  };
   const NOW_PLAYING_DRIFT_S = 1;
   let lastNowPlaying = null;
   let reportedMedia = null;
