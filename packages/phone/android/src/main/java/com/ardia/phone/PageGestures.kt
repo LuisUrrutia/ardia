@@ -117,6 +117,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     var closesPastBack: Boolean = false
     var reopensPastForward: Boolean = false
     var onSwipedPastHistory: ((SwipeDirection) -> Unit)? = null
+    var onSystemBackStripYielded: (() -> Unit)? = null
 
     val isDragging: Boolean get() = decided != null || busy
 
@@ -229,6 +230,10 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
                 val state = current.state.value
                 val web = current.view.value
                 val strips = systemGestureStrips()
+                if (mode != SwipeMode.Off && kotlin.math.abs(dx) > kotlin.math.abs(dy) * PageSwipe.DOMINANCE &&
+                    PageSwipe.startsInSystemStrip(downWindowX, owner.rootView.width.toFloat(), strips.first, strips.second)) {
+                    onSystemBackStripYielded?.invoke()
+                }
                 val choice = PageDragDecision.decide(
                     mode = mode,
                     pullToRefresh = pullToRefresh,

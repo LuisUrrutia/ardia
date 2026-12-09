@@ -66,3 +66,12 @@ test("What’s Sent is written in US spelling with typographic apostrophes, as t
   assert.deepEqual(copy.filter((text) => /colour/i.test(text)), []);
   assert.deepEqual(copy.filter((text) => text.includes("'")), []);
 });
+
+test("What’s Sent discloses system back strip yields without touch coordinates, pages or directions", () => {
+  const item = PHONE_WHATS_SENT.flatMap((section) => section.items).find((entry) => entry.fields.includes("page_swipes_system_back_yielded"))!;
+  assert.deepEqual(item.fields, ["page_swipes_system_back_yielded"]);
+  assert.match(item.text, /on Android/);
+  assert.match(item.text, /system back gesture strip/);
+  assert.match(item.text, /never while browsing privately/);
+  assert.match(item.text, /never which page, where you touched or which direction you swiped/);
+});
