@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use oo7::dbus::{Collection, Item, Service, ServiceError};
@@ -109,8 +110,69 @@ pub fn account_attributes<'a>(schema: &Schema, account: &'a str) -> [(&'static s
     ]
 }
 
-async fn connect() -> Result<Service, Failure> {
-    Service::new().await.map_err(connect_failure)
+type SharedService = futures::lock::Mutex<Option<Arc<Service>>>;
+
+static SHARED_SERVICE: SharedService = futures::lock::Mutex::new(None);
+
+async fn shared_service(cache: &SharedService) -> Result<(Arc<Service>, bool), Failure> {
+    let mut shared = cache.lock().await;
+    if let Some(service) = shared.as_ref() {
+        return Ok((Arc::clone(service), true));
+    }
+    let service = Arc::new(Service::new().await.map_err(connect_failure)?);
+    *shared = Some(Arc::clone(&service));
+    Ok((service, false))
+}
+
+async fn forget(cache: &SharedService, service: &Arc<Service>) {
+    let mut shared = cache.lock().await;
+    if shared
+        .as_ref()
+        .is_some_and(|kept| Arc::ptr_eq(kept, service))
+    {
+        *shared = None;
+    }
+}
+
+async fn connect() -> Result<Arc<Service>, Failure> {
+    shared_service(&SHARED_SERVICE)
+        .await
+        .map(|(service, _)| service)
+}
+
+fn session_may_be_stale(failure: &Failure) -> bool {
+    matches!(failure, Failure::NoService(_) | Failure::Failed(_))
+}
+
+async fn with_service_in<T, Work, Answer>(cache: &SharedService, work: Work) -> Result<T, Failure>
+where
+    Work: Fn(Arc<Service>) -> Answer,
+    Answer: Future<Output = Result<T, Failure>>,
+{
+    let (service, reused) = shared_service(cache).await?;
+    match work(Arc::clone(&service)).await {
+        Err(failure) if session_may_be_stale(&failure) => {
+            forget(cache, &service).await;
+            if !reused {
+                return Err(failure);
+            }
+            let (fresh, _) = shared_service(cache).await?;
+            let retried = work(Arc::clone(&fresh)).await;
+            if retried.as_ref().is_err_and(session_may_be_stale) {
+                forget(cache, &fresh).await;
+            }
+            retried
+        }
+        answered => answered,
+    }
+}
+
+async fn with_service<T, Work, Answer>(work: Work) -> Result<T, Failure>
+where
+    Work: Fn(Arc<Service>) -> Answer,
+    Answer: Future<Output = Result<T, Failure>>,
+{
+    with_service_in(&SHARED_SERVICE, work).await
 }
 
 async fn collections(service: &Service) -> Result<Vec<Collection>, Failure> {
@@ -163,11 +225,13 @@ async fn secret_of(item: &Item) -> Result<Zeroizing<Vec<u8>>, Failure> {
 pub async fn find(
     attributes: &impl oo7::AsAttributes,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
-    let service = connect().await?;
-    match matching(&service, attributes).await?.first() {
-        Some(item) => secret_of(item).await.map(Some),
-        None => Ok(None),
-    }
+    with_service(|service| async move {
+        match matching(&service, attributes).await?.first() {
+            Some(item) => secret_of(item).await.map(Some),
+            None => Ok(None),
+        }
+    })
+    .await
 }
 
 pub fn lookup(schema: &Schema, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
@@ -179,8 +243,7 @@ pub fn store(schema: &Schema, account: &str, secret: &[u8]) -> Result<(), Failur
         return Err(Failure::TooLarge);
     }
     let attributes = account_attributes(schema, account);
-    run(async {
-        let service = connect().await?;
+    run(with_service(|service| async move {
         let collection = service.default_collection().await.map_err(failure_of)?;
         if collection.is_locked().await.map_err(failure_of)? {
             collection.unlock(None).await.map_err(failure_of)?;
@@ -204,13 +267,12 @@ pub fn store(schema: &Schema, account: &str, secret: &[u8]) -> Result<(), Failur
             Err(problem) => log::warn!("[secrets] older copies weren't looked for: {problem}"),
         }
         Ok(())
-    })
+    }))
 }
 
 pub fn clear(schema: &Schema, account: &str) -> Result<(), Failure> {
     let attributes = account_attributes(schema, account);
-    run(async {
-        let service = connect().await?;
+    run(with_service(|service| async move {
         for item in matching(&service, &attributes).await? {
             if item.is_locked().await.map_err(failure_of)? {
                 item.unlock(None).await.map_err(failure_of)?;
@@ -218,7 +280,7 @@ pub fn clear(schema: &Schema, account: &str) -> Result<(), Failure> {
             item.delete(None).await.map_err(failure_of)?;
         }
         Ok(())
-    })
+    }))
 }
 
 pub mod chromium {
@@ -490,6 +552,67 @@ mod tests {
         })
         .unwrap();
         assert_eq!(chromium::keyring_secret(storage), Ok(None));
+    }
+
+    #[test]
+    fn every_call_in_a_process_shares_one_secret_service_session() {
+        let account = unique("shared");
+        let before = run(connect()).unwrap();
+        store(&CONNECTED_ACCOUNTS, &account, b"kept").unwrap();
+        assert!(lookup(&CONNECTED_ACCOUNTS, &account).unwrap().is_some());
+        clear(&CONNECTED_ACCOUNTS, &account).unwrap();
+        assert!(Arc::ptr_eq(&before, &run(connect()).unwrap()));
+    }
+
+    #[test]
+    fn a_failure_on_a_reused_session_is_retried_once_on_a_fresh_session() {
+        let cache = SharedService::new(None);
+        let primed =
+            run(async { shared_service(&cache).await.map(|(service, _)| service) }).unwrap();
+        let sessions = std::sync::Mutex::new(Vec::new());
+        let answer = run(with_service_in(&cache, |service| {
+            let attempt = {
+                let mut seen = sessions.lock().unwrap();
+                seen.push(service);
+                seen.len()
+            };
+            async move {
+                match attempt {
+                    1 => Err(Failure::Failed("the keyring restarted".into())),
+                    _ => Ok(attempt),
+                }
+            }
+        }));
+        assert_eq!(answer, Ok(2));
+        let sessions = sessions.into_inner().unwrap();
+        assert!(Arc::ptr_eq(&sessions[0], &primed));
+        assert!(!Arc::ptr_eq(&sessions[1], &primed));
+        let kept = run(async { shared_service(&cache).await }).unwrap();
+        assert!(kept.1);
+        assert!(Arc::ptr_eq(&kept.0, &sessions[1]));
+    }
+
+    #[test]
+    fn a_fresh_session_failure_and_a_locked_keyring_are_not_retried() {
+        let cache = SharedService::new(None);
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let count = || {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let fresh: Result<(), Failure> = run(with_service_in(&cache, |_| {
+            count();
+            async { Err(Failure::Failed("refused".into())) }
+        }));
+        assert_eq!(fresh, Err(Failure::Failed("refused".into())));
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(cache.try_lock().unwrap().is_none());
+        let locked: Result<(), Failure> = run(with_service_in(&cache, |_| {
+            count();
+            async { Err(Failure::Locked) }
+        }));
+        assert_eq!(locked, Err(Failure::Locked));
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(cache.try_lock().unwrap().is_some());
     }
 
     #[test]
