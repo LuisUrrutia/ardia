@@ -610,15 +610,8 @@ impl RenderOnce for DownloadsPage {
         } else {
             let handle = virtual_list::scroll_handle(key.clone());
             let focus = ui.read(cx).focus.clone();
-            scroll_keys::follow_focus(
-                ElementId::Name(SharedString::from(format!("downloads-follow:{}", self.tab))),
-                &focus,
-                &handle,
-                "downloads_focus_reveals",
-                window,
-                cx,
-            );
             let paged = handle.clone();
+            let menu_open = ui.clone();
             let all = Rc::clone(&self.downloads.items);
             let rows = virtual_list(key, &handle)
                 .items_with(revision, items.len(), |ix| items[ix].clone())
@@ -630,7 +623,9 @@ impl RenderOnce for DownloadsPage {
                 .size_full()
                 .track_focus(&focus)
                 .on_key_down(move |event, window, cx| {
-                    if scroll_keys::page(&paged, &event.keystroke, window) {
+                    if menu_open.read(cx).menu.is_none()
+                        && scroll_keys::page(&paged, &event.keystroke, window)
+                    {
                         cx.stop_propagation();
                         ardia_telemetry::counts::count("downloads_page_keys");
                         window.refresh();

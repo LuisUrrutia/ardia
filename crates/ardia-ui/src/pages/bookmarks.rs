@@ -1358,7 +1358,9 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                     ui.selection.select_all(&all);
                     cx.notify();
                 });
-            } else if scroll_keys::page(&paged, &event.keystroke, window) {
+            } else if keys.ui.read(cx).menu.is_none()
+                && scroll_keys::page(&paged, &event.keystroke, window)
+            {
                 cx.stop_propagation();
                 ardia_telemetry::counts::count("bookmarks_page_keys");
                 window.refresh();

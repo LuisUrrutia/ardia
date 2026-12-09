@@ -582,18 +582,6 @@ impl RenderOnce for HistoryPage {
                 cx,
             );
         }
-        let (list_focus, scroll) = {
-            let ui = ui.read(cx);
-            (ui.list_focus.clone(), ui.scroll.clone())
-        };
-        scroll_keys::follow_focus(
-            ElementId::Name(SharedString::from(format!("history-follow:{}", self.tab))),
-            &list_focus,
-            &scroll,
-            "history_focus_reveals",
-            window,
-            cx,
-        );
         let state = ui.read(cx);
         let selected = state.selection.selected.len();
         let actions = if selected > 0 {
@@ -806,7 +794,8 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, window: &mut Window, cx: &mut App) 
         }
         "backspace" | "delete" => ctx.delete_selected(true, cx),
         "pageup" | "pagedown" | "home" | "end"
-            if scroll_keys::page(&ctx.ui.read(cx).scroll, &event.keystroke, window) =>
+            if ctx.ui.read(cx).menu.is_none()
+                && scroll_keys::page(&ctx.ui.read(cx).scroll, &event.keystroke, window) =>
         {
             ardia_telemetry::counts::count("history_page_keys");
             window.refresh();

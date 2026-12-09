@@ -1,4 +1,4 @@
-use gpui::{App, Bounds, ElementId, FocusHandle, Keystroke, Pixels, ScrollHandle, Window, point};
+use gpui::{Bounds, Keystroke, Pixels, ScrollHandle, Window, point};
 
 use crate::scale::px;
 
@@ -76,34 +76,6 @@ pub fn reveal_focused(scroll: &ScrollHandle, window: &Window) -> bool {
     };
     scroll.set_offset(point(offset.x, y));
     true
-}
-
-pub fn follow_focus(
-    id: ElementId,
-    area: &FocusHandle,
-    scroll: &ScrollHandle,
-    count: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let focused = window.focused(cx);
-    let seen = window.use_keyed_state(id, cx, |_, _| None::<FocusHandle>);
-    if *seen.read(cx) == focused {
-        return;
-    }
-    seen.update(cx, |seen, _| *seen = focused);
-    if !window.last_input_was_keyboard() || !area.contains_focused(window, cx) {
-        return;
-    }
-    let scroll = scroll.clone();
-    window.on_next_frame(move |window, cx| {
-        window.defer(cx, move |window, _| {
-            if reveal_focused(&scroll, window) {
-                ardia_telemetry::counts::count(count);
-                window.refresh();
-            }
-        });
-    });
 }
 
 pub fn focus_in_text_field(window: &Window) -> bool {
