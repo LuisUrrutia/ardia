@@ -2987,19 +2987,9 @@ impl TextInput {
             self.select_to(self.index_for_position(position), cx);
             return;
         };
-        if self.wraps() {
-            let last_row_y = (bounds.bottom() - px(1.)).max(bounds.top());
-            let inside = point(
-                position.x.clamp(bounds.left(), bounds.right()),
-                position.y.clamp(bounds.top(), last_row_y),
-            );
-            self.select_to(self.index_for_position(inside), cx);
-            return;
-        }
         self.drag_pointer = Some(position);
-        let inside = point(position.x.clamp(bounds.left(), bounds.right()), position.y);
-        self.select_to(self.index_for_position(inside), cx);
-        let step = edge_scroll_step(position.x, bounds.left(), bounds.right());
+        let step = self.edge_scroll_step_at(position, bounds);
+        self.select_at_drag_edge(position, bounds, step, cx);
         if step == px(0.) || self.edge_scrolling {
             return;
         }
@@ -3018,6 +3008,34 @@ impl TextInput {
         .detach();
     }
 
+    fn edge_scroll_step_at(&self, pointer: Point<Pixels>, bounds: Bounds<Pixels>) -> Pixels {
+        if self.wraps() {
+            edge_scroll_step(pointer.y, bounds.top(), bounds.bottom())
+        } else {
+            edge_scroll_step(pointer.x, bounds.left(), bounds.right())
+        }
+    }
+
+    fn select_at_drag_edge(
+        &mut self,
+        pointer: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        step: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let x = pointer.x.clamp(bounds.left(), bounds.right());
+        if !self.wraps() {
+            self.select_to(self.index_for_position(point(x, pointer.y)), cx);
+            return;
+        }
+        let last_row_y = (bounds.bottom() - px(1.)).max(bounds.top());
+        let y = pointer.y.clamp(bounds.top(), last_row_y);
+        self.select_to(self.index_for_position(point(x, y)), cx);
+        if step != px(0.) {
+            self.reveal_caret = false;
+        }
+    }
+
     fn edge_scroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let more = self.step_edge_scroll(cx);
         if !more {
@@ -3027,27 +3045,37 @@ impl TextInput {
     }
 
     fn step_edge_scroll(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.dragging || self.wraps() {
+        if !self.dragging {
             return false;
         }
-        let (Some(bounds), Some(pointer), Some(limit)) =
-            (self.bounds, self.drag_pointer, self.line_scroll_limit())
-        else {
+        let (Some(bounds), Some(pointer)) = (self.bounds, self.drag_pointer) else {
             return false;
         };
-        let step = edge_scroll_step(pointer.x, bounds.left(), bounds.right());
-        let next = (self.scroll + step).clamp(px(0.), limit);
-        if step == px(0.) || next == self.scroll {
+        let step = self.edge_scroll_step_at(pointer, bounds);
+        if step == px(0.) || !self.edge_scroll_by(step) {
             return false;
         }
-        self.scroll = next;
-        let edge = if step < px(0.) {
-            bounds.left()
-        } else {
-            bounds.right()
-        };
-        self.select_to(self.index_for_position(point(edge, pointer.y)), cx);
+        self.select_at_drag_edge(pointer, bounds, step, cx);
         true
+    }
+
+    fn edge_scroll_by(&mut self, step: Pixels) -> bool {
+        if self.wraps() {
+            let (Some(bounds), Some(wrapped)) = (self.bounds, self.wrapped.as_ref()) else {
+                return false;
+            };
+            let next = clamp_scroll(self.scroll_y + step, bounds.size.height, wrapped.height());
+            let moved = next != self.scroll_y;
+            self.scroll_y = next;
+            return moved;
+        }
+        let Some(limit) = self.line_scroll_limit() else {
+            return false;
+        };
+        let next = (self.scroll + step).clamp(px(0.), limit);
+        let moved = next != self.scroll;
+        self.scroll = next;
+        moved
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -4772,28 +4800,51 @@ mod tests {
 
     #[gpui::test]
     #[cfg(target_os = "macos")]
-    fn dragging_below_a_wrapping_field_stops_at_its_last_visible_row(cx: &mut TestAppContext) {
+    fn holding_a_drag_past_a_wrapping_field_scrolls_it(cx: &mut TestAppContext) {
+        let text = "1\n2\n3\n4\n5\n6";
         let (input, cx) = field(cx, true);
-        type_text(&input, cx, "1\n2\n3\n4\n5\n6");
+        type_text(&input, cx, text);
         input.update(cx, |i, cx| i.move_to(0, cx));
         cx.run_until_parked();
         let bounds = field_bounds(&input, cx);
         let none = gpui::Modifiers::none();
+        let below = point(bounds.left() + px(1.), bounds.bottom() + px(200.));
 
         cx.simulate_mouse_down(
             bounds.origin + point(px(1.), px(1.)),
             MouseButton::Left,
             none,
         );
-        cx.simulate_mouse_move(
-            point(bounds.left() + px(1.), bounds.bottom() + px(200.)),
-            MouseButton::Left,
-            none,
-        );
+        cx.simulate_mouse_move(below, MouseButton::Left, none);
         cx.run_until_parked();
         assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..4);
         assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+
+        hold_for_ticks(cx, 1);
+        let early = input.read_with(cx, |i, _| i.scroll_y);
+        assert!(early > px(0.) && early <= px(EDGE_SCROLL_MAX_STEP));
+
+        hold_for_ticks(cx, 60);
+        let reached = input.read_with(cx, |i, _| i.selection());
+        assert!(
+            reached.start == 0 && reached.end >= text.len() - 1,
+            "{reached:?}"
+        );
+        let bottom = input.read_with(cx, |i, _| i.scroll_y);
+        assert!(bottom > early);
+
+        cx.simulate_mouse_move(
+            point(bounds.left() + px(1.), bounds.top() - px(200.)),
+            MouseButton::Left,
+            none,
+        );
+        hold_for_ticks(cx, 60);
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..0);
+
         cx.simulate_mouse_up(bounds.origin, MouseButton::Left, none);
+        hold_for_ticks(cx, 3);
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_y), px(0.));
     }
 
     #[test]
