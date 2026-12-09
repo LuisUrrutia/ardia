@@ -1714,7 +1714,7 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 
 - (void)tab:(ArdiaCoreTab *)tab requestsActivation:(NSString *)reason {
   BOOL fromOtherApp = NO;
-  const BOOL backToTab = ardia_pip::TabRequestedActivationFor(tab, &fromOtherApp);
+  const BOOL backToTab = ardia_pip::TabRequestedActivationFor(tab, [reason isEqualToString:@"pictureInPicture"], &fromOtherApp);
   Emit(@{@"event" : @"activation", @"tab" : @(TabIdent(tab)), @"reason" : backToTab ? @"pictureInPicture" : reason ?: @"", @"fromOtherApp" : @(backToTab && fromOtherApp)});
 }
 
@@ -4460,9 +4460,7 @@ NSArray<NSString *> *DocumentURLs(NSAppleEventDescriptor *event) {
 }
 
 - (void)reopen:(NSAppleEventDescriptor *)event withReply:(NSAppleEventDescriptor *)reply {
-  bool visible = false;
-  for (NSWindow *window in NSApp.windows) visible = visible || window.isVisible;
-  Emit(@{@"event" : @"reopen", @"visible" : @(visible)});
+  Emit(@{@"event" : @"reopen"});
 }
 
 @end
