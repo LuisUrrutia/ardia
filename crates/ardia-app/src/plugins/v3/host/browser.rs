@@ -55,10 +55,11 @@ fn is_disallowed_method(method: &str) -> bool {
         || method.starts_with("autofill.")
         || method.starts_with("permissions.")
         || method.starts_with("test.")
+        || method.starts_with("devtools.")
 }
 
 fn is_page_method(method: &str) -> bool {
-    PAGE_METHODS.contains(&method) || method.starts_with("devtools.")
+    PAGE_METHODS.contains(&method)
 }
 
 pub fn call_refusal(method: &str, cdp: bool) -> Option<String> {
@@ -1033,6 +1034,8 @@ mod tests {
             "passwords.list",
             "autofill.list",
             "permissions.respond",
+            "devtools.logpoint",
+            "devtools.send",
             "test.pageWindowDrag",
         ] {
             assert!(

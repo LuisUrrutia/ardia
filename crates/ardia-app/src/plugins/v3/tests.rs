@@ -1606,6 +1606,16 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
 #[test]
 fn full_access_exposes_state_engine_storage_workers_data_dir_and_live_audit() {
     let world = World::new();
+    world
+        .env
+        .store
+        .dispatch(Action::CreateProfileAs {
+            id: ardia_state::ProfileId::new("p1"),
+            name: "P1".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap();
     let sample_data = world.data.path().join("SessionBackup.json");
     std::fs::write(&sample_data, r#"{"saved":true}"#).unwrap();
     let grants_file = world
@@ -1624,8 +1634,15 @@ fn full_access_exposes_state_engine_storage_workers_data_dir_and_live_audit() {
                 "worker.ts",
                 r#"
 import { message, post } from "ardia/worker/self";
-import { snapshot } from "ardia/state";
+import { snapshot, changed } from "ardia/state";
 import { append, readFile } from "ardia/storage";
+let sawStateEvent = false;
+changed.on(() => {
+  if (!sawStateEvent) {
+    sawStateEvent = true;
+    post({ stateEvent: true });
+  }
+});
 message.on(async (msg: any) => {
   if (msg?.run) {
     const snap: any = snapshot({ include: ["windows", "tabs"] });
@@ -1644,6 +1661,7 @@ message.on(async (msg: any) => {
                 r#"
 import { snapshot, windowLayout } from "ardia/state";
 import { methods } from "ardia/browser";
+import { open } from "ardia/tabs";
 import { paths, readText } from "ardia/fs";
 import { set, get, listFiles } from "ardia/storage";
 import { start, post, message } from "ardia/worker";
@@ -1668,8 +1686,17 @@ async function run() {
   }
   await set("scoped", "ok", { profile: "p1" });
   const scoped = await get("scoped", { profile: "p1" });
+  let unknownProfileBlocked = false;
+  try {
+    await set("bad", "nope", { profile: "ghost-profile" });
+  } catch {
+    unknownProfileBlocked = true;
+  }
   const worker = await start("worker.ts");
-  message.on(async (ev: any) => {
+  let workerRunOk = false;
+  let workerEventOk = false;
+  async function maybeFinish() {
+    if (!workerRunOk || !workerEventOk) return;
     const files = await listFiles({ profile: "p1" });
     await set("result", {
       hasWindows: Object.keys(snap.windows || {}).length > 0,
@@ -1679,9 +1706,22 @@ async function run() {
       backupOk,
       grantsBlocked,
       scoped,
-      workerOk: ev?.data?.hasWindows === true && ev?.data?.journal === "tick-1\n",
+      unknownProfileBlocked,
+      workerOk: workerRunOk && workerEventOk,
       files,
     });
+  }
+  message.on(async (ev: any) => {
+    if (ev?.data?.stateEvent) {
+      workerEventOk = true;
+      await maybeFinish();
+      return;
+    }
+    if (ev?.data?.hasWindows === true && ev?.data?.journal === "tick-1\n") {
+      workerRunOk = true;
+      await open("https://example.com");
+      await maybeFinish();
+    }
   });
   post(worker.id, { run: true });
 }
@@ -1726,6 +1766,7 @@ void run();
             "backupOk": true,
             "grantsBlocked": true,
             "scoped": "ok",
+            "unknownProfileBlocked": true,
             "workerOk": true,
             "files": ["journal.log"],
         })

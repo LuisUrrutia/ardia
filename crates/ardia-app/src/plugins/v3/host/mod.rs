@@ -433,13 +433,13 @@ pub fn worker_modules(ctx: &Arc<PluginCtx>) -> Vec<HostModule> {
         out.push(clipboard::module(ctx));
     }
     if caps.tabs || caps.browser {
-        out.push(browser::tabs_module_with_watch(ctx, false));
+        out.push(browser::tabs_module_with_watch(ctx, true));
     }
     if caps.browser {
         out.push(browser::browser_module(ctx));
     }
     if caps.state || caps.browser {
-        out.push(state::module_with_watch(ctx, false));
+        out.push(state::module_with_watch(ctx, true));
     }
     if caps.engine {
         out.push(engine::module(ctx));

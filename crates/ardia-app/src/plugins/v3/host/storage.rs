@@ -8,7 +8,7 @@ use ardia_shell::{HostModule, Signature};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::{PluginCtx, options_arg, text_arg};
+use super::{PluginCtx, STOPPED, options_arg, text_arg};
 
 pub const STORAGE_FOLDER: &str = "PluginStorage";
 pub const STORAGE_FILE: &str = "kv.json";
@@ -18,6 +18,7 @@ pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_STORE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FILE_READ_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_STORAGE_FILES_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_PLUGIN_STORAGE_BYTES: u64 = 512 * 1024 * 1024;
 const TEMP_FILE_PREFIX: &str = ".ardia-tmp-";
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -200,18 +201,54 @@ fn check_files_budget(
     Ok(())
 }
 
+fn check_plugin_total_budget(
+    storage_root: &Path,
+    target: &Path,
+    incoming_bytes: u64,
+    append: bool,
+    limit: u64,
+) -> Result<(), String> {
+    let current = dir_files_bytes(storage_root);
+    let existing = if append {
+        0
+    } else {
+        std::fs::symlink_metadata(target)
+            .ok()
+            .filter(|meta| meta.file_type().is_file())
+            .map_or(0, |meta| meta.len())
+    };
+    let next = current
+        .saturating_sub(existing)
+        .saturating_add(incoming_bytes);
+    if next > limit {
+        return Err(format!(
+            "plugin total storage is limited to {} MB",
+            limit / 1024 / 1024
+        ));
+    }
+    Ok(())
+}
+
 pub struct KvStore {
+    root: PathBuf,
     path: PathBuf,
     entries: Mutex<Option<BTreeMap<String, Value>>>,
     revoked: AtomicBool,
+    budget_lock: Arc<Mutex<()>>,
 }
 
 impl KvStore {
     pub fn new(dir: &Path) -> Self {
+        Self::with_root(dir.to_path_buf(), dir, Arc::new(Mutex::new(())))
+    }
+
+    fn with_root(root: PathBuf, dir: &Path, budget_lock: Arc<Mutex<()>>) -> Self {
         KvStore {
+            root,
             path: dir.join(STORAGE_FILE),
             entries: Mutex::new(None),
             revoked: AtomicBool::new(false),
+            budget_lock,
         }
     }
 
@@ -239,6 +276,14 @@ impl KvStore {
                 MAX_STORE_BYTES / 1024 / 1024
             ));
         }
+        let _budget = self.budget_lock.lock();
+        check_plugin_total_budget(
+            &self.root,
+            &self.path,
+            bytes.len() as u64,
+            false,
+            MAX_PLUGIN_STORAGE_BYTES,
+        )?;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             set_private_dir(parent);
@@ -353,6 +398,7 @@ pub struct ScopedStores {
     stores: Mutex<HashMap<Option<String>, Arc<KvStore>>>,
     gate: Arc<ProfileStoreGate>,
     global_lock: Mutex<()>,
+    budget_lock: Arc<Mutex<()>>,
 }
 
 impl ScopedStores {
@@ -366,6 +412,7 @@ impl ScopedStores {
             stores: Mutex::new(HashMap::new()),
             gate,
             global_lock: Mutex::new(()),
+            budget_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -407,11 +454,13 @@ impl ScopedStores {
         let dir = scope_dir(&self.base, profile)?;
         let key = profile.map(profile_key);
         let mut stores = self.stores.lock();
-        Ok(Arc::clone(
-            stores
-                .entry(key)
-                .or_insert_with(|| Arc::new(KvStore::new(&dir))),
-        ))
+        Ok(Arc::clone(stores.entry(key).or_insert_with(|| {
+            Arc::new(KvStore::with_root(
+                self.base.clone(),
+                &dir,
+                Arc::clone(&self.budget_lock),
+            ))
+        })))
     }
 
     fn with_store<T>(
@@ -437,6 +486,24 @@ fn profile_option(args: &[Value], index: usize) -> Result<Option<String>, String
         Some(Value::String(value)) if valid_profile_segment(value) => Ok(Some(value.clone())),
         Some(_) => Err("profile must be a plain profile id".into()),
     }
+}
+
+fn checked_profile_option(
+    ctx: &PluginCtx,
+    args: &[Value],
+    index: usize,
+) -> Result<Option<String>, String> {
+    let Some(profile) = profile_option(args, index)? else {
+        return Ok(None);
+    };
+    if ardia_state::ProfileId::new(&profile).is_incognito() {
+        return Err("incognito profiles don't have persistent storage".into());
+    }
+    let state = ctx.env.state().ok_or(STOPPED)?;
+    if state.profile(&profile).is_none() {
+        return Err(format!("there's no profile {profile}"));
+    }
+    Ok(Some(profile))
 }
 
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
@@ -467,9 +534,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("unknown"),
             move |args, responder| {
                 let stores = Arc::clone(&get_stores);
-                get_ctx.io(responder, move |_| {
+                get_ctx.io(responder, move |ctx| {
                     let key = text_arg(&args, 0, "key")?;
-                    let profile = profile_option(&args, 1)?;
+                    let profile = checked_profile_option(ctx, &args, 1)?;
                     stores.with_store(profile.as_deref(), |store| Ok(store.get(&key)))
                 });
             },
@@ -483,9 +550,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("void"),
             move |args, responder| {
                 let stores = Arc::clone(&set_stores);
-                set_ctx.io(responder, move |_| {
+                set_ctx.io(responder, move |ctx| {
                     let key = text_arg(&args, 0, "key")?;
-                    let profile = profile_option(&args, 2)?;
+                    let profile = checked_profile_option(ctx, &args, 2)?;
                     let value = args.get(1).cloned().unwrap_or(Value::Null);
                     stores.with_store(profile.as_deref(), |store| {
                         store.set(&key, value)?;
@@ -502,9 +569,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("boolean"),
             move |args, responder| {
                 let stores = Arc::clone(&delete_stores);
-                delete_ctx.io(responder, move |_| {
+                delete_ctx.io(responder, move |ctx| {
                     let key = text_arg(&args, 0, "key")?;
-                    let profile = profile_option(&args, 1)?;
+                    let profile = checked_profile_option(ctx, &args, 1)?;
                     stores.with_store(profile.as_deref(), |store| {
                         Ok(Value::Bool(store.delete(&key)?))
                     })
@@ -518,8 +585,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("string[]"),
             move |args, responder| {
                 let stores = Arc::clone(&keys_stores);
-                keys_ctx.io(responder, move |_| {
-                    let profile = profile_option(&args, 0)?;
+                keys_ctx.io(responder, move |ctx| {
+                    let profile = checked_profile_option(ctx, &args, 0)?;
                     stores.with_store(profile.as_deref(), |store| {
                         Ok(Value::Array(
                             store.keys().into_iter().map(Value::String).collect(),
@@ -535,8 +602,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("void"),
             move |args, responder| {
                 let stores = Arc::clone(&clear_stores);
-                clear_ctx.io(responder, move |_| {
-                    let profile = profile_option(&args, 0)?;
+                clear_ctx.io(responder, move |ctx| {
+                    let profile = checked_profile_option(ctx, &args, 0)?;
                     stores.with_store(profile.as_deref(), |store| {
                         store.clear().map(|()| Value::Null)
                     })
@@ -552,7 +619,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 read_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
-                    let profile = profile_option(&args, 1)?;
+                    let profile = checked_profile_option(ctx, &args, 1)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
@@ -584,18 +651,26 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 write_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
-                    let profile = profile_option(&args, 2)?;
+                    let profile = checked_profile_option(ctx, &args, 2)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let files_root =
                             scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        let _budget = ctx.stores.budget_lock.lock();
                         check_files_budget(
                             &files_root,
                             &path,
                             text.len() as u64,
                             false,
                             MAX_STORAGE_FILES_BYTES,
+                        )?;
+                        check_plugin_total_budget(
+                            &ctx.storage_dir,
+                            &path,
+                            text.len() as u64,
+                            false,
+                            MAX_PLUGIN_STORAGE_BYTES,
                         )?;
                         ensure_private_parent(&path)?;
                         let staged = unique_temp_path(&path);
@@ -623,18 +698,26 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 append_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
                     let text = text_arg(&args, 1, "text")?;
-                    let profile = profile_option(&args, 2)?;
+                    let profile = checked_profile_option(ctx, &args, 2)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let files_root =
                             scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
+                        let _budget = ctx.stores.budget_lock.lock();
                         check_files_budget(
                             &files_root,
                             &path,
                             text.len() as u64,
                             true,
                             MAX_STORAGE_FILES_BYTES,
+                        )?;
+                        check_plugin_total_budget(
+                            &ctx.storage_dir,
+                            &path,
+                            text.len() as u64,
+                            true,
+                            MAX_PLUGIN_STORAGE_BYTES,
                         )?;
                         ensure_private_parent(&path)?;
                         let mut file = std::fs::OpenOptions::new()
@@ -657,7 +740,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("string[]"),
             move |args, responder| {
                 list_files_ctx.io(responder, move |ctx| {
-                    let profile = profile_option(&args, 0)?;
+                    let profile = checked_profile_option(ctx, &args, 0)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let dir =
                             scope_dir(&ctx.storage_dir, profile.as_deref())?.join(FILES_FOLDER);
@@ -689,7 +772,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args, responder| {
                 remove_file_ctx.io(responder, move |ctx| {
                     let name = text_arg(&args, 0, "name")?;
-                    let profile = profile_option(&args, 1)?;
+                    let profile = checked_profile_option(ctx, &args, 1)?;
                     ctx.stores.with_profile_lock(profile.as_deref(), || {
                         let path =
                             resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
@@ -710,7 +793,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .opt_param("options", "{ profile?: string }")
                 .returns("string"),
             move |args| {
-                let profile = profile_option(&args, 0)?;
+                let profile = checked_profile_option(&path_ctx, &args, 0)?;
                 path_ctx.stores.with_profile_lock(profile.as_deref(), || {
                     let dir = scope_dir(&path_ctx.storage_dir, profile.as_deref())?;
                     Ok(json!(dir.to_string_lossy()))
@@ -828,5 +911,17 @@ mod tests {
         assert!(check_files_budget(&files_root, &log_file, 500, true, 1024).is_err());
         assert!(check_files_budget(&files_root, &log_file, 900, false, 1024).is_ok());
         assert!(check_files_budget(&files_root, &log_file, 1100, false, 1024).is_err());
+
+        let other_scope_file = dir
+            .path()
+            .join(PROFILES_FOLDER)
+            .join("work")
+            .join(FILES_FOLDER)
+            .join("extra.txt");
+        assert!(check_plugin_total_budget(dir.path(), &other_scope_file, 400, false, 1024).is_ok());
+        assert!(
+            check_plugin_total_budget(dir.path(), &other_scope_file, 500, false, 1024).is_err()
+        );
+        assert!(check_plugin_total_budget(dir.path(), &log_file, 900, false, 1024).is_ok());
     }
 }
