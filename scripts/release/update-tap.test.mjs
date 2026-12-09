@@ -212,6 +212,22 @@ test("a cask hand-written with arch arm: \"\" is rewritten in the brew style for
   assert.equal(caskOf(work, casks.nightly.path), dualCask("nightly", nextNightly, newArmSum, newIntelSum));
 });
 
+test("options after the DMG url, on its line or the next ones, survive both directions", (t) => {
+  const layouts = {
+    "same line": (text) => text.replace(/(\/Ardia-#\{version\}(?:#\{arch\})?\.dmg")\n/, '$1, verified: "github.com/ardia-browser/ardia/"\n'),
+    "next lines": (text) => text.replace(/(\/Ardia-#\{version\}(?:#\{arch\})?\.dmg")\n/, '$1,\n      verified: "github.com/ardia-browser/ardia/"\n'),
+  };
+  for (const [layout, withOptions] of Object.entries(layouts)) {
+    const work = tapWith(t, { [casks.nightly.path]: withOptions(armCask("nightly", nightly, armSum)) });
+    const dual = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum, newIntelSum) });
+    assert.equal(dual.status, 0, `${layout}: ${dual.output}`);
+    assert.equal(caskOf(work, casks.nightly.path), withOptions(dualCask("nightly", nextNightly, newArmSum, newIntelSum)), layout);
+    const back = run(work, "0.2.51-nightly.6", { assets: assetsFor("0.2.51-nightly.6", armSum) });
+    assert.equal(back.status, 0, `${layout}: ${back.output}`);
+    assert.equal(caskOf(work, casks.nightly.path), withOptions(armCask("nightly", "0.2.51-nightly.6", armSum)), layout);
+  }
+});
+
 test("a release that skipped Intel turns the two-architecture cask back into the arm-only one", (t) => {
   const work = tapWith(t, { [casks.nightly.path]: dualCask("nightly", nightly, armSum, intelSum) });
   const result = run(work, nextNightly, { assets: assetsFor(nextNightly, newArmSum) });

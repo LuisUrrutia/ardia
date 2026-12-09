@@ -82,8 +82,10 @@ awk -v version="$version" -v arm="$arm_sum" -v intel="$intel_sum" '
     else print "  sha256 \"" arm "\""
     next
   }
-  /^  url "/ && index($0, "/Ardia-#{version}") {
-    $0 = substr($0, 1, index($0, "/Ardia-#{version}")) "Ardia-#{version}" (intel != "" ? "#{arch}" : "") ".dmg\""
+  /^  url "/ && (start = index($0, "/Ardia-#{version}")) {
+    rest = substr($0, start + 17)
+    if (index(rest, "#{arch}") == 1) rest = substr(rest, 8)
+    if (index(rest, ".dmg\"") == 1) $0 = substr($0, 1, start + 16) (intel != "" ? "#{arch}" : "") rest
   }
   /^  depends_on macos: / && intel == "" { print "  depends_on arch: :arm64" }
   { print }
