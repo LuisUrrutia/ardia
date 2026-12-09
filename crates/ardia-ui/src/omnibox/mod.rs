@@ -268,6 +268,7 @@ pub struct CommandPanel {
     pointer_over_rows: bool,
     freed_rows_key: Option<String>,
     counted_held_key: Option<String>,
+    page_url_copied: bool,
 }
 
 fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandAction> {
@@ -475,6 +476,7 @@ impl CommandPanel {
             pointer_over_rows: false,
             freed_rows_key: None,
             counted_held_key: None,
+            page_url_copied: false,
         }
     }
 
@@ -495,6 +497,14 @@ impl CommandPanel {
             && page_url == Some(self.initial_text.as_str())
             && input.text() == self.initial_text
             && input.selection() == (0..input.text().len())
+    }
+
+    pub fn note_page_url_copied(&mut self) {
+        self.page_url_copied = true;
+    }
+
+    pub fn take_page_url_copied(&mut self) -> bool {
+        std::mem::take(&mut self.page_url_copied)
     }
 
     pub fn typed(&self) -> &str {
@@ -620,6 +630,7 @@ impl CommandPanel {
             self.save_hero(cx);
         }
         self.reset_bar();
+        self.page_url_copied = false;
         self.open = true;
         self.variant = variant;
         self.new_tab = new_tab;

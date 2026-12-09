@@ -471,12 +471,28 @@ fn copied_text(cx: &mut TestAppContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }
 
+fn close_bar(b: &H, cx: &mut TestAppContext) {
+    for _ in 0..3 {
+        if !b.panel_open(cx) {
+            return;
+        }
+        b.keys(cx, "escape");
+    }
+    assert!(!b.panel_open(cx), "escape closes the bar");
+}
+
 #[gpui::test]
 fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.keys(cx, "cmd-l");
     b.keys(cx, "cmd-c");
     assert_eq!(copied_text(cx).as_deref(), Some(START_URL));
+    assert!(b.panel_open(cx), "copying leaves the bar open");
+    assert!(
+        shortcut_hints(&b).is_empty(),
+        "the hint waits for the bar to close, where it can't cover it"
+    );
+    close_bar(&b, cx);
     let keys = crate::keybindings::hint(&b.state(), "copyUrl").expect("Copy URL has a shortcut");
     if Platform::current().is_mac() {
         assert_eq!(keys, "⇧⌘C");
@@ -485,7 +501,6 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
         shortcut_hints(&b),
         vec![(COPY_URL_HINT.to_owned(), keys.clone())]
     );
-    assert!(b.panel_open(cx), "copying leaves the bar open");
     b.redraw(cx);
     assert!(
         b.shown(cx, "toast-keys"),
@@ -494,13 +509,45 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
     assert!(!b.shown(cx, "toast-action"), "the keycap is not a button");
 
     b.rebind(cx, "copyUrl", "⌥⌘U");
+    b.keys(cx, "cmd-l");
     b.keys(cx, "cmd-c");
+    close_bar(&b, cx);
     let rebound = crate::keybindings::hint(&b.state(), "copyUrl").expect("rebound");
     assert_ne!(rebound, keys, "the rebind took");
     assert!(
         shortcut_hints(&b).iter().any(|(_, keys)| *keys == rebound),
         "the hint names the user's own binding: {:?}",
         shortcut_hints(&b)
+    );
+}
+
+#[gpui::test]
+fn closing_the_bar_without_copying_shows_no_shortcut_hint(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    close_bar(&b, cx);
+    let window = b.window.clone();
+    let shown: Vec<u64> = b
+        .toasts()
+        .iter()
+        .filter(|t| hinted_keys(t).is_some())
+        .map(|t| t.id)
+        .collect();
+    for id in shown {
+        b.act(
+            cx,
+            Action::DismissToast {
+                window: window.clone(),
+                id,
+            },
+        );
+    }
+    b.keys(cx, "cmd-l");
+    close_bar(&b, cx);
+    assert!(
+        shortcut_hints(&b).is_empty(),
+        "a copy from an earlier bar doesn't hint again"
     );
 }
 
@@ -512,30 +559,32 @@ fn copying_part_of_the_address_or_typed_text_shows_no_shortcut_hint(cx: &mut Tes
     b.keys(cx, "shift-left");
     b.keys(cx, "cmd-c");
     assert_eq!(copied_text(cx).as_deref(), Some("t"));
+    close_bar(&b, cx);
     assert!(shortcut_hints(&b).is_empty());
 
-    b.keys(cx, "cmd-a");
+    b.keys(cx, "cmd-l");
     b.typed(cx, "rust ownership");
     b.keys(cx, "cmd-a");
     b.keys(cx, "cmd-c");
     assert_eq!(copied_text(cx).as_deref(), Some("rust ownership"));
+    close_bar(&b, cx);
     assert!(shortcut_hints(&b).is_empty());
 
-    b.keys(cx, "escape");
     b.keys(cx, "cmd-t");
     b.typed(cx, "example.com");
     b.keys(cx, "cmd-a");
     b.keys(cx, "cmd-c");
+    close_bar(&b, cx);
     assert!(
         shortcut_hints(&b).is_empty(),
         "a new tab's bar holds no page address"
     );
 
-    b.keys(cx, "escape");
     b.cmd_bar(cx, "@", None);
     b.keys(cx, "cmd-a");
     b.keys(cx, "cmd-c");
     assert_eq!(copied_text(cx).as_deref(), Some("@"));
+    close_bar(&b, cx);
     assert!(
         shortcut_hints(&b).is_empty(),
         "a bar opened on typed text holds no page address"
