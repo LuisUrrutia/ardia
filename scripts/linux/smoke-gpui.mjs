@@ -59,11 +59,11 @@ Options:
   --allow-chrome-input-gap
                          with --wayland, report Ardia ignoring input while no web page is open as WARN instead of
                          FAIL, for an engine that isn't this commit's own (Linux CI's nearest engine)
-  --record               film the run to an MP4 beside smoke-gpui.md: wayland-smoke.mp4 from wf-recorder on sway's
-                         output with --wayland (-D, since a damage-driven wf-recorder hangs on SIGINT while the screen
-                         is still), x11-smoke.mp4 from ffmpeg x11grab on the X display otherwise, both 30 fps yuv420p; it stops
-                         the recorder with SIGINT before quit so the MP4 is finalized, and fails unless the file holds
-                         its ftyp, mdat and moov atoms; recorder.log keeps what the recorder printed
+  --record               film the run to an MP4 beside smoke-gpui.md, 30 fps 4:2:0 H.264: wayland-smoke.mp4 from
+                         wf-recorder on sway's output with --wayland (-D, since a damage-driven wf-recorder hangs on
+                         SIGINT while the screen is still), x11-smoke.mp4 from ffmpeg x11grab on the X display
+                         otherwise; it stops the recorder with SIGINT before quit so the MP4 is finalized, and fails
+                         unless the file holds its ftyp, mdat and moov atoms; recorder.log keeps what it printed
   --compositor           run on a compositing display (composited-start): reuse the compositing manager that owns
                          _NET_WM_CM_S<default screen> or start xcompmgr and wait for it, so Chromium sees a
                          compositing desktop as on GNOME, KDE and XWayland and hosted pages take the frame-hint path;
@@ -1937,7 +1937,7 @@ export async function runSmoke(options) {
         const found = xDisplay();
         return found?.DISPLAY ? found : null;
       }, 10_000, "the X display Ardia runs on, to record it", () => exitInfo).catch((error) => {
-        throw new Error(`recording: ${error.message}`);
+        throw exitInfo ? error : new Error(`recording: ${error.message}`);
       });
       const recorderEnv = { ...process.env, DISPLAY: display.DISPLAY };
       if (display.XAUTHORITY) recorderEnv.XAUTHORITY = display.XAUTHORITY;

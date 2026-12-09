@@ -369,3 +369,19 @@ test("a recorder that failed to start leaves the slot empty, and one the slot no
   await slot.settle(false);
   assert.equal(results.length, 1);
 });
+
+test("Ardia exiting while the smoke looks for its X display to record reports the exit, not a recording fault", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  withEnv(t, { DISPLAY: "" });
+  const options = recordedX11Options(dir, out, fakeRecorder(dir, { name: "ffmpeg" }));
+  const runtime = join(dir, "app/lib/ardia");
+  writeFileSync(join(runtime, "chrome"), `#!/usr/bin/env node
+const net = require("node:net");
+const path = require("node:path");
+net.createServer(() => {}).listen(path.join(process.env.ARDIA_DATA_DIR, "ArdiaControl.sock"), () => setTimeout(() => process.exit(3), 300));
+`, "utf8");
+  const error = await runSmoke(options).then(() => null, (failure) => failure);
+  assert.match(error?.message ?? "", /^Ardia exited early \(code=3, signal=null\) while waiting for the X display Ardia runs on, to record it$/);
+  assert.equal(existsSync(join(dir, "ffmpeg.json")), false);
+});
