@@ -662,7 +662,22 @@ pub mod socket {
         wake: Option<UnixStream>,
         thread: Option<JoinHandle<()>>,
         open: Open,
-        _lock: std::fs::File,
+        _lock: SocketLock,
+    }
+
+    #[derive(Debug)]
+    struct SocketLock(std::fs::File);
+
+    impl AsRawFd for SocketLock {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd {
+            self.0.as_raw_fd()
+        }
+    }
+
+    impl Drop for SocketLock {
+        fn drop(&mut self) {
+            unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        }
     }
 
     fn only_owner_can_connect(path: &Path) -> bool {
@@ -913,7 +928,7 @@ pub mod socket {
         false
     }
 
-    fn take_lock(socket: &Path) -> io::Result<std::fs::File> {
+    fn take_lock(socket: &Path) -> io::Result<SocketLock> {
         let path = lock_path(socket);
         let lock = match open_lock_file(&path) {
             Ok(lock) => Ok(lock),
@@ -945,10 +960,10 @@ pub mod socket {
                 "Another Ardia is serving this data folder.",
             ));
         }
-        Ok(lock)
+        Ok(SocketLock(lock))
     }
 
-    fn claim(path: &Path) -> io::Result<(UnixListener, std::fs::File)> {
+    fn claim(path: &Path) -> io::Result<(UnixListener, SocketLock)> {
         if path.as_os_str().len() > MAX_SOCKET_PATH {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1219,6 +1234,16 @@ pub mod socket {
             self.scope
         }
 
+        #[cfg(test)]
+        pub(crate) fn fd_copies(&self) -> Vec<std::os::fd::OwnedFd> {
+            use std::os::fd::AsFd;
+            let mut copies = vec![self._lock.0.try_clone().expect("lock copy").into()];
+            if let Some(wake) = &self.wake {
+                copies.push(wake.as_fd().try_clone_to_owned().expect("wake copy"));
+            }
+            copies
+        }
+
         pub fn healthy(&self) -> bool {
             !self.stop.load(Ordering::Acquire)
                 && !self.exited.load(Ordering::Acquire)
@@ -1239,7 +1264,9 @@ pub mod socket {
             crate::control_tabs::release_all_holds();
             let served: Vec<u64> = self.open.lock().keys().copied().collect();
             crate::control_ops::devtools::close_served(&served);
-            drop(self.wake.take());
+            if let Some(wake) = self.wake.take() {
+                let _ = wake.shutdown(std::net::Shutdown::Both);
+            }
             for (_, stream) in self.open.lock().drain() {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
@@ -2053,6 +2080,31 @@ pub mod socket {
                 assert!(app.control_socket_healthy());
                 rival.join().expect("rival restart");
             }
+            app.stop_control_socket();
+        }
+
+        #[test]
+        fn a_restart_while_a_spawned_child_still_holds_copies_of_the_servers_fds_succeeds() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = private_folder(&dir, "data");
+            let socket = folder.join("ArdiaControl.sock");
+            let app = control_app(&folder, "ipc-spawned-child-copies");
+            app.set_control_socket_retry_delay(Duration::from_secs(3600));
+            let held = take_lock(&socket).expect("another instance holds the lock");
+            app.configure_control_socket(folder, Some(socket.clone()));
+            assert!(!app.control_socket_healthy());
+            let spawned_child_copy = held.0.try_clone().expect("copy");
+            drop(held);
+            assert!(app.ensure_control_socket());
+            drop(spawned_child_copy);
+            let spawned_child_copies = app.control_socket_fd_copies();
+            assert_eq!(spawned_child_copies.len(), 2);
+            std::fs::remove_file(&socket).expect("simulate socket lost during sleep");
+            crate::control_signals::notify_wake_in_scope();
+            assert!(app.control_socket_healthy());
+            drop(spawned_child_copies);
+            assert!(UnixStream::connect(&socket).is_ok());
             app.stop_control_socket();
         }
 
