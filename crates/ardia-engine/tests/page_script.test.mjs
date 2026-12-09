@@ -103,6 +103,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     stopImmediatePropagation() {
       this._stopped = true;
     }
+    stopPropagation() {
+      this._propagationStopped = true;
+    }
   }
 
   class MouseEvent extends Event {
@@ -208,6 +211,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     }
   }
 
+  class ShadowRoot extends EventTarget {}
+
   class Element extends Node {
     constructor({ localName, namespaceURI = XHTML_NS, baseURI, attrs = {}, nsAttrs = {}, parentElement = null } = {}) {
       super({ nodeType: 1, baseURI, parentElement });
@@ -215,6 +220,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       this._namespaceURI = namespaceURI;
       this._attrs = new Map(Object.entries(attrs));
       this._nsAttrs = new Map(Object.entries(nsAttrs));
+    }
+    attachShadow() {
+      return new ShadowRoot();
     }
     get localName() {
       return this._localName;
@@ -316,6 +324,20 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     }
     get fullscreenElement() {
       return null;
+    }
+    open() {
+      this.eraseListeners();
+      return this;
+    }
+    write() {
+      if (this.readyState !== "loading") this.eraseListeners();
+    }
+    writeln() {
+      this.write();
+    }
+    eraseListeners() {
+      listeners.delete(this);
+      listeners.delete(sandbox);
     }
     querySelector() {
       return null;
@@ -517,7 +539,10 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       }
     };
     const ancestors = path.slice(0, -1);
-    for (const node of ancestors) fire(node, true);
+    for (const node of ancestors) {
+      fire(node, true);
+      if (event._propagationStopped) return;
+    }
     fire(target, null);
     if (event.bubbles) for (const node of [...ancestors].reverse()) fire(node, false);
   };
@@ -1574,4 +1599,120 @@ test("a page's own capture listeners stopping submit or pagehide can't keep a re
   assert.equal(input.type, "text", "the eye revealed the password again");
   env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { target: env.sandbox }));
   assert.equal(input.type, "password", "leaving the page hides it again");
+});
+
+const blockedSite = () => {
+  const env = loadPageScript({ overrides: { DOMException } });
+  env.setUserActive(false);
+  env.receive("config", JSON.stringify({ blockAutoplay: true }));
+  return env;
+};
+const unaskedVideo = (env) => {
+  const video = new env.sandbox.HTMLMediaElement();
+  video._paused = false;
+  return video;
+};
+const shadowRootOf = (env, mode) => new env.sandbox.HTMLElement({ localName: "div" }).attachShadow({ mode });
+const refusedPlays = (env) => {
+  env.flushTimers();
+  return env.messages.filter((m) => m.kind === "autoplayBlocked").reduce((total, m) => total + m.data.count, 0);
+};
+const autoplayAsks = (env) => env.messages.filter((m) => m.kind === "autoplayAsk").length;
+const pressOnPage = (env) => env.sandbox.dispatchEvent(new env.sandbox.Event("pointerdown"));
+const showPage = (env, init) => env.sandbox.dispatchEvent(new env.sandbox.PageTransitionEvent("pageshow", init));
+
+test("a blocked site's autoplay is paused and counted when its play event reaches the page", () => {
+  const env = blockedSite();
+  const video = unaskedVideo(env);
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("play", video));
+  assert.equal(video.paused, true);
+  assert.equal(refusedPlays(env), 1);
+});
+
+test("autoplay in a shadow root the page attached is paused and counted on a blocked site", () => {
+  for (const mode of ["closed", "open"]) {
+    const env = blockedSite();
+    const root = shadowRootOf(env, mode);
+    const video = unaskedVideo(env);
+    env.dispatchAlong([root, video], mediaEvent("play", video));
+    assert.equal(video.paused, true, mode);
+    assert.equal(refusedPlays(env), 1, mode);
+  }
+});
+
+test("a shadow-root video that played before the block arrived is paused when it does", () => {
+  const env = loadPageScript({ overrides: { DOMException } });
+  env.setUserActive(false);
+  const root = shadowRootOf(env, "closed");
+  const video = unaskedVideo(env);
+  env.dispatchAlong([root, video], mediaEvent("play", video));
+  assert.equal(video.paused, false);
+  env.receive("config", JSON.stringify({ blockAutoplay: true }));
+  assert.equal(video.paused, true);
+});
+
+test("after a press on the page, a shadow-root video plays on a blocked site", () => {
+  const env = blockedSite();
+  const root = shadowRootOf(env, "closed");
+  pressOnPage(env);
+  const video = unaskedVideo(env);
+  env.dispatchAlong([root, video], mediaEvent("play", video));
+  assert.equal(video.paused, false);
+  assert.equal(refusedPlays(env), 0);
+});
+
+test("a page stopping play at its own window capture listener can't hide a blocked site's autoplay", () => {
+  const env = blockedSite();
+  vm.runInContext(`addEventListener("play", (e) => e.stopPropagation(), true); addEventListener("play", (e) => e.stopImmediatePropagation(), true)`, env.context);
+  const video = unaskedVideo(env);
+  env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event("play", { target: video }));
+  assert.equal(video.paused, true);
+  assert.equal(refusedPlays(env), 1);
+});
+
+test("document.open() and a document.write after load can't hide a blocked site's autoplay", () => {
+  for (const reopen of [(env) => env.document.open(), (env) => env.document.write("<video autoplay>"), (env) => env.document.writeln("<video autoplay>")]) {
+    const env = blockedSite();
+    reopen(env);
+    const video = unaskedVideo(env);
+    env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("play", video));
+    assert.equal(video.paused, true, String(reopen));
+    assert.equal(refusedPlays(env), 1, String(reopen));
+  }
+});
+
+test("a press on the page after document.open() still lets a blocked site's script play", async () => {
+  const env = blockedSite();
+  env.document.open();
+  const video = new env.sandbox.HTMLMediaElement();
+  await assert.rejects(() => video.play(), { name: "NotAllowedError" });
+  pressOnPage(env);
+  await video.play();
+  assert.equal(video.paused, false);
+});
+
+test("a page restored from the cache asks again whether its site blocks autoplay, even after document.open()", () => {
+  const env = loadPageScript();
+  showPage(env, { persisted: false });
+  showPage(env, { persisted: true, isTrusted: false });
+  assert.equal(autoplayAsks(env), 0);
+  showPage(env, { persisted: true });
+  assert.equal(autoplayAsks(env), 1);
+  env.document.open();
+  showPage(env, { persisted: true });
+  assert.equal(autoplayAsks(env), 2);
+});
+
+test("the answer after a restore pauses what plays unasked, and lifts the block when the site no longer has one", () => {
+  const env = loadPageScript({ overrides: { DOMException } });
+  env.setUserActive(false);
+  const video = unaskedVideo(env);
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("play", video));
+  env.receive("autoplay", JSON.stringify({ blocked: true }));
+  assert.equal(video.paused, true);
+  assert.equal(refusedPlays(env), 1);
+  env.receive("autoplay", JSON.stringify({ blocked: false }));
+  const next = unaskedVideo(env);
+  env.dispatchAlong([env.sandbox, env.document, next], mediaEvent("play", next));
+  assert.equal(next.paused, false);
 });
