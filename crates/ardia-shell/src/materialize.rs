@@ -481,6 +481,14 @@ fn is_http_uri(source: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
+fn is_windows_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
 fn local_image_path(source: &str) -> Option<PathBuf> {
     if source.is_empty() || source.len() > MAX_IMAGE_URI_BYTES || source.contains('\0') {
         return None;
@@ -491,15 +499,16 @@ fn local_image_path(source: &str) -> Option<PathBuf> {
     {
         let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
         let decoded = decode_percent_path(stripped)?;
+        #[cfg(windows)]
+        let decoded = decoded
+            .strip_prefix('/')
+            .filter(|rest| is_windows_drive(rest))
+            .map(str::to_owned)
+            .unwrap_or(decoded);
         let path = PathBuf::from(decoded);
         return path.is_absolute().then_some(path);
     }
-    let bytes = source.as_bytes();
-    let windows_drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    if source.starts_with('/') || windows_drive {
+    if source.starts_with('/') || is_windows_drive(source) {
         return Some(PathBuf::from(source));
     }
     None
@@ -635,14 +644,28 @@ mod tests {
             resolve_image_source("http://127.0.0.1:8080/thumb.jpg"),
             Some(ImageKind::Uri(_))
         ));
-        assert!(matches!(
-            resolve_image_source("file:///tmp/fav%20icon.png"),
-            Some(ImageKind::File(path)) if path == std::path::Path::new("/tmp/fav icon.png")
-        ));
-        assert!(matches!(
-            resolve_image_source("/tmp/local.png"),
-            Some(ImageKind::File(path)) if path == std::path::Path::new("/tmp/local.png")
-        ));
+        #[cfg(not(windows))]
+        {
+            assert!(matches!(
+                resolve_image_source("file:///tmp/fav%20icon.png"),
+                Some(ImageKind::File(path)) if path == std::path::Path::new("/tmp/fav icon.png")
+            ));
+            assert!(matches!(
+                resolve_image_source("/tmp/local.png"),
+                Some(ImageKind::File(path)) if path == std::path::Path::new("/tmp/local.png")
+            ));
+        }
+        #[cfg(windows)]
+        {
+            assert!(matches!(
+                resolve_image_source("file:///C:/tmp/fav%20icon.png"),
+                Some(ImageKind::File(path)) if path == std::path::Path::new("C:/tmp/fav icon.png")
+            ));
+            assert!(matches!(
+                resolve_image_source("C:/tmp/local.png"),
+                Some(ImageKind::File(path)) if path == std::path::Path::new("C:/tmp/local.png")
+            ));
+        }
         assert!(matches!(
             resolve_image_source("data:image/png;base64,iVBORw0KGgo="),
             Some(ImageKind::Inline(_))
