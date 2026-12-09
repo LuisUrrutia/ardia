@@ -1299,6 +1299,57 @@ mod mac {
         shot.settle();
     }
 
+    fn shoot_the_share_sheet_with_and_without_the_native_picker() {
+        for look in ["light", "dark"] {
+            for native in [false, true] {
+                for (index, segment) in [(1usize, "windows"), (2usize, "screen")] {
+                    let mut tabs: Vec<TabId> = Vec::new();
+                    let mut shot = Shot::open(|host, window| {
+                        tabs = titled_tabs(host, window, 1);
+                        host.dispatch(Action::UpdateSettings {
+                            patch: SettingsPatch::new().set("appearance", look),
+                            from_sync: false,
+                        });
+                        host.set_native_display_picker(native);
+                    });
+                    shot.host.set_display_request(
+                        &tabs[0],
+                        ardia_ui::media::share::DisplayRequest {
+                            id: format!("shot-{look}-{native}-{segment}"),
+                            origin: "https://meet.example".into(),
+                            frame_origin: "https://meet.example".into(),
+                            audio: Some(ardia_ui::media::share::AudioOffer {
+                                tab: true,
+                                screen: true,
+                                window: Some("application".into()),
+                            }),
+                            controller: false,
+                        },
+                    );
+                    for _ in 0..10 {
+                        shot.cx.advance_clock(std::time::Duration::from_millis(100));
+                        shot.settle();
+                    }
+                    let strip = bounds_of(&mut shot, "share-segments");
+                    let third = strip.size.width / 3.0;
+                    press(
+                        &mut shot,
+                        gpui::point(
+                            strip.origin.x + third * (index as f32 + 0.5),
+                            strip.center().y,
+                        ),
+                    );
+                    let state = if native { "native" } else { "notice" };
+                    save_around(
+                        &mut shot,
+                        &format!("share-{segment}-{state}-{look}"),
+                        &["share-picker"],
+                    );
+                }
+            }
+        }
+    }
+
     fn shoot_tab_speakers() {
         for (look, surface) in [
             ("light", "row"),
@@ -1853,12 +1904,190 @@ mod mac {
         }
     }
 
+    fn window_image(
+        shot: &mut Shot,
+        handle: AnyWindowHandle,
+        width: f32,
+        height: f32,
+    ) -> image::RgbaImage {
+        shot.cx
+            .update_window(handle, |_, window, _| window.refresh())
+            .expect("the window is open");
+        shot.cx.run_until_parked();
+        let image = shot
+            .cx
+            .capture_screenshot(handle)
+            .expect("an offscreen render");
+        let scale = image.width() as f32
+            / shot
+                .cx
+                .update_window(handle, |_, window, _| {
+                    f32::from(window.viewport_size().width)
+                })
+                .expect("the window is open");
+        let w = ((width * scale) as u32).min(image.width());
+        let h = ((height * scale) as u32).min(image.height());
+        image::imageops::crop_imm(&image, 0, 0, w, h).to_image()
+    }
+
+    fn sidebar_text_stage(appearance: &str, minimalism: bool) -> (Shot, AnyWindowHandle) {
+        use ardia_ui::settings::rows::Pane;
+        use ardia_ui::settings::{SettingsDestination, request};
+        let mut shot = Shot::open(|host, window| {
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("appearance", appearance)
+                    .set("minimalismMode", minimalism),
+                from_sync: false,
+            });
+            let mut tabs = Vec::new();
+            for (url, title) in [
+                ("https://mail.example/", "Mail"),
+                ("https://calendar.example/", "Calendar"),
+                ("https://chat.example/", "Chat"),
+                (
+                    "https://docs.example/plan",
+                    "Quarterly planning: goals, owners and dates",
+                ),
+                ("https://docs.example/review", "Design review notes"),
+                ("https://docs.example/spec", "Sidebar spec"),
+                (
+                    "https://news.example/",
+                    "Morning news: the week ahead in tech",
+                ),
+                ("https://recipes.example/", "Weeknight recipes"),
+            ] {
+                let tab = host
+                    .store()
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url: Some(url.into()),
+                            ..NewTab::default()
+                        },
+                    })
+                    .expect("a new tab")
+                    .tab
+                    .expect("a tab id");
+                host.dispatch(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: ardia_state::actions::PageUpdate {
+                        title: Some(title.into()),
+                        ..Default::default()
+                    },
+                });
+                tabs.push(tab);
+            }
+            for tab in &tabs[..3] {
+                host.dispatch(Action::SetPin {
+                    tab: tab.clone(),
+                    pin: Some(ardia_state::model::TabPin::TILE),
+                });
+            }
+            host.dispatch(Action::GroupTabs {
+                tabs: tabs[3..6].to_vec(),
+                name: "Work".into(),
+                pinned: false,
+            });
+            host.dispatch(Action::GroupTabs {
+                tabs: tabs[4..6].to_vec(),
+                name: "Design".into(),
+                pinned: false,
+            });
+            host.dispatch(Action::ActivateTab {
+                tab: tabs[4].clone(),
+            });
+        });
+        let shared: Arc<dyn UiHost> = shot.host.clone();
+        let settings = shot
+            .cx
+            .update(|cx| {
+                request(
+                    SettingsDestination {
+                        reveal: Some("appearance.sidebarTextSize"),
+                        ..SettingsDestination::pane(Pane::Appearance)
+                    },
+                    cx,
+                );
+                ardia_ui::open_settings_window(shared, cx)
+            })
+            .expect("settings open");
+        shot.settle();
+        (shot, settings)
+    }
+
+    fn sidebar_text_frame(shot: &mut Shot, settings: AnyWindowHandle, name: &str, n: usize) {
+        shot.settle();
+        let main = shot.handle;
+        let browser = window_image(shot, main, 300.0, 600.0);
+        let pane = window_image(shot, settings, 820.0, 600.0);
+        let height = browser.height().max(pane.height());
+        let mut frame = image::RgbaImage::from_pixel(
+            browser.width() + pane.width(),
+            height,
+            image::Rgba([128, 128, 128, 255]),
+        );
+        image::imageops::overlay(&mut frame, &browser, 0, 0);
+        image::imageops::overlay(&mut frame, &pane, i64::from(browser.width()), 0);
+        let dir = PathBuf::from(
+            std::env::var("ARDIA_SHOTS").unwrap_or_else(|_| "/tmp/ardia-shots".into()),
+        );
+        std::fs::create_dir_all(&dir).expect("the shots folder");
+        let label = std::env::var("ARDIA_SHOT_LABEL").unwrap_or_else(|_| "now".into());
+        let path = dir.join(format!("{name}-{label}-{n:02}.png"));
+        frame.save(&path).expect("the png is written");
+        eprintln!("wrote {}", path.display());
+    }
+
+    fn film_sidebar_text_sizes() {
+        let walk = [
+            serde_json::json!("default"),
+            serde_json::json!(11),
+            serde_json::json!(12),
+            serde_json::json!("default"),
+            serde_json::json!(14),
+            serde_json::json!("large"),
+            serde_json::json!(16),
+            serde_json::json!("larger"),
+            serde_json::json!(18),
+            serde_json::json!(19),
+            serde_json::json!(20),
+        ];
+        for appearance in ["light", "dark"] {
+            let (mut shot, settings) = sidebar_text_stage(appearance, false);
+            for (n, size) in walk.iter().enumerate() {
+                shot.host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("sidebarTextSize", size.clone()),
+                    from_sync: false,
+                });
+                sidebar_text_frame(
+                    &mut shot,
+                    settings,
+                    &format!("sidebar-text-size-{appearance}"),
+                    n,
+                );
+            }
+        }
+        let (mut shot, settings) = sidebar_text_stage("light", true);
+        for (n, size) in [serde_json::json!(11), serde_json::json!(20)]
+            .iter()
+            .enumerate()
+        {
+            shot.host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("sidebarTextSize", size.clone()),
+                from_sync: false,
+            });
+            sidebar_text_frame(&mut shot, settings, "sidebar-text-size-minimalism", n);
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
         let films: &[(&str, fn())] = &[
+            ("sidebar-text-size", film_sidebar_text_sizes),
             ("settings-languages", shoot_settings_in_each_language),
             (
                 "browser-languages",
@@ -1879,6 +2108,10 @@ mod mac {
             ),
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
             ("tab-speakers", shoot_tab_speakers),
+            (
+                "share-native-picker",
+                shoot_the_share_sheet_with_and_without_the_native_picker,
+            ),
             (
                 "settings-auto-hide",
                 shoot_the_auto_hide_tabs_row_in_settings,
