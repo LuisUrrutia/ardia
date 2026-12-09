@@ -39,8 +39,8 @@ Options:
   --framework <path>   Chromium Framework.framework to bundle (default: $ARDIACORE_FRAMEWORK,
                        then the published prebuilt engine for this tree's engine key)
   --strict-engine      Fail when the prebuilt engine for the engine key can't be fetched instead of
-                       bundling a cached engine (always on with --release, --brand release, --engine-commit,
-                       CI, ARDIA_RELEASE, ARDIA_RELEASE_VERSION, ARDIACORE_ENGINE_COMMIT or ARDIA_STRICT_ENGINE=1)
+                       bundling the newest cached engine (always on with --release, --brand release,
+                       CI, ARDIA_RELEASE, ARDIA_RELEASE_VERSION or ARDIA_STRICT_ENGINE=1)
   --engine-commit <rev>
                        Match the prebuilt engine to <rev>'s engine key instead of HEAD's
                        (default: $ARDIACORE_ENGINE_COMMIT, then HEAD)
@@ -77,9 +77,9 @@ The prebuilt engine is the row for the engine key (engine/engine-key.sh --platfo
 packages/ardiacore/prebuilt-engines.tsv, read from the commit, then the working tree, then
 origin/main, then GitHub's main. It is downloaded once from its release, checked against its
 SHA-256 and kept in ARDIA_ENGINE_CACHE/<key:12>. When no engine is published for the key, or it can't be
-downloaded, a debug dev build bundles a complete engine from ARDIA_ENGINE_CACHE for its CPU instead (the
-newest one the prebuilt table lists, else the one downloaded last), warns which key it asked for and which it
-used, and records ArdiaEngineMatch "nearest"; a release, CI, --engine-commit or --strict-engine build fails.
+downloaded, a debug dev build bundles the newest complete engine in ARDIA_ENGINE_CACHE for its CPU instead,
+warns which key it asked for and which it used, and records ArdiaEngineMatch "nearest"; a release, CI or
+--strict-engine build fails.
 
 Run it hidden, without taking focus:
   open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-scratch <out>/Ardia.app
@@ -98,8 +98,6 @@ test_build=0
 out=""
 framework="${ARDIACORE_FRAMEWORK:-}"
 engine_commit="${ARDIACORE_ENGINE_COMMIT:-HEAD}"
-engine_commit_named=0
-[[ -z "${ARDIACORE_ENGINE_COMMIT:-}" ]] || engine_commit_named=1
 local_engine=0
 print_framework=0
 link=0
@@ -139,13 +137,9 @@ while [[ $# -gt 0 ]]; do
     --engine-commit)
       [[ $# -ge 2 && -n "$2" ]] || fail "--engine-commit needs a commit"
       engine_commit="$2"
-      engine_commit_named=1
       shift
       ;;
-    --engine-commit=*)
-      engine_commit="${1#--engine-commit=}"
-      engine_commit_named=1
-      ;;
+    --engine-commit=*) engine_commit="${1#--engine-commit=}" ;;
     --local-engine) local_engine=1 ;;
     --strict-engine) strict_engine=1 ;;
     --print-framework) print_framework=1 ;;
@@ -280,36 +274,18 @@ pass --engine-commit <a commit with a published engine, e.g. origin/main>, --fra
 }
 
 engine_strict() {
-  [[ $strict_engine -eq 1 || $release -eq 1 || $engine_commit_named -eq 1 || "$brand" == release ]] && return 0
+  [[ $strict_engine -eq 1 || $release -eq 1 || "$brand" == release ]] && return 0
   [[ "${ARDIA_STRICT_ENGINE:-0}" == 1 || -n "${ARDIA_RELEASE:-}" || -n "${ARDIA_RELEASE_VERSION:-}" ]] && return 0
   [[ -n "${CI:-}" && "${CI}" != false && "${CI}" != 0 ]]
 }
 
-cached_engine_ok() {
-  local dir="$1" name="${1##*/}"
-  [[ "${name:0:12}" =~ ^[0-9a-f]{12}$ && "${name:12}" == "$engine_cache_suffix" ]] || return 1
-  [[ -f "$dir/.complete" && -x "$dir/$framework_name/Chromium Framework" ]] || return 1
-  [[ "$(awk '{ print $1; exit }' "$dir/.complete")" == "${name:0:12}"* ]]
-}
-
-published_keys_newest_first() {
-  { git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null \
-    || cat "$repo/$prebuilt_table" 2>/dev/null \
-    || git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null \
-    || true; } | awk '$1 ~ /^[0-9a-f]+$/ && length($1) == 40 { keys[++n] = $1 } END { for (i = n; i > 0; i--) print keys[i] }'
-}
-
-fallback_cached_engine() {
-  local key dir newest=""
-  while IFS= read -r key; do
-    dir="$engine_cache/${key:0:12}$engine_cache_suffix"
-    if cached_engine_ok "$dir" && [[ "$(awk '{ print $1; exit }' "$dir/.complete")" == "$key" ]]; then
-      printf '%s' "$dir"
-      return 0
-    fi
-  done < <(published_keys_newest_first)
+newest_cached_engine() {
+  local dir name newest=""
   for dir in "$engine_cache"/*; do
-    cached_engine_ok "$dir" || continue
+    name="${dir##*/}"
+    [[ "${name:0:12}" =~ ^[0-9a-f]{12}$ && "${name:12}" == "$engine_cache_suffix" ]] || continue
+    [[ -f "$dir/.complete" && -x "$dir/$framework_name/Chromium Framework" ]] || continue
+    [[ "$(awk '{ print $1; exit }' "$dir/.complete")" == "${name:0:12}"* ]] || continue
     if [[ -z "$newest" || "$dir/.complete" -nt "$newest/.complete" ]]; then
       newest="$dir"
     fi
@@ -347,9 +323,9 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
       if framework="$(resolve_prebuilt "$engine_key")"; then
         engine_match="$(prebuilt_match)"
       elif engine_strict; then
-        fail "a release, CI, --engine-commit or --strict-engine build bundles only the engine for its own key ${engine_key:0:12}, never a cached one"
+        fail "a release, CI or --strict-engine build bundles only the engine for its own key ${engine_key:0:12}, never a cached one"
       else
-        cached="$(fallback_cached_engine)" \
+        cached="$(newest_cached_engine)" \
           || fail "no engine is cached in $engine_cache to fall back to; pass --framework <path> or --local-engine"
         framework="$cached/$framework_name"
         engine_match="nearest"
