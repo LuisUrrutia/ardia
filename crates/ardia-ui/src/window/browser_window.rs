@@ -4569,7 +4569,9 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("page_focus_released_by_detached_viewport");
             self.focused_viewport = None;
             self.focus_tab = None;
-            cx.defer_in(window, |view, window, cx| view.restore_page_focus(window, cx));
+            cx.defer_in(window, |view, window, cx| {
+                view.restore_page_focus(window, cx)
+            });
         }
         let mounted: Vec<TabId> = frame.mounted.iter().map(|(tab, _)| tab.clone()).collect();
         if self
