@@ -2389,18 +2389,6 @@ impl AppCoordinator {
             }
         }
         let listed = state.tab(tab.as_str())?;
-        let candidate_url = listed
-            .live
-            .navigation
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .unwrap_or(&listed.url);
-        if self.plugins_discovering()
-            && ardia_ui::InternalPage::of(candidate_url).is_none()
-            && ardia_ui::plugins::overlays::plugin_page_name(candidate_url).is_some()
-        {
-            return None;
-        }
         let profile = self.resolve_profile(&listed.engine_profile_id())?;
         let restore = listed
             .page
