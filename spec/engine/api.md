@@ -474,7 +474,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `find` / `stopFinding` | `text, forward` | `{ok}` | `Find`, `StopFinding` | Win |
 | `zoomStep` | `direction` | `{ok}` | `ZoomStep` | Win |
 | `executeJavaScript` | `code` | `{ok}` | `ExecuteJavaScript` (main frame) | Win |
-| `evaluate` | `code` | `{result}`: the JSON text `code` hands to `post('result', json)`, run in the main frame's main world and awaited through DevTools `Runtime.evaluate` (a JSON-encoded string: `"42"`, `"\"hi\""`), or `null` for no value, an exception or a result over the engine's 4 MiB limit | `evaluate_js` | Win, Linux |
+| `evaluate` | `code` | `{result}`: the JSON text `code` hands to `post('result', json)`, run in the main frame's main world and awaited through DevTools `Runtime.evaluate` (a JSON-encoded string: `"42"`, `"\"hi\""`), or `null` for a result that isn't text, an exception or a result over the engine's 4 MiB limit; code that never posts gets no reply until its page's context goes away or the tab closes | `evaluate_js` | Win, Linux |
 | `navigationEntries` | | `{entries}` | `navigation_entries` | Win |
 | `getSecurityInfo` | | `SecurityInfo` | `security_info` | Win |
 | `showDevTools` | `panel?` | `{ok}` | `ShowDevTools`, `ShowDevToolsPanel` | Win |
