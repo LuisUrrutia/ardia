@@ -556,6 +556,19 @@ fn opening_a_new_tab_bar_after_copying_still_hints_once(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_new_tab_command_bar_that_replaces_the_copied_one_still_hints(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.set(cx, "newTabOpens", "commandBar");
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    b.keys(cx, "cmd-t");
+    assert!(b.panel_open(cx), "the new tab bar takes over in place");
+    assert!(shortcut_hints(&b).is_empty(), "no bar has closed yet");
+    close_bar(&b, cx);
+    assert_eq!(shortcut_hints(&b).len(), 1);
+}
+
+#[gpui::test]
 fn closing_the_bar_without_copying_shows_no_shortcut_hint(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.keys(cx, "cmd-l");
