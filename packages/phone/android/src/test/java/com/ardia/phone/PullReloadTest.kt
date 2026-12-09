@@ -17,7 +17,7 @@ class PullReloadTest {
     @Test
     fun completionIsVisibleWhenTheReloadFinishedBeforeObservation() = runTest {
         val state = MutableStateFlow(PageState(loadCompletions = 4))
-        val beforeReload = state.value.loadCompletions
+        val beforeReload = state.value
         state.value = state.value.copy(isLoading = true)
         state.value = state.value.copy(isLoading = false, loadCompletions = 5)
 
@@ -28,7 +28,7 @@ class PullReloadTest {
     @Test
     fun aLoadInProgressKeepsTheIndicatorUntilItFinishes() = runTest {
         val state = MutableStateFlow(PageState(isLoading = true, loadCompletions = 4))
-        val completion = async { state.awaitPullReload(4) }
+        val completion = async { state.awaitPullReload(PageState(loadCompletions = 4)) }
         testScheduler.runCurrent()
         assertFalse(completion.isCompleted)
 
@@ -41,7 +41,7 @@ class PullReloadTest {
     fun anEarlierCompletionDoesNotDismissTheIndicator() = runTest {
         val state = MutableStateFlow(PageState(loadCompletions = 4))
 
-        assertFalse(state.awaitPullReload(4))
+        assertFalse(state.awaitPullReload(state.value))
         assertEquals(PullToRefreshRules.TIMEOUT_MILLIS, currentTime)
     }
 
@@ -49,7 +49,21 @@ class PullReloadTest {
     fun aNewNavigationDoesNotHideTheRecordedCompletion() = runTest {
         val state = MutableStateFlow(PageState(isLoading = true, loadCompletions = 5))
 
-        assertTrue(state.awaitPullReload(4))
+        assertTrue(state.awaitPullReload(PageState(loadCompletions = 4)))
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
+    fun theReloadsCommitEndsThePullBeforeTheLoadFinishes() = runTest {
+        val state = MutableStateFlow(PageState(loadCompletions = 4, loadCommits = 7))
+        val atPull = state.value
+        val completion = async { state.awaitPullReload(atPull) }
+        state.value = state.value.copy(isLoading = true)
+        testScheduler.runCurrent()
+        assertFalse(completion.isCompleted)
+
+        state.value = state.value.copy(loadCommits = 8)
+        assertTrue(completion.await())
         assertEquals(0L, currentTime)
     }
 }

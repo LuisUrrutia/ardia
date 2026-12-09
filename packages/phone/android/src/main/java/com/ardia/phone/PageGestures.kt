@@ -445,7 +445,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
         current.reload()
         animate(pull, PullToRefreshRules.HOLD_DP, PageSettle.pull.durationMillis, ::showPull, PageSettle.pull.interpolator) {}
         settle = scope.launch {
-            val completed = current.state.awaitPullReload(state.loadCompletions)
+            val completed = current.state.awaitPullReload(state)
             if (!completed && !current.isPrivate) {
                 PendingCounts.counter(context.applicationContext, "pull_refresh_timeouts")()
             }
@@ -608,9 +608,9 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     }
 }
 
-internal suspend fun StateFlow<PageState>.awaitPullReload(previousCompletions: Long): Boolean =
+internal suspend fun StateFlow<PageState>.awaitPullReload(atPull: PageState): Boolean =
     withTimeoutOrNull(PullToRefreshRules.TIMEOUT_MILLIS) {
-        first { it.loadCompletions != previousCompletions }
+        first { it.loadCommits != atPull.loadCommits || it.loadCompletions != atPull.loadCompletions }
     } != null
 
 internal object PageSettle {

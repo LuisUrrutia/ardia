@@ -1041,6 +1041,7 @@ internal class WebViewPage(
     internal fun pageCommitVisible(web: WebView) {
         if (web !== webView) return
         visibleDocument = startedDocuments
+        update { it.copy(loadCommits = it.loadCommits + 1) }
         logins.commitVisible(web)
     }
 
