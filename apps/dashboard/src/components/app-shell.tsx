@@ -345,6 +345,8 @@ export function ShellSkeleton() {
   );
 }
 
+const OTHER_OPEN_DIALOG = '[role="dialog"][data-state="open"]:not([data-mobile="true"])';
+
 export function AppShell({ email, children }: { email: string; children: ReactNode }) {
   const loading = useIsFetching() > 0;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -353,6 +355,7 @@ export function AppShell({ email, children }: { email: string; children: ReactNo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (document.querySelector(OTHER_OPEN_DIALOG)) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
       }

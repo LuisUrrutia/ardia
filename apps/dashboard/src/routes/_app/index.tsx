@@ -154,7 +154,9 @@ function OverviewPage() {
                   sub={
                     p.d7Retention !== null
                       ? `${p.d1Retention !== null ? "D1 · " : "D1 pending · "}${formatPercent(p.d7Retention, 0)} D7${p.d7Historical ? " (last 14 cohorts)" : ""}`
-                      : `${formatExact(p.d1People)} people`
+                      : p.d1People !== null
+                        ? `${formatExact(p.d1People)} people`
+                        : undefined
                   }
                   to="/funnels"
                 />

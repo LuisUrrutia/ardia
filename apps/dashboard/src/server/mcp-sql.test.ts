@@ -145,6 +145,7 @@ test("external-source table functions, including meilisearch, and quoted FORMAT 
     assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
   }
   assert.equal(validateReadOnlySql("SELECT 'FORMAT TSV' AS note").ok, true);
+  assert.equal(validateReadOnlySql("SELECT `format`, count() FROM system.query_log GROUP BY `format` ORDER BY `format` DESC").ok, true);
 });
 
 test("keyword refusals tell the caller how to use a reserved word as a column name", () => {

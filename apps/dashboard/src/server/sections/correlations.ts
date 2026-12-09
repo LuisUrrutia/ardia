@@ -18,14 +18,14 @@ import {
 import { windowFor } from "../../lib/range";
 import { num, query, str } from "../clickhouse";
 import { dayBuckets, floorDay } from "../series";
-import { ACTIVITY_EVENT_NAMES, ACTIVITY_EVENTS, OTEL_APP_SOURCE, OTEL_DAILY, OTEL_MAC, OTEL_SITE, at, otelDateSpan, otelDayBucket, otelLogs } from "../sql";
+import { OTEL_APP_SOURCE, OTEL_DAILY, OTEL_MAC, OTEL_SITE, at, otelDateSpan, otelDayBucket, otelLogs } from "../sql";
 
 const MIN_SEGMENT_PAIRS = 10;
 const MIN_SERIES_DAYS = 14;
 const DAY_MS = 86_400_000;
 
-const APP_ACTIVITY_EVENTS = ACTIVITY_EVENT_NAMES;
-const APP_ACTIVITY_IN = ACTIVITY_EVENTS;
+const APP_ACTIVITY_EVENTS = ["app_launched", "perf_launch", "app_session_ended", "perf_memory"] as const;
+const APP_ACTIVITY_IN = APP_ACTIVITY_EVENTS.map((e) => `'${e}'`).join(", ");
 
 type MetricSql = {
   events: readonly string[];
@@ -72,7 +72,7 @@ function eventMatch(spec: MetricSql): string {
 
 function aggSql(spec: MetricSql, alias: string): string {
   if (spec.agg === "uniqDays") return `toFloat64(uniqIf(toDate(Timestamp), ${eventMatch(spec)} AND (${spec.filter}))) AS ${alias}`;
-  if (spec.agg === "count") return `toFloat64(countIf(${eventMatch(spec)} AND (${spec.filter}))) / greatest(1, uniqIf(toDate(Timestamp), Event IN (${APP_ACTIVITY_IN}))) AS ${alias}`;
+  if (spec.agg === "count") return `toFloat64(countIf(${eventMatch(spec)} AND (${spec.filter}))) AS ${alias}`;
   return `quantileIf(0.5)(${spec.expr}, ${eventMatch(spec)} AND (${spec.filter})) AS ${alias}`;
 }
 
@@ -86,19 +86,20 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
   const logs = otelLogs(w.start);
   const seg = segmentExpr(input.segment);
   const sameSample = eventMatch(xSql) === eventMatch(ySql) && xSql.agg === "median" && ySql.agg === "median";
-  const anyCount = xSql.agg === "count" || ySql.agg === "count";
-  const scannedEvents = [...new Set([...xSql.events, ...ySql.events, ...(anyCount ? APP_ACTIVITY_EVENTS : [])])];
+  const bothCount = xSql.agg === "count" && ySql.agg === "count";
+  const scannedEvents = bothCount ? [...new Set([...xSql.events, ...ySql.events, ...APP_ACTIVITY_EVENTS])] : [...new Set([...xSql.events, ...ySql.events])];
 
   const pairsCte = sameSample
     ? `SELECT
          Uuid AS sample_key,
+         DistinctId AS owner,
          ${xSql.expr} AS x,
          ${ySql.expr} AS y,
          ${seg} AS seg
        FROM ${logs}
        WHERE ${eventMatch(xSql)} AND ${OTEL_APP_SOURCE} AND ${span}
          AND (${xSql.filter}) AND (${ySql.filter})`
-    : `SELECT sample_key, x, y, seg
+    : `SELECT sample_key, sample_key AS owner, x, y, seg
        FROM (
          SELECT
            DistinctId AS sample_key,
@@ -112,7 +113,7 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
          WHERE Event IN (${scannedEvents.map((e) => `'${e}'`).join(", ")})
            AND ${OTEL_APP_SOURCE} AND ${span} AND DistinctId != ''
          GROUP BY DistinctId
-         HAVING (${xSql.agg === "count" ? "active > 0" : "nx > 0"}) AND (${ySql.agg === "count" ? "active > 0" : "ny > 0"})
+         HAVING ${bothCount ? "(active > 0 OR nx > 0 OR ny > 0)" : `(${xSql.agg === "count" ? "1" : "nx > 0"}) AND (${ySql.agg === "count" ? "1" : "ny > 0"}) AND (nx > 0 OR ny > 0)`}
        )
        WHERE isFinite(x) AND isFinite(y)`;
 
@@ -127,11 +128,12 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
       quantile(0.02)(x),
       quantile(0.98)(x),
       covarPop(x, y),
-      varPop(x)
+      varPop(x),
+      uniq(owner)
     FROM pairs`;
 
   const segSql = `WITH pairs AS (${pairsCte})
-    SELECT seg, count() AS n, if(count() >= ${MIN_SEGMENT_PAIRS}, corr(x, y), nan) AS r, quantile(0.5)(x) AS mx, quantile(0.5)(y) AS my, quantile(0.9)(y) AS p90y
+    SELECT seg, count() AS n, if(count() >= ${MIN_SEGMENT_PAIRS}, corr(x, y), nan) AS r, quantile(0.5)(x) AS mx, quantile(0.5)(y) AS my, quantile(0.9)(y) AS p90y, uniq(owner) AS owners
     FROM pairs
     GROUP BY seg
     ORDER BY n DESC
@@ -160,6 +162,7 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
   const maxX = num(statRow?.[7]);
   const cov = num(statRow?.[8]);
   const varX = num(statRow?.[9]);
+  const people = num(statRow?.[10]);
   const slope = varX > 0 ? cov / varX : null;
   const intercept = slope !== null ? meanY - slope * meanX : null;
 
@@ -203,7 +206,7 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
       segment: str(row[0]) || "Unknown",
       count: num(row[1]),
       r: segR,
-      significant: interpretCorrelation(segR, num(row[1])).significant,
+      significant: interpretCorrelation(segR, num(row[6])).significant,
       medianX: num(row[3]),
       medianY: num(row[4]),
       p90Y: num(row[5]),
@@ -231,7 +234,8 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
     meanY,
     medianX,
     medianY,
-    interpretation: interpretCorrelation(r, n),
+    people,
+    interpretation: interpretCorrelation(r, people),
     bins,
     segments,
     points,
@@ -241,7 +245,7 @@ export async function correlateMetrics(input: ScatterCorrelationRequest, signal?
 
 type FeatureSpec = { key: string; label: string; group: string; sql: (cond: string) => string };
 
-const FEATURES: readonly FeatureSpec[] = [
+export const FEATURES: readonly FeatureSpec[] = [
   { key: "cmd_bar", label: "Used Command Bar", group: "Power workflows", sql: (c) => `maxIf(Event = 'command_bar_opened', ${c})` },
   { key: "split_view", label: "Opened Split View", group: "Power workflows", sql: (c) => `maxIf(Event = 'split_view_opened', ${c})` },
   { key: "pip", label: "Used Picture-in-Picture", group: "Media", sql: (c) => `maxIf(Event = 'pip_shown', ${c})` },
@@ -261,7 +265,7 @@ const FEATURES: readonly FeatureSpec[] = [
   { key: "cli", label: "Used Ardia CLI", group: "Developer", sql: (c) => `maxIf(ServiceName = 'ardia-cli', ${c})` },
 ];
 
-const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
+export const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
   retained_2d: `uniqIf(toDate(Timestamp), Event IN (${APP_ACTIVITY_IN})) >= 2`,
   retained_4d: `uniqIf(toDate(Timestamp), Event IN (${APP_ACTIVITY_IN})) >= 4`,
   long_session: "maxIf(toFloat64OrZero(LogAttributes['duration_minutes']), Event = 'app_session_ended') >= 30",
@@ -272,7 +276,7 @@ const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
 
 const OUTCOME_FEATURE: Partial<Record<CohortOutcomeId, string>> = { updated: "updated" };
 
-const COHORT_EVENTS = [
+export const COHORT_EVENTS = [
   ...APP_ACTIVITY_EVENTS,
   "app_updated",
   "app_freeze",
@@ -327,7 +331,7 @@ export async function correlateCohorts(input: CohortCorrelationRequest, signal?:
           AND ${span}
           AND DistinctId != ''
         GROUP BY DistinctId
-        HAVING first_day + ${followUpDays} < toDate(${at(w.end)})
+        HAVING first_day + ${followUpDays} < least(toDate(${at(w.end)}), today())
       )
       SELECT
         count(),

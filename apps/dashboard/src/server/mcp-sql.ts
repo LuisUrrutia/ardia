@@ -186,7 +186,7 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (/\bSETTINGS\s+[A-Za-z_][A-Za-z0-9_]*\s*=/i.test(unquoted)) {
     return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };
   }
-  if (/\bFORMAT\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(unquoted) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
+  if (/(?<!\bAS\s+)\bFORMAT(\s+[A-Za-z_][A-Za-z0-9_]*)?\s*$/i.test(bare) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
     return { ok: false, error: "Omit FORMAT and INTO OUTFILE clauses; results are returned as structured JSON" };
   }
   const isShowCreate = /^\s*SHOW\s+CREATE\b/i.test(bare);

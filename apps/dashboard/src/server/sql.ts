@@ -140,8 +140,7 @@ export const otelDayBucket = "toUnixTimestamp(toStartOfDay(Timestamp, 'UTC')) * 
 
 export const DAILY = `(event = 'daily_active' AND source = '${APP_SOURCES[0]}' AND ${prop("$lib")} = '${DAILY_LIB}' AND properties['$environment'] = 'production')`;
 export const OTEL_DAILY = `(Event = 'daily_active' AND ServiceName = '${APP_SOURCES[0]}' AND Lib = '${DAILY_LIB}' AND LogAttributes['$environment'] = 'production' AND ServiceVersion != '0.0.0-selftest')`;
-export const ACTIVITY_EVENT_NAMES = ["app_launched", "perf_memory", "usage_counts"] as const;
-export const ACTIVITY_EVENTS = sqlList(ACTIVITY_EVENT_NAMES);
+export const ACTIVITY_EVENTS = "'app_launched', 'perf_memory', 'usage_counts'";
 
 const NOT_A_CLICK: readonly SiteEvent[] = ["section_viewed", "mac_link_visit", "non_mac_visit"];
 export const CLICK_SITE_EVENTS = sqlList(SITE_EVENTS.filter((e) => !NOT_A_CLICK.includes(e)));

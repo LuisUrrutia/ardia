@@ -53,10 +53,10 @@ export const CORRELATION_METRICS: readonly CorrelationMetricDef[] = [
   { id: "session_minutes", label: "Session length (min)", shortLabel: "Session", group: "Engagement", unit: "minutes", event: "app_session_ended", description: "Duration of completed browser sessions" },
   { id: "freeze_ms", label: "Freeze duration (ms)", shortLabel: "Freeze ms", group: "Reliability", unit: "ms", event: "app_freeze", description: "Median main-thread freeze duration" },
   { id: "active_days", label: "Active days in window", shortLabel: "Active days", group: "Engagement", unit: "count", event: "app_launched", description: "Distinct UTC days a user was active" },
-  { id: "crashes", label: "Crashes per active day", shortLabel: "Crashes/day", group: "Reliability", unit: "count", event: "$exception", description: "Native crashes per day the user was active" },
-  { id: "freezes", label: "Freezes per active day", shortLabel: "Freezes/day", group: "Reliability", unit: "count", event: "app_freeze", description: "App freezes per day the user was active" },
-  { id: "command_bar_opens", label: "Command bar opens per active day", shortLabel: "Cmd bar/day", group: "Engagement", unit: "count", event: "command_bar_opened", description: "Command bar invocations per day the user was active" },
-  { id: "split_views", label: "Split views per active day", shortLabel: "Splits/day", group: "Engagement", unit: "count", event: "split_view_opened", description: "Split view sessions opened per day the user was active" },
+  { id: "crashes", label: "Crashes per user", shortLabel: "Crashes", group: "Reliability", unit: "count", event: "$exception", description: "Native crashes experienced by the user" },
+  { id: "freezes", label: "Freezes per user", shortLabel: "Freezes", group: "Reliability", unit: "count", event: "app_freeze", description: "App freezes recorded for the user" },
+  { id: "command_bar_opens", label: "Command bar opens", shortLabel: "Cmd bar", group: "Engagement", unit: "count", event: "command_bar_opened", description: "Command bar invocations per user" },
+  { id: "split_views", label: "Split views opened", shortLabel: "Split views", group: "Engagement", unit: "count", event: "split_view_opened", description: "Split view sessions opened per user" },
 ] as const;
 
 export type SegmentId = "none" | "channel" | "arch" | "os_major" | "version";
