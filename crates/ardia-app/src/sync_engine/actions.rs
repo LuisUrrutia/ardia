@@ -28,7 +28,7 @@ fn image(png: Option<Vec<u8>>) -> SyncAnswer {
 
 fn disclose<T>(engine: &SyncEngine, reveal: impl FnOnce(Vec<String>) -> Option<T>) -> Option<T> {
     let words = engine.recovery_words()?;
-    if !owner_check::confirm(owner_check::REASON) {
+    if !owner_check::confirm(engine, owner_check::REASON) {
         return None;
     }
     reveal(words)
@@ -635,6 +635,86 @@ mod tests {
             "Studio".into(),
             Default::default(),
         )
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_asks_the_engine_to_confirm_the_owner_before_showing_the_words() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+
+        let _one_at_a_time = owner_check::SERIAL.lock();
+        owner_check::revoke();
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("owner-check"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let granted = Arc::new(AtomicBool::new(true));
+        {
+            let (asked, granted) = (asked.clone(), granted.clone());
+            mock.set_service_handler("ac_device_reauth", move |_, _| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Ok(serde_json::json!({ "granted": granted.load(Ordering::SeqCst) }))
+            });
+        }
+        let browser: Arc<dyn ardia_engine::BrowserEngine> = mock;
+        let app = crate::coordinator::AppCoordinator::new(
+            store.clone(),
+            browser,
+            crate::CoordinatorConfig::default(),
+        );
+        app.start();
+        app.pump();
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = SyncEngine::with_parts(
+            data.path(),
+            true,
+            store,
+            Some(app.weak()),
+            Box::new(crate::sync_engine::keys::FileKeyStore::new(data.path())),
+            Arc::new(crate::sync_engine::vault::PlainFolders),
+            "Studio".into(),
+            Default::default(),
+        );
+        let pumped = |action: SyncAction| {
+            std::thread::scope(|scope| {
+                let engine = &engine;
+                let job = scope.spawn(move || run(engine, action));
+                while !job.is_finished() {
+                    app.pump();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                job.join().unwrap()
+            })
+        };
+        let sync = folder.path().join("Ardia Sync");
+        assert!(matches!(
+            pumped(SyncAction::TurnOn {
+                folder: sync.to_string_lossy().into_owned()
+            }),
+            SyncAnswer::Done
+        ));
+
+        let shown = pumped(SyncAction::RecoveryWords);
+        assert!(
+            matches!(&shown, SyncAnswer::Words(Some(words)) if words.len() == 24),
+            "{shown:?}"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        owner_check::revoke();
+        granted.store(false, Ordering::SeqCst);
+        let refused = pumped(SyncAction::RecoveryWords);
+        assert!(matches!(refused, SyncAnswer::Words(None)), "{refused:?}");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        owner_check::revoke();
     }
 
     #[test]
