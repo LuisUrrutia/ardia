@@ -2747,7 +2747,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn keep_emptied_shared_folders(&self, action: &Action) {
-        if REMOVAL_CONFIRMED.with(std::cell::Cell::get)
+        if !matches!(
+            action,
+            Action::RemoveFromGroups { .. }
+                | Action::MoveGroup { .. }
+                | Action::DropIntoSplit { .. }
+        ) || REMOVAL_CONFIRMED.with(std::cell::Cell::get)
             || crate::sync_engine::pin_choices::writing_from_sync()
         {
             return;
@@ -2755,20 +2760,40 @@ impl AppCoordinator {
         let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(self) else {
             return;
         };
-        let state = self.store.snapshot();
+        for _ in 0..3 {
+            let state = self.store.snapshot();
+            let Some(filled) = self.with_emptied_shared_folders_kept(&folders, &state, action)
+            else {
+                return;
+            };
+            if self
+                .store
+                .replace_settled_if_current(&state, filled)
+                .is_ok()
+            {
+                ardia_telemetry::counts::count("shared_folders_kept_when_emptied");
+                return;
+            }
+        }
+    }
+
+    fn with_emptied_shared_folders_kept(
+        &self,
+        folders: &SharedFolders,
+        state: &BrowserState,
+        action: &Action,
+    ) -> Option<BrowserState> {
         let shared: Vec<&ardia_state::groups::TabGroup> = state
             .groups
             .values()
-            .filter(|g| shared_group_of(&state, &folders, &g.id).is_some())
+            .filter(|g| shared_group_of(state, folders, &g.id).is_some())
             .map(|g| g.as_ref())
             .collect();
         if shared.is_empty() {
-            return;
+            return None;
         }
         let now = ardia_state::store::now_ms();
-        let Ok((next, _)) = state.reduce(action.clone(), now, self.store.ids()) else {
-            return;
-        };
+        let (next, _) = state.reduce(action.clone(), now, self.store.ids()).ok()?;
         let mut filled: Option<BrowserState> = None;
         for g in shared {
             let emptied = !next.groups.contains_key(&g.id)
@@ -2777,19 +2802,12 @@ impl AppCoordinator {
             if !emptied {
                 continue;
             }
-            let base = filled.as_ref().unwrap_or(&state);
+            let base = filled.as_ref().unwrap_or(state);
             if let Some(with_row) = with_empty_folder_row(base, &g.id, self.store.ids(), now) {
                 filled = Some(with_row);
             }
         }
-        let Some(filled) = filled else { return };
-        if self
-            .store
-            .replace_settled_if_current(&state, filled)
-            .is_ok()
-        {
-            ardia_telemetry::counts::count("shared_folders_kept_when_emptied");
-        }
+        filled
     }
 
     fn ask_removal(
@@ -3463,8 +3481,19 @@ mod guard_tests {
         assert!(!tabs.contains(&group.tab_ids[0]));
         assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
         let folders = crate::sync_engine::ui_bridge::shared_folders(&mac.app).unwrap();
-        folders.round(&ProfileId::new("default"), &mac.key);
+        let key = mac.key.clone();
+        let round = std::thread::spawn(move || folders.round(&ProfileId::new("default"), &key));
+        mac.pump_until(|_| round.is_finished());
+        round.join().unwrap();
+        mac.pump();
         assert!(mac.bound(), "the emptied folder stays shared");
+        let s = mac.app.store.snapshot();
+        let group = s
+            .groups
+            .get(&mac.group)
+            .expect("sync keeps the emptied folder");
+        assert_eq!(group.tab_ids.len(), 1, "sync keeps one Empty Folder row");
+        assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
         mac.app.begin_shutdown();
     }
 }
