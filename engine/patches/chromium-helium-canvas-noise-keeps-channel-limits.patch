@@ -1,13 +1,14 @@
 SPDX-License-Identifier: GPL-3.0-only
 Changes code from Helium's helium/core/noise/canvas.patch (GPL-3.0, The Helium Authors).
 
-Helium's canvas noise moves every channel of a pixel it noises by up to 2, including channels at exactly 0 or 255
-(it only held alpha there). Pages read those exact values back as data. Google Maps' vector map draws its road
-shields from 9-patch PNGs (shield-*.9.png) and finds their stretch areas by reading back the 1px border, where every
-marker is opaque pure black. With noise on, about one marker pixel in seven came back as (2,0,1) or (0,0,2), the
-9-patch didn't parse, and the whole shield was scaled up as one bitmap: blurry, twice the size, with the number
-squeezed into its top. Colour keys, masks and QR or barcode readers that compare against 0 and 255 fail the same way,
-and flat white or black fills picked up visible speckle.
+Helium's canvas noise moves every channel of a pixel it noises by up to 2, including channels at exactly 0 or 255 (it
+only held alpha there). Pages read those exact values back as data. Google Maps' vector map draws its road shields
+from 9-patch PNGs (shield-*.9.png) and finds their stretch areas by reading back the 1px border, where every marker
+is opaque pure black. With noise on, about one marker pixel in eight came back off pure black, as (1,0,0) and the
+like (Helium 0.22.4, before flat areas got sparse noise: one in seven, as (2,0,1) or (0,0,2)), the 9-patch didn't
+parse, and the whole shield was scaled up as one bitmap: blurry, twice the size, with the number squeezed into its
+top. Colour keys, masks and QR or barcode readers that compare against 0 and 255 fail the same way, and flat white or
+black fills picked up visible speckle.
 
 A channel at 0 or 255 now keeps its exact value, and noise never moves another channel onto 0 or 255, so a page can
 trust an exact 0 or 255 it reads back. Every other channel gets the same noise as before, from the same hash
@@ -22,9 +23,9 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
  #include <cstdint>
 -#include <limits>
  #include <optional>
- #include <vector>
  
-@@ -58,7 +57,13 @@
+ #include "base/check_op.h"
+@@ -60,7 +59,13 @@
  constexpr RgbBytes kMinRgbInitialValue = {255u, 255u, 255u};
  constexpr RgbBytes kMaxRgbInitialValue = {0u, 0u, 0u};
  constexpr float kFloatChannelScale = 1.0f / 255.0f;
@@ -38,7 +39,7 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
  int GetSignedNoiseValue(HeliumNoiseHash& token_hash, int max_abs_noise) {
    if (max_abs_noise <= 0) {
      return 0;
-@@ -134,9 +139,7 @@
+@@ -136,9 +141,7 @@
  
      const bool is_alpha = i == kChannelsPerPixel - 1;
  
@@ -49,7 +50,7 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
        continue;
      }
  
-@@ -144,11 +147,10 @@
+@@ -146,11 +149,10 @@
          is_alpha ? kMaxAlphaNoise
                   : kMaxSharedRgbNoise + kMaxIndependentRgbNoise;
  
@@ -65,7 +66,7 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
  
      int noise = 0;
      if (is_alpha) {
-@@ -196,12 +198,15 @@
+@@ -198,12 +200,15 @@
  
      const bool is_alpha = i == kChannelsPerPixel - 1;
  
@@ -82,7 +83,7 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
      int noise = 0;
      if (is_alpha) {
        noise = GetSignedNoiseValue(coordinate_hash, kMaxAlphaNoise);
-@@ -209,12 +214,9 @@
+@@ -211,12 +216,9 @@
        noise = rgb_noise[i];
      }
  
