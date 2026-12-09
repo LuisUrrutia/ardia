@@ -75,9 +75,10 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   the hash only when that file is a regular, linked file of at most 512 MiB that didn't change while it was read, its
   path still names that same file afterwards and the process is still the one that connected. So a file changed or
   swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A deleted,
-  replaced or in-memory executable, one the user can't read, and the app's own install have no hash and can only be
-  allowed once. The key names the executable the kernel ran, so allowing an interpreter such as `python3` or `node`
-  allows every script it runs, as on macOS.
+  replaced or in-memory executable, one the user can't read, the app's own install, and a program that runs code it
+  is given (a shell, `env`, an interpreter such as `python3`, `node` or `perl`, the dynamic loader `ld-*`, `qemu-*`;
+  `control_peer::runs_code_it_is_given`), whose hash says nothing about the script it runs, have no hash and can only
+  be allowed once.
 - **Test instances keep the old rule.** A test instance (a build not signed for distribution with a scratch
   `ARDIA_DATA_DIR`, `.agents/guides/architecture.md` › Launch variables) admits every process of the user, as before, so agents'
   and tests' clients keep working against hidden instances. `ARDIA_TEST controlDoorbell` gives one the doorbell to

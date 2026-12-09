@@ -354,6 +354,25 @@ pub fn started_of(token: &PeerToken) -> u64 {
 const EXECUTABLE_HASH_LIMIT: u64 = 512 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
+const CODE_RUNNERS: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "busybox", "env", "python",
+    "pypy", "node", "nodejs", "bun", "deno", "perl", "ruby", "php", "lua", "luajit", "tclsh",
+    "wish", "java", "pwsh", "rscript", "julia", "qjs", "gjs", "guile", "racket", "escript", "erl",
+    "elixir", "valgrind",
+];
+
+#[cfg(target_os = "linux")]
+pub fn runs_code_it_is_given(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if name.starts_with("ld-") || name.starts_with("ld.so") || name.starts_with("qemu-") {
+        return true;
+    }
+    let family =
+        name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
+    CODE_RUNNERS.contains(&family)
+}
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
@@ -465,25 +484,24 @@ mod linux {
         }
     }
 
-    fn own_install(path: &str) -> bool {
-        super::own_executable().is_some_and(|own| super::launched_from_own_install(&own, path))
+    fn keyed_by_its_file(path: &str) -> bool {
+        !super::runs_code_it_is_given(path)
+            && !super::own_executable()
+                .is_some_and(|own| super::launched_from_own_install(&own, path))
     }
 
-    fn fingerprint(running: &mut std::fs::File, link: &str, path: &str) -> Option<String> {
-        let digest = executable_digest(running, EXECUTABLE_HASH_LIMIT)?;
-        (named_path(link).as_deref() == Some(path) && same_file(running, path)).then_some(digest)
+    fn fingerprint(link: &str, path: &str) -> Option<String> {
+        let mut running = std::fs::File::open(link).ok()?;
+        let digest = executable_digest(&mut running, EXECUTABLE_HASH_LIMIT)?;
+        (named_path(link).as_deref() == Some(path) && same_file(&running, path)).then_some(digest)
     }
 
     pub fn resolve(token: &PeerToken) -> ControlPeer {
         let pid = token.pid();
         let link = format!("/proc/{pid}/exe");
-        let opened = std::fs::File::open(&link);
         let path = named_path(&link);
-        let hashed = path.as_deref().filter(|path| !own_install(path));
-        let cdhash = match (opened, hashed) {
-            (Ok(mut running), Some(path)) => fingerprint(&mut running, &link, path),
-            _ => None,
-        };
+        let hashed = path.as_deref().filter(|path| keyed_by_its_file(path));
+        let cdhash = hashed.and_then(|path| fingerprint(&link, path));
         if !alive(token) {
             return ControlPeer::unknown(pid);
         }
@@ -953,8 +971,12 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn install(folder: &Path) -> PathBuf {
+            install_as(folder, "sleep")
+        }
+
+        pub(crate) fn install_as(folder: &Path, name: &str) -> PathBuf {
             std::fs::create_dir_all(folder).expect("folder");
-            let path = folder.join("sleep");
+            let path = folder.join(name);
             shell(r#"cp "$1" "$2" && chmod 755 "$2""#, &path);
             std::fs::canonicalize(path).expect("canonical")
         }
@@ -968,7 +990,12 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn run(path: &Path) -> Program {
-            let child = Command::new(path).arg("60").spawn().expect("spawn");
+            use std::os::unix::process::CommandExt;
+            let child = Command::new(path)
+                .arg0("sleep")
+                .arg("60")
+                .spawn()
+                .expect("spawn");
             let pid = child.id() as i32;
             let started = linux::start_time(pid).expect("start time");
             let token = token_for(
@@ -1042,6 +1069,42 @@ pub(crate) mod tests {
         programs::change(&other);
         std::fs::rename(&other, &replaced).expect("rename");
         let peer = resolve(&running.token);
+        assert_eq!(peer.cdhash, None);
+        assert_eq!(peer.approval_key(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_runs_code_it_is_given_is_never_remembered() {
+        for path in [
+            "/usr/bin/python3.12",
+            "/usr/bin/python3",
+            "/usr/bin/node",
+            "/usr/bin/bun",
+            "/usr/bin/perl5.38.2",
+            "/usr/bin/bash",
+            "/usr/bin/java",
+            "/lib64/ld-linux-x86-64.so.2",
+            "/lib/ld-musl-x86_64.so.1",
+            "/usr/bin/qemu-aarch64",
+        ] {
+            assert!(runs_code_it_is_given(path), "{path}");
+        }
+        for path in [
+            "/home/a/.local/share/ardia/cli/bin/ardia-core",
+            "/usr/bin/sleep",
+            "/usr/local/bin/agent",
+            "/usr/bin/ldconfig",
+            "/usr/bin/shellcheck",
+            "/opt/nodetool",
+        ] {
+            assert!(!runs_code_it_is_given(path), "{path}");
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install_as(dir.path(), "python3");
+        let running = programs::run(&path);
+        let peer = resolve(&running.token);
+        assert_eq!(peer.path.as_deref(), path.to_str());
         assert_eq!(peer.cdhash, None);
         assert_eq!(peer.approval_key(), None);
     }
