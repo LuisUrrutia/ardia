@@ -470,7 +470,7 @@ export const closePrivateTabs = () => {
 export function reopenClosedTab(only?: number): BrowserTab | null {
   const { change, reopened } = reopenLastClosed(data(), now(), only);
   apply(change);
-  return reopened.find((t) => t.id === change.data.selectedId) ?? reopened[reopened.length - 1] ?? null;
+  return reopened.length ? change.data.open.find((t) => t.id === change.data.selectedId) ?? reopened[reopened.length - 1]! : null;
 }
 
 export const updateTabById = (id: string, patch: TabPatch) => apply(updateTab(data(), id, patch), patchTiming(patch));

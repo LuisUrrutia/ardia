@@ -309,6 +309,7 @@ export function reopenLastClosed(data: TabsData, now: number, only?: number): { 
   let selection: string | null = null;
   const stamps = freshStamps(group, now);
   for (const closed of group.tabs) {
+    if (closed.wasSelected) selection = closed.tab.id;
     if (next.open.some((t) => t.id === closed.tab.id)) continue;
     const current = data.archive?.find((t) => t.id === closed.tab.id) ?? closed.tab;
     const clash = next.open.some((t) => t.position === closed.tab.position);
@@ -316,12 +317,15 @@ export function reopenLastClosed(data: TabsData, now: number, only?: number): { 
     const tab = { ...current, archivedAt: null, lastActive: stamps.get(closed.tab.id) ?? now, position: clash ? end : closed.tab.position };
     next = { ...unarchive(next, [tab]), open: insertSorted(next.open, tab) };
     reopened.push(tab);
-    if (closed.wasSelected) selection = tab.id;
   }
   const target = selection ?? mostRecent(reopened)?.id ?? null;
   const selected = target ? selectTab(next, target, now) : unchanged(next);
-  const fresh = reopened.map((t) => selected.data.open.find((o) => o.id === t.id) ?? t);
-  return { change: { ...selected, put: dedupe([...fresh, ...selected.put]) }, reopened: fresh };
+  const open = selected.data.open.map((tab) => {
+    const lastActive = stamps.get(tab.id);
+    return lastActive === undefined ? tab : { ...tab, lastActive };
+  });
+  const fresh = reopened.map((t) => open.find((o) => o.id === t.id) ?? t);
+  return { change: { ...selected, data: { ...selected.data, open }, put: dedupe([...selected.put, ...open.filter((tab) => stamps.has(tab.id))]) }, reopened: fresh };
 }
 
 export function restoreArchived(data: TabsData, archived: BrowserTab, now: number): TabsChange {

@@ -101,8 +101,23 @@ function harness(os: "ios" | "android") {
     return toast.action.run;
   };
   const visible = () => tabsState.deckOrder(tabs.currentTabs()).filter((tab) => tab.isPrivate === tabs.useTabs.getState().incognito).map((tab) => tab.id);
-  return { tabs, browse, counts, search, undo, visible };
+  return { tabs, browse, counts, search, undo, visible, rows };
 }
+
+test("Close All Undo returns the manually restored front tab and persists every member's final rank", () => {
+  const h = harness("ios");
+  h.browse.closeAllFromDeck();
+  assert.equal(h.tabs.restoreArchivedTab(h.rows.get("b")!), true);
+  const front = h.tabs.reopenClosedTab();
+  assert.equal(front?.id, "b");
+  assert.deepEqual(h.visible(), ["d", "a", "c", "b"]);
+  assert.equal(h.tabs.currentTabs().selectedId, "b");
+  const persisted = [...h.rows.values()];
+  assert.deepEqual(h.tabs.currentTabs().open, h.tabs.currentTabs().open.map((tab) => h.rows.get(tab.id)));
+  const relaunched = tabsState.launchTabs(persisted, 0);
+  assert.deepEqual(tabsState.deckOrder(relaunched).map((tab) => tab.id), ["d", "a", "c", "b"]);
+  assert.equal(relaunched.selectedId, "b");
+});
 
 for (const os of ["ios", "android"] as const) {
   for (const privateSearch of [false, true]) {
