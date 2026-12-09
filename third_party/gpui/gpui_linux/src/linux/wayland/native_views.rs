@@ -1905,6 +1905,7 @@ mod tests {
         );
     }
 
+    #[derive(Clone)]
     struct SurfaceTree {
         surfaces: std::collections::HashSet<u32>,
         regions: std::collections::HashSet<u32>,
@@ -2332,12 +2333,21 @@ mod tests {
         }
     }
 
+    struct PeekSample {
+        case: String,
+        part: &'static str,
+        at: [f32; 2],
+        on_sidebar: bool,
+        over_page: bool,
+        under: Option<u32>,
+        under_without_stop: Option<u32>,
+    }
+
     fn surface_under_a_peeking_sidebar(
         cx: &mut gpui::TestAppContext,
         trailing: bool,
         sidebar_hitbox: bool,
-        mut check: impl FnMut(&str, &str, [f32; 2], Option<u32>, u32, u32),
-    ) {
+    ) -> (u32, u32, Vec<PeekSample>) {
         use gpui::AppContext as _;
         let mut recorded = RecordedWindow::with_pages(1);
         let parent = recorded.parent;
@@ -2361,7 +2371,11 @@ mod tests {
             (width - 2. * PEEK_INSET) as i32,
             (height - 2. * PEEK_INSET) as i32,
         );
+        let over_page = |[x, y]: [f32; 2]| {
+            x >= PEEK_INSET && x < width - PEEK_INSET && y >= PEEK_INSET && y < height - PEEK_INSET
+        };
         let side = if trailing { "right" } else { "left" };
+        let mut samples = Vec::new();
         for frame in 1..=PEEK_FRAMES {
             let left = sidebar_left_at(trailing, frame);
             window
@@ -2390,56 +2404,63 @@ mod tests {
                 Hsla::default(),
             )]);
             let tree = recorded.tree();
+            assert!(
+                tree.input_stop_right_below(parent, &[page_surface]),
+                "{side} sidebar, slide frame {frame}: the input stop sits right below the window"
+            );
+            let mut without_stop = tree.clone();
+            let stop = without_stop.stack[without_stop.stack.len() - 2];
+            without_stop.stack.retain(|surface| *surface != stop);
             let shown_left = left.max(0.);
             let shown_right = (left + PEEK_WIDTH).min(width);
-            let case = format!("{side} sidebar, slide frame {frame}");
             let (top, bottom) = (PEEK_INSET, height - PEEK_INSET);
             let middle = (top + bottom) / 2.;
-            let mut on_sidebar = vec![
-                ("header", [(shown_left + shown_right) / 2., top + 12.]),
-                ("tab rows", [(shown_left + shown_right) / 2., top + 120.]),
-                ("dead space", [(shown_left + shown_right) / 2., middle]),
-                ("footer", [(shown_left + shown_right) / 2., bottom - 12.]),
-                ("top corner", [shown_left + 0.5, top + 0.5]),
-                ("bottom corner", [shown_right - 0.5, bottom - 0.5]),
-            ];
-            let far = if trailing {
-                shown_left + 0.5
-            } else {
-                shown_right - 0.5
-            };
-            let mut x = if trailing { width - 0.5 } else { 0.5 };
-            while if trailing { x >= far } else { x <= far } {
-                on_sidebar.push(("path in from the window edge", [x, middle]));
-                x += if trailing { -2. } else { 2. };
-            }
-            if shown_right - shown_left < 1. {
-                on_sidebar.clear();
-            }
-            for (part, [x, y]) in on_sidebar {
-                check(
-                    &case,
-                    part,
-                    [x, y],
-                    tree.smithay_surface_at(parent, &[page_surface], x, y),
-                    parent,
-                    page_surface,
-                );
+            let mut points = Vec::new();
+            if shown_right - shown_left >= 1. {
+                let centre = (shown_left + shown_right) / 2.;
+                points.extend([
+                    ("header", [centre, top + 12.], true),
+                    ("tab rows", [centre, top + 120.], true),
+                    ("dead space", [centre, middle], true),
+                    ("footer", [centre, bottom - 12.], true),
+                    ("top corner", [shown_left + 0.5, top + 0.5], true),
+                    ("bottom corner", [shown_right - 0.5, bottom - 0.5], true),
+                ]);
+                let far = if trailing {
+                    shown_left + 0.5
+                } else {
+                    shown_right - 0.5
+                };
+                let mut x = if trailing { width - 0.5 } else { 0.5 };
+                while if trailing { x >= far } else { x <= far } {
+                    points.push(("path in from the window edge", [x, middle], true));
+                    x += if trailing { -2. } else { 2. };
+                }
             }
             let past = if trailing {
                 shown_left - 60.
             } else {
                 shown_right + 60.
             };
-            check(
-                &case,
-                "page beside the sidebar",
-                [past, middle],
-                tree.smithay_surface_at(parent, &[page_surface], past, middle),
-                page_surface,
-                page_surface,
-            );
+            points.push(("page beside the sidebar", [past, middle], false));
+            for (part, [x, y], on_sidebar) in points {
+                samples.push(PeekSample {
+                    case: format!("{side} sidebar, slide frame {frame}"),
+                    part,
+                    at: [x, y],
+                    on_sidebar,
+                    over_page: over_page([x, y]),
+                    under: tree.smithay_surface_at(parent, &[page_surface], x, y),
+                    under_without_stop: without_stop.smithay_surface_at(
+                        parent,
+                        &[page_surface],
+                        x,
+                        y,
+                    ),
+                });
+            }
         }
+        (parent, page_surface, samples)
     }
 
     #[gpui::test]
@@ -2447,20 +2468,31 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         for trailing in [false, true] {
-            surface_under_a_peeking_sidebar(
-                cx,
-                trailing,
-                true,
-                |case, part, at, under, expected, _| {
-                    assert_eq!(
-                        under,
-                        Some(expected),
-                        "{case}: smithay gives the pointer at the {part} {at:?} to the wrong \
-                         surface; a page taking it sends the window wl_pointer.leave and the \
-                         peeked sidebar hides"
-                    );
-                },
+            let (parent, page, samples) = surface_under_a_peeking_sidebar(cx, trailing, true);
+            assert!(
+                samples
+                    .iter()
+                    .any(|sample| sample.on_sidebar && sample.over_page)
             );
+            for sample in samples {
+                let PeekSample { case, part, at, .. } = &sample;
+                let expected = if sample.on_sidebar { parent } else { page };
+                assert_eq!(
+                    sample.under,
+                    Some(expected),
+                    "{case}: smithay gives the pointer at the {part} {at:?} to the wrong \
+                     surface; a page taking it sends the window wl_pointer.leave and the \
+                     peeked sidebar hides"
+                );
+                if sample.on_sidebar && sample.over_page {
+                    assert_eq!(
+                        sample.under_without_stop,
+                        Some(page),
+                        "{case}: without the input stop the walk falls through to the page at \
+                         the {part} {at:?}, the #8098 bug the stop prevents"
+                    );
+                }
+            }
         }
     }
 
@@ -2469,17 +2501,22 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         for trailing in [false, true] {
-            let mut lost = 0;
-            surface_under_a_peeking_sidebar(cx, trailing, false, |_, part, _, under, _, page| {
-                if part != "path in from the window edge" && under == Some(page) {
-                    lost += 1;
-                }
-            });
+            let (parent, page, samples) = surface_under_a_peeking_sidebar(cx, trailing, false);
             assert!(
-                lost > 0,
-                "the smithay walk sees the input region, so a sidebar the region leaves out \
-                 loses the pointer to the page"
+                samples
+                    .iter()
+                    .any(|sample| sample.on_sidebar && sample.over_page)
             );
+            for sample in samples.iter().filter(|sample| sample.on_sidebar) {
+                let PeekSample { case, part, at, .. } = sample;
+                let expected = if sample.over_page { page } else { parent };
+                assert_eq!(
+                    sample.under,
+                    Some(expected),
+                    "{case}: the walk reads the input region, so a sidebar the region leaves \
+                     out gives its {part} {at:?} to whatever lies under it"
+                );
+            }
         }
     }
 
