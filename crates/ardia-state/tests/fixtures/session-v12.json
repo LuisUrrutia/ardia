@@ -861,6 +861,7 @@
   "interfaceStyle": "glass",
   "keepActiveSites": [],
   "keepTopAppsRunning": true,
+  "language": "system",
   "launchActions": [],
   "littleArdiaOpensNewTabLinks": true,
   "littleArdiaShortcutFromAnyApp": false,
