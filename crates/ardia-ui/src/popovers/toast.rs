@@ -1090,6 +1090,20 @@ impl ToastStack {
         }
     }
 
+    pub fn settle_clear_of_bar(&mut self, bar_open: bool, any_shown: bool) {
+        if !any_shown {
+            self.anchor = if bar_open {
+                StackAnchor::Bottom
+            } else {
+                StackAnchor::Top
+            };
+        }
+    }
+
+    pub fn at_bottom(&self) -> bool {
+        self.anchor == StackAnchor::Bottom
+    }
+
     pub fn note_painted(&mut self, shown: &[&Toast], now_ms: i64, still: bool) -> Vec<u64> {
         self.frame_ms = now_ms;
         self.clocks.retain(|id, clock| {
@@ -1969,6 +1983,32 @@ mod tests {
         );
         assert!(fits_capsule(&copied("Copied", 0), Some(320.0)));
         assert_eq!(capsule_chars(Some(10.0)), 0);
+    }
+
+    #[test]
+    fn the_stack_moves_clear_of_the_bar_only_while_it_is_empty() {
+        let mut stack = ToastStack::default();
+        assert!(!stack.at_bottom());
+        stack.settle_clear_of_bar(true, false);
+        assert!(
+            stack.at_bottom(),
+            "an open bar sends new toasts to the bottom"
+        );
+        stack.settle_clear_of_bar(false, true);
+        assert!(
+            stack.at_bottom(),
+            "a toast on screen never jumps when the bar closes"
+        );
+        stack.settle_clear_of_bar(false, false);
+        assert!(
+            !stack.at_bottom(),
+            "once empty, the stack goes back to the top"
+        );
+        stack.settle_clear_of_bar(true, true);
+        assert!(
+            !stack.at_bottom(),
+            "a toast on screen never jumps when the bar opens"
+        );
     }
 
     #[test]
