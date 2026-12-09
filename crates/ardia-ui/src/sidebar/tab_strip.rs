@@ -4338,23 +4338,27 @@ fn watch_reach_step(
     window_id: &WindowId,
     host: &dyn crate::host::UiHost,
     window: &mut gpui::Window,
-    window_width: f32,
 ) -> bool {
     if !with_known_peek(window_id, |p| p.out).unwrap_or(false) {
         return false;
     }
+    let window_width = crate::scale::points(window.viewport_size().width);
     let pointer = host.pointer_in_window(window);
-    if pointer.is_some_and(|at| above_peek(at, window_width)) {
-        return true;
-    }
+    let above = pointer.is_some_and(|at| above_peek(at, window_width));
     let on_strip = pointer.is_some_and(|at| over_peek(at, window_width));
-    let changed = with_known_peek(window_id, |p| {
-        p.pointer_moved(on_strip, false, crate::sidebar::motion_clock::now())
-    });
-    if changed == Some(true) {
+    let (changed, closing) = with_known_peek(window_id, |p| {
+        let changed = p.pointer_moved(
+            above || on_strip,
+            false,
+            crate::sidebar::motion_clock::now(),
+        );
+        (changed, p.out && p.leave_at.is_some())
+    })
+    .unwrap_or((false, false));
+    if changed {
         window.refresh();
     }
-    false
+    above || closing
 }
 
 fn watch_reach(
@@ -4362,7 +4366,6 @@ fn watch_reach(
     cx: &mut gpui::App,
     window_id: WindowId,
     host: Arc<dyn crate::host::UiHost>,
-    window_width: f32,
 ) {
     let starts = with_known_peek(&window_id, |p| {
         p.out && !std::mem::replace(&mut p.reach_watch, true)
@@ -4375,9 +4378,8 @@ fn watch_reach(
         .spawn(cx, async move |cx| {
             loop {
                 cx.background_executor().timer(PEEK_REACH_POLL).await;
-                let keeps = cx.update(|window, _| {
-                    watch_reach_step(&window_id, host.as_ref(), window, window_width)
-                });
+                let keeps =
+                    cx.update(|window, _| watch_reach_step(&window_id, host.as_ref(), window));
                 if !keeps.unwrap_or(false) {
                     break;
                 }
@@ -4465,13 +4467,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                                 }
                             });
                             if held {
-                                watch_reach(
-                                    w,
-                                    cx,
-                                    exit_window.clone(),
-                                    Arc::clone(&exit_host),
-                                    window_width,
-                                );
+                                watch_reach(w, cx, exit_window.clone(), Arc::clone(&exit_host));
                             }
                             w.refresh();
                         }

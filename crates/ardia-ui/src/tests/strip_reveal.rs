@@ -528,6 +528,79 @@ fn a_pointer_that_slides_sideways_out_of_the_menu_bar_reach_closes_the_peeked_st
 }
 
 #[gpui::test]
+fn a_pointer_that_returns_to_the_menu_bar_reach_while_the_strip_is_closing_keeps_it_open(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-10.0))));
+    exit_through_the_top(&browser, cx);
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-60.0))));
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, true),
+        "a pointer past the reach starts the close delay"
+    );
+
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-10.0))));
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, false),
+        "a pointer back within the reach before the delay ends cancels the close"
+    );
+    elapse(cx, crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 3);
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        peek.tick(std::time::Instant::now() + crate::sidebar::tab_strip::PEEK_CLOSE_DELAY * 2);
+        assert!(
+            peek.out,
+            "the strip stays open for a pointer that came back to the menu bar"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_menu_bar_reach_follows_the_window_when_it_is_resized_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{VisualTestContext, point, px, size};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    let (width, height) = browser
+        .handle
+        .update(cx, |_, window, _| {
+            let viewport = window.viewport_size();
+            (viewport.width, viewport.height)
+        })
+        .expect("open");
+    browser
+        .host
+        .set_pointer_in_window(Some(point(width - px(20.0), px(-10.0))));
+    exit_through_the_top(&browser, cx);
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, false),
+        "a pointer 10 points above the strip's right end is held"
+    );
+
+    VisualTestContext::from_window(browser.handle.into(), cx)
+        .simulate_resize(size(width / 2.0, height));
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, true),
+        "once the window is narrower than the pointer's x the pointer is past the strip's right end and the close starts"
+    );
+}
+
+#[gpui::test]
 fn a_pointer_that_comes_back_onto_the_strip_from_the_menu_bar_keeps_it_open(
     cx: &mut TestAppContext,
 ) {
