@@ -270,23 +270,23 @@
       return null;
     }
   };
-  const POSTER_MAX_LENGTH = 2048;
-  const isWebAddress = (src) => typeof src === "string" && apply(matchesPattern, /^https?:/i, [src]);
+  const ARTWORK_URL_MAX_LENGTH = 2048;
+  const isFetchable = (src) => typeof src === "string" && src.length <= ARTWORK_URL_MAX_LENGTH && apply(matchesPattern, /^https?:/i, [src]);
   const artworkOf = (metadata) => {
     const art = metadata && metadata.artwork;
     if (!art || !art.length) return null;
     const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(" ").map((s) => parseInt(s, 10) || 0));
     const ranked = [...art].sort((a, b) => size(b) - size(a)).map((a) => absolute(a.src));
-    return ranked.find(isWebAddress) || ranked[0];
+    return ranked.find(isFetchable) || ranked[0];
   };
   const posterOf = (m) => {
     if (!m || m.tagName !== "VIDEO" || typeof m.poster !== "string" || !m.poster) return null;
     const src = absolute(m.poster);
-    return src && src.length <= POSTER_MAX_LENGTH && isWebAddress(src) ? src : null;
+    return isFetchable(src) ? src : null;
   };
   const artworkFor = (metadata, m) => {
     const art = artworkOf(metadata);
-    return isWebAddress(art) ? art : posterOf(m) || art;
+    return isFetchable(art) ? art : posterOf(m) || art;
   };
   const NOW_PLAYING_DRIFT_S = 1;
   let lastNowPlaying = null;

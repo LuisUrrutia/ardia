@@ -507,6 +507,124 @@ fn a_focused_stack_row_holds_the_card_open_until_focus_leaves(cx: &mut TestAppCo
     crate::sidebar::motion_clock::run_freely();
 }
 
+fn narrow_sidebar(browser: &Browser, cx: &mut TestAppContext) {
+    let width = ardia_theme::layout::SIDEBAR_MIN_WIDTH;
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::SidebarWidth(width), window, cx);
+            view.handle(crate::msg::Msg::SidebarResized, window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn at_the_narrowest_sidebar_the_keyboard_opens_the_stack_and_promotes_a_session(
+    cx: &mut TestAppContext,
+) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    narrow_sidebar(&browser, cx);
+    playing_in_background(cx, &browser, 1, |_| None);
+    assert!(
+        browser.bounds(cx, "sidebar-player-opener").is_none(),
+        "a single session needs no opener"
+    );
+    playing_in_background(cx, &browser, 2, |_| None);
+    let group = browser.bounds(cx, "sidebar-player-group").expect("group");
+    let siblings = Siblings::of(primary(&browser).len() - 1, width(group));
+    assert_eq!(
+        siblings.slots(),
+        0,
+        "no chip fits beside the pill at 160 pt"
+    );
+    assert!(browser.bounds(cx, "sidebar-player-chip-0").is_none());
+    assert!(browser.bounds(cx, "sidebar-player-chip-more").is_none());
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-opener"),
+        "focus order reaches the card when no chip fits"
+    );
+    wait_past_collapse(&browser, cx);
+    assert!(
+        stays_open(&browser, cx),
+        "the focused card opens its stack without a pointer"
+    );
+
+    let order = primary(&browser);
+    press(&browser, cx, "enter");
+    assert_eq!(
+        primary(&browser)[0],
+        order[1],
+        "Enter promotes the next session"
+    );
+    wait_past_collapse(&browser, cx);
+    assert!(
+        stays_open(&browser, cx),
+        "the card stays open after a switch"
+    );
+
+    let order = primary(&browser);
+    assert!(
+        tab_to(&browser, cx, "sidebar-player-stack-1"),
+        "focus moves on into the open stack"
+    );
+    wait_past_collapse(&browser, cx);
+    press(&browser, cx, "space");
+    assert_eq!(
+        primary(&browser)[0],
+        order[2],
+        "Space on a stack row promotes that session"
+    );
+
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    wait_past_collapse(&browser, cx);
+    assert!(
+        browser.bounds(cx, "sidebar-player-stack-0").is_none(),
+        "once focus leaves, the stack folds away"
+    );
+    assert!(near(
+        height(browser.bounds(cx, "sidebar-player").expect("card")),
+        ROW_HEIGHT
+    ));
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn at_the_narrowest_sidebar_hover_still_opens_and_closes_the_card(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    narrow_sidebar(&browser, cx);
+    playing_in_background(cx, &browser, 2, |_| None);
+    let card = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, card.center());
+    assert!(stays_open(&browser, cx), "hover opens the card");
+    let order = primary(&browser);
+    browser.click(cx, "sidebar-player-stack-0");
+    assert_eq!(primary(&browser)[0], order[1], "a click still promotes");
+    hover(
+        &browser,
+        cx,
+        gpui::point(card.right() + gpui::px(400.0), card.top()),
+    );
+    assert!(
+        browser.bounds(cx, "sidebar-player-stack-0").is_none(),
+        "a click never leaves the card held open by focus"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
 #[gpui::test]
 fn every_session_can_be_reached_from_the_open_card(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::step_by_hand();

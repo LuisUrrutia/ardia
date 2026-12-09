@@ -1075,6 +1075,23 @@ test("smaller Media Session artwork on the web wins over a larger data image and
   assert.equal(nowPlayingReports(env).at(-1).artwork, "data:image/png;base64,AAAA", "with nothing on the web and no poster the largest artwork is still reported");
 });
 
+const OVERSIZED_ARTWORK = { src: `https://cdn.example/${"a".repeat(2048)}.jpg`, sizes: "1024x1024" };
+
+test("Media Session artwork over 2048 characters never beats a short cover or hides the poster", () => {
+  const env = loadPageScript({ overrides: withSessionArtworks([OVERSIZED_ARTWORK, { src: "https://cdn.example/cover-96.jpg", sizes: "96x96" }]) });
+  playingVideo(env, { poster: "/thumbs/clip.jpg" });
+  assert.equal(nowPlayingReports(env).at(-1).artwork, "https://cdn.example/cover-96.jpg");
+  const alone = loadPageScript({ overrides: withSessionArtworks([OVERSIZED_ARTWORK]) });
+  playingVideo(alone, { poster: "/thumbs/clip.jpg" });
+  assert.equal(nowPlayingReports(alone).at(-1).artwork, "https://site.example/thumbs/clip.jpg");
+});
+
+test("the largest fetchable Media Session artwork wins whatever its place in the list", () => {
+  const env = loadPageScript({ overrides: withSessionArtworks([{ src: "https://cdn.example/cover-512.jpg", sizes: "512x512" }, { src: "https://cdn.example/cover-96.jpg", sizes: "96x96" }]) });
+  playingVideo(env, { poster: "/thumbs/clip.jpg" });
+  assert.equal(nowPlayingReports(env).at(-1).artwork, "https://cdn.example/cover-512.jpg");
+});
+
 test("a video poster still stands in as artwork when the page overrides RegExp.prototype.exec", () => {
   for (const override of REGEXP_EXEC_OVERRIDES) {
     const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });

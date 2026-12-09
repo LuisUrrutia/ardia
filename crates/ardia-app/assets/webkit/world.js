@@ -69,6 +69,10 @@
     pagePosition.position = Math.max(0, pagePosition.duration > 0 ? Math.min(to, pagePosition.duration) : to);
     pagePosition.at = Date.now();
   };
+  const ARTWORK_URL_MAX_LENGTH = 2048;
+  const isFetchableArt = (src) => typeof src === "string" && src.length <= ARTWORK_URL_MAX_LENGTH && /^https?:/i.test(src);
+  const artSize = (a) => Math.max(0, ...String(a.sizes || "0x0").split(" ").map((s) => parseInt(s, 10) || 0));
+  const rankedArt = (artwork) => Array.from(artwork).filter(Boolean).sort((a, b) => artSize(b) - artSize(a)).map((a) => a.src);
   let queued = false;
   const report = () => {
     queued = false;
@@ -80,10 +84,9 @@
       post("nowPlaying", null);
     } else {
       const meta = session && session.metadata;
-      const poster = m.tagName === "VIDEO" && typeof m.poster === "string" && m.poster.length <= 2048 && /^https?:/i.test(m.poster) ? m.poster : null;
-      const named = meta && meta.artwork && meta.artwork.length ? Array.from(meta.artwork, (a) => a && a.src) : [];
-      const onWeb = named.filter((src) => typeof src === "string" && /^https?:/i.test(src));
-      const art = onWeb.length ? onWeb[onWeb.length - 1] : poster || (named.length ? named[named.length - 1] : null);
+      const poster = m.tagName === "VIDEO" && isFetchableArt(m.poster) ? m.poster : null;
+      const named = meta && meta.artwork && meta.artwork.length ? rankedArt(meta.artwork) : [];
+      const art = named.find(isFetchableArt) || poster || (named.length ? named[0] : null);
       const state = fromSession !== "none" ? fromSession : playing(m) ? "playing" : "paused";
       const duration = pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m.duration;
       post("nowPlaying", {

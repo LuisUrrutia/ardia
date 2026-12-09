@@ -64,6 +64,7 @@ pub const STACK_GAP: f32 = space::S;
 pub const MAX_STACK: usize = 3;
 const STACK_ART: f32 = 22.0;
 const CHIP_DRIFT: f32 = space::M;
+const OPENER_HOLD: usize = u8::BITS as usize - 1;
 pub const SWITCH_MS: f32 = 160.0;
 const SWITCH_FROM: f32 = 0.4;
 
@@ -274,9 +275,12 @@ impl Motion {
         before != self.held_rows
     }
 
-    pub fn keep_rows(&mut self, rows: usize) {
-        for index in rows..u8::BITS as usize {
+    pub fn keep_rows(&mut self, rows: usize, opener: bool) {
+        for index in rows..OPENER_HOLD {
             self.hold_row(index, false);
+        }
+        if !opener {
+            self.hold_row(OPENER_HOLD, false);
         }
     }
 
@@ -806,6 +810,65 @@ fn keyboard_switch(
         corner,
         ring: c.p.form_accent,
         holds,
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct StackOpener {
+    id: gpui::ElementId,
+    target: gpui::Stateful<gpui::Div>,
+    motion_key: String,
+    ring: Hsla,
+}
+
+impl RenderOnce for StackOpener {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = keyboard_focus(&self.id, true, window, cx);
+        let focused = focus.is_focused(window);
+        if with_motion(&self.motion_key, |m| m.hold_row(OPENER_HOLD, focused)) {
+            window.request_animation_frame();
+        }
+        div()
+            .debug_selector(|| "sidebar-player-opener".into())
+            .absolute()
+            .inset_0()
+            .child(keyboard_only(self.target, &focus))
+            .when(focused, |this| {
+                this.child(focus_ring(self.ring, radius::panel(), false))
+            })
+    }
+}
+
+fn stack_opener(
+    c: &Chrome,
+    key: &str,
+    motion_key: &str,
+    profile: &ProfileId,
+    count: usize,
+    (tab_id, tab, session): &Player,
+) -> AnyElement {
+    let title = session_title(tab, session);
+    let run = switch_to(c, motion_key, profile, tab_id);
+    let id = gpui::ElementId::from(SharedString::from(format!("{key}:opener")));
+    let target = div()
+        .id(id.clone())
+        .debug_selector(|| "sidebar-player-opener-focus".into())
+        .a11y_button(format!("{count} more playing, switch to {title}"))
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .w(px(0.0))
+        .h(px(0.0))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            run(window, cx);
+        });
+    StackOpener {
+        id,
+        target,
+        motion_key: motion_key.to_owned(),
+        ring: c.p.form_accent,
     }
     .into_any_element()
 }
@@ -1540,7 +1603,10 @@ fn card(
     };
     let others: Vec<Player> = players.collect();
     let siblings = Siblings::of(others.len(), card_width(c));
-    with_motion(&motion_key, |m| m.keep_rows(siblings.stacked));
+    let opens_by_keyboard = visible && siblings.slots() == 0 && siblings.stacked > 0;
+    with_motion(&motion_key, |m| {
+        m.keep_rows(siblings.stacked, opens_by_keyboard)
+    });
     let step = stepped(key, &motion_key, now);
     let Stepped {
         p,
@@ -1703,6 +1769,25 @@ fn card(
             })
             .collect::<Vec<_>>()
     });
+    let opener = opens_by_keyboard
+        .then(|| others.first())
+        .flatten()
+        .map(|next| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(height))
+                .child(stack_opener(
+                    c,
+                    key,
+                    &motion_key,
+                    profile,
+                    others.len(),
+                    next,
+                ))
+        });
     let chips_alpha = (1.0 - ramp(p, 0.0, 0.45)) * switch;
     let chips = (visible && siblings.slots() > 0 && chips_alpha > 0.0).then(|| {
         div()
@@ -1771,6 +1856,7 @@ fn card(
                     window.refresh();
                 }),
         )
+        .children(opener)
         .children(stack.into_iter().flatten())
         .child(primary)
         .children(chips)
@@ -1961,10 +2047,15 @@ mod tests {
         assert!(m.hold_row(1, false));
         assert!(!m.row_focused(), "a blurred row lets the card collapse");
         m.hold_row(2, true);
-        m.keep_rows(3);
+        m.keep_rows(3, false);
         assert!(m.row_focused(), "a row still shown keeps its hold");
-        m.keep_rows(2);
+        m.keep_rows(2, false);
         assert!(!m.row_focused(), "a row no longer shown drops its hold");
+        m.hold_row(OPENER_HOLD, true);
+        m.keep_rows(0, true);
+        assert!(m.row_focused(), "a shown opener keeps its hold");
+        m.keep_rows(0, false);
+        assert!(!m.row_focused(), "an opener no longer shown drops its hold");
         assert!(!m.hold_row(usize::MAX, true));
     }
 

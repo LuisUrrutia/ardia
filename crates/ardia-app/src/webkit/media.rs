@@ -2160,17 +2160,24 @@ const artworkOf = (artwork, poster) => {
 const cover = { src: "https://cdn.example.test/cover-256.jpg", sizes: "256x256" };
 const data = { src: "data:image/png;base64,AAAA", sizes: "512x512" };
 const poster = "https://example.test/thumbs/clip.jpg";
+const large = { src: "https://cdn.example.test/cover-512.jpg", sizes: "512x512" };
+const small = { src: "https://cdn.example.test/cover-96.jpg", sizes: "96x96" };
+const oversized = { src: `https://cdn.example.test/${"a".repeat(2048)}.jpg`, sizes: "1024x1024" };
 process.stdout.write(JSON.stringify([
   artworkOf([cover, data], poster),
   artworkOf([data], poster),
   artworkOf([data], ""),
   artworkOf([cover], poster),
   artworkOf(null, poster),
+  artworkOf([large, small], poster),
+  artworkOf([oversized, small], poster),
+  artworkOf([oversized], poster),
+  artworkOf(null, `https://example.test/${"p".repeat(2048)}.jpg`),
 ]));
 "#;
 
     #[test]
-    fn web_session_artwork_wins_over_a_larger_data_image_and_the_poster() {
+    fn the_largest_fetchable_session_artwork_wins_over_data_oversized_addresses_and_the_poster() {
         let dir = tempfile::tempdir().expect("temp dir");
         let script = dir.path().join("world.js");
         std::fs::write(&script, crate::webkit::services::WORLD_SCRIPT).expect("script");
@@ -2187,9 +2194,20 @@ process.stdout.write(JSON.stringify([
         let out: Value = serde_json::from_slice(&output.stdout).expect("json");
         let cover = "https://cdn.example.test/cover-256.jpg";
         let poster = "https://example.test/thumbs/clip.jpg";
+        let small = "https://cdn.example.test/cover-96.jpg";
         assert_eq!(
             out,
-            json!([cover, poster, "data:image/png;base64,AAAA", cover, poster])
+            json!([
+                cover,
+                poster,
+                "data:image/png;base64,AAAA",
+                cover,
+                poster,
+                "https://cdn.example.test/cover-512.jpg",
+                small,
+                poster,
+                null
+            ])
         );
     }
 
