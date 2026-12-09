@@ -322,7 +322,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     }
     querySelectorAll(selector) {
       if (selector === "*") return pageHosts;
-      return selector === "video, audio" || selector === "video" ? pageMedia : [];
+      return selector === "video, audio" || selector === "video,audio" || selector === "video" ? pageMedia : [];
     }
     getSelection() {
       return new Selection();
@@ -979,6 +979,39 @@ test("a Widevine probe refused without a click stays quiet", async () => {
   await Promise.resolve();
   env.flushTimers();
   assert.deepEqual(drmReports(env), []);
+});
+
+const playingVideo = (env, { poster } = {}) => {
+  const video = shownVideo(env);
+  video.tagName = "VIDEO";
+  video.muted = false;
+  video.volume = 1;
+  video.ended = false;
+  video.duration = 120;
+  if (poster !== undefined) video.poster = poster;
+  video._paused = false;
+  env.setPageMedia([video]);
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("playing", video));
+  env.flushTimers();
+  return video;
+};
+
+const nowPlayingReports = (env) => env.messages.filter((m) => m.kind === "nowPlaying" && m.data).map((m) => m.data);
+
+test("a playing video without Media Session artwork offers its poster as the artwork", () => {
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  playingVideo(env, { poster: "/thumbs/clip.jpg" });
+  const reports = nowPlayingReports(env);
+  assert.ok(reports.length > 0, "the playing video is reported");
+  assert.equal(reports.at(-1).artwork, "https://site.example/thumbs/clip.jpg");
+});
+
+test("a playing video with no poster reports no artwork, so the site icon stands in", () => {
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  playingVideo(env, { poster: "" });
+  const reports = nowPlayingReports(env);
+  assert.ok(reports.length > 0, "the playing video is reported");
+  assert.equal(reports.at(-1).artwork, null);
 });
 
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];

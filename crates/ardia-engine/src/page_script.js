@@ -276,6 +276,7 @@
     const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(/\s+/).map((s) => parseInt(s, 10) || 0));
     return absolute([...art].sort((a, b) => size(b) - size(a))[0].src);
   };
+  const posterOf = (m) => (m && m.tagName === "VIDEO" && typeof m.poster === "string" && m.poster ? absolute(m.poster) : null);
   const NOW_PLAYING_DRIFT_S = 1;
   let lastNowPlaying = null;
   let reportedMedia = null;
@@ -294,7 +295,7 @@
         title: md?.title || document.title || "",
         artist: md?.artist || "",
         album: md?.album || "",
-        artwork: artworkOf(md),
+        artwork: artworkOf(md) || posterOf(el),
         playbackState: sessionState !== "none" ? sessionState : el ? (el.paused || el.ended ? "paused" : "playing") : "none",
         position: onTimeline ? onTimeline.position : (el?.currentTime ?? 0),
         duration: Number.isFinite(duration) ? duration : null,

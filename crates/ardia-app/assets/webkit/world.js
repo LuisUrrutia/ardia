@@ -80,7 +80,8 @@
       post("nowPlaying", null);
     } else {
       const meta = session && session.metadata;
-      const art = meta && meta.artwork && meta.artwork.length ? meta.artwork[meta.artwork.length - 1].src : null;
+      const poster = m.tagName === "VIDEO" && typeof m.poster === "string" && m.poster ? m.poster : null;
+      const art = meta && meta.artwork && meta.artwork.length ? meta.artwork[meta.artwork.length - 1].src : poster;
       const state = fromSession !== "none" ? fromSession : playing(m) ? "playing" : "paused";
       const duration = pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m.duration;
       post("nowPlaying", {
