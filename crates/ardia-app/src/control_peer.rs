@@ -395,6 +395,8 @@ pub fn runs_code_it_is_given(path: &str) -> bool {
 mod linux {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use sha2::{Digest, Sha256};
 
@@ -537,7 +539,14 @@ mod linux {
         folders
     }
 
-    pub(super) fn copies_a_runner(running: &std::fs::Metadata, digest: &str) -> bool {
+    #[derive(Clone, Copy)]
+    struct RunningFile {
+        device: u64,
+        inode: u64,
+        size: u64,
+    }
+
+    fn copies_a_runner(running: RunningFile, digest: &str) -> bool {
         runner_folders().iter().any(|folder| {
             let Ok(entries) = std::fs::read_dir(folder) else {
                 return false;
@@ -553,10 +562,10 @@ mod linux {
                 let Ok(runner) = std::fs::metadata(candidate) else {
                     return false;
                 };
-                if !runner.is_file() || runner.len() != running.len() {
+                if !runner.is_file() || runner.len() != running.size {
                     return false;
                 }
-                (runner.dev(), runner.ino()) == (running.dev(), running.ino())
+                (runner.dev(), runner.ino()) == (running.device, running.inode)
                     || std::fs::File::open(candidate)
                         .ok()
                         .and_then(|mut file| executable_digest(&mut file, EXECUTABLE_HASH_LIMIT))
@@ -565,38 +574,99 @@ mod linux {
         })
     }
 
+    static RUNNER_SCANS: AtomicUsize = AtomicUsize::new(0);
+    const RUNNER_SCAN_LIMIT: usize = 16;
+    const RUNNER_SCAN_DEADLINE: Duration = Duration::from_secs(2);
+
+    struct ScanSlot(&'static AtomicUsize);
+
+    impl Drop for ScanSlot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    pub(super) fn within<T: Send + 'static>(
+        running: &'static AtomicUsize,
+        limit: usize,
+        deadline: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let taken = running.fetch_add(1, Ordering::AcqRel);
+        let slot = ScanSlot(running);
+        if taken >= limit {
+            return None;
+        }
+        let (sender, finished) = std::sync::mpsc::sync_channel(1);
+        let carried = crate::counted::carried();
+        std::thread::Builder::new()
+            .name("ardia-runner-scan".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                let found = work();
+                drop(slot);
+                let _ = sender.send(found);
+            })
+            .ok()?;
+        finished.recv_timeout(deadline).ok()
+    }
+
+    fn copies_a_runner_in_time(running: &std::fs::Metadata, digest: &str) -> Option<bool> {
+        let running = RunningFile {
+            device: running.dev(),
+            inode: running.ino(),
+            size: running.len(),
+        };
+        let digest = digest.to_owned();
+        within(
+            &RUNNER_SCANS,
+            RUNNER_SCAN_LIMIT,
+            RUNNER_SCAN_DEADLINE,
+            move || copies_a_runner(running, &digest),
+        )
+    }
+
+    pub(super) type RunnerCheck = dyn Fn(&std::fs::Metadata, &str) -> Option<bool>;
+
     #[derive(Debug, PartialEq, Eq)]
     enum Identity {
         Hashed(String),
         NeverRemembered,
-        Unreadable,
+        Unverified,
     }
 
-    fn fingerprint(link: &str, path: &str) -> Identity {
+    fn fingerprint(link: &str, path: &str, runner_check: &RunnerCheck) -> Identity {
         let Ok(mut running) = std::fs::File::open(link) else {
-            return Identity::Unreadable;
+            return Identity::Unverified;
         };
         let Some(digest) = executable_digest(&mut running, EXECUTABLE_HASH_LIMIT) else {
-            return Identity::Unreadable;
+            return Identity::Unverified;
         };
         if named_path(link).as_deref() != Some(path) || !same_file(&running, path) {
-            return Identity::Unreadable;
+            return Identity::Unverified;
         }
-        match running.metadata() {
-            Ok(meta) if copies_a_runner(&meta, &digest) => Identity::NeverRemembered,
-            Ok(_) => Identity::Hashed(digest),
-            Err(_) => Identity::Unreadable,
+        let Ok(meta) = running.metadata() else {
+            return Identity::Unverified;
+        };
+        match runner_check(&meta, &digest) {
+            Some(false) => Identity::Hashed(digest),
+            Some(true) => Identity::NeverRemembered,
+            None => Identity::Unverified,
         }
     }
 
     pub fn resolve(token: &PeerToken) -> ControlPeer {
+        resolve_checking(token, &copies_a_runner_in_time)
+    }
+
+    pub(super) fn resolve_checking(token: &PeerToken, runner_check: &RunnerCheck) -> ControlPeer {
         let pid = token.pid();
         let link = format!("/proc/{pid}/exe");
         let path = named_path(&link);
         let identity = match path.as_deref() {
-            None => Identity::Unreadable,
+            None => Identity::Unverified,
             Some(path) if !keyed_by_its_file(path) => Identity::NeverRemembered,
-            Some(path) => fingerprint(&link, path),
+            Some(path) => fingerprint(&link, path, runner_check),
         };
         if !alive(token) {
             return ControlPeer::unknown(pid);
@@ -604,7 +674,7 @@ mod linux {
         let cdhash = match identity {
             Identity::Hashed(digest) => Some(digest),
             Identity::NeverRemembered => None,
-            Identity::Unreadable => {
+            Identity::Unverified => {
                 ardia_telemetry::counts::count(UNHASHED_PEERS);
                 None
             }
@@ -1282,6 +1352,69 @@ pub(crate) mod tests {
         let running = programs::run(&python);
         assert_eq!(resolve(&running.token).cdhash, None);
         assert_eq!(unhashed(), 0, "an interpreter is left unkeyed on purpose");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runner_scan_answers_whether_a_program_is_keyed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install(dir.path());
+        let running = programs::run(&path);
+        let hashed = linux::resolve_checking(&running.token, &|_, _| Some(false));
+        assert_eq!(
+            hashed.cdhash.as_deref(),
+            Some(programs::hash_of(&path).as_str())
+        );
+        let copied = linux::resolve_checking(&running.token, &|_, _| Some(true));
+        assert_eq!(copied.cdhash, None);
+        assert_eq!(copied.path, hashed.path);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runner_scan_that_hangs_runs_out_of_time_and_leaves_the_peer_unkeyed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        static SCANS: AtomicUsize = AtomicUsize::new(0);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(parking_lot::Mutex::new(held));
+        let hung = |_: &std::fs::Metadata, _: &str| {
+            let held = held.clone();
+            linux::within(&SCANS, 1, Duration::from_millis(100), move || {
+                let _ = held.lock().recv();
+                false
+            })
+        };
+        let dir = tempfile::tempdir().expect("dir");
+        let path = programs::install(dir.path());
+        let running = programs::run(&path);
+        let started = Instant::now();
+        let peer = linux::resolve_checking(&running.token, &hung);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(peer.path.is_some());
+        assert_eq!(peer.cdhash, None);
+        assert_eq!(peer.approval_key(), None);
+        let started = Instant::now();
+        assert_eq!(
+            linux::within(&SCANS, 1, Duration::from_secs(30), || true),
+            None,
+            "a scan still stuck holds its slot, so no new thread is started"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        release.send(()).expect("release");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while SCANS.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline, "the released scan ends");
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            linux::within(&SCANS, 1, Duration::from_secs(10), || true),
+            Some(true)
+        );
     }
 
     #[cfg(target_os = "linux")]

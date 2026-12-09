@@ -81,7 +81,9 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   about the script it runs, have no hash and can only be allowed once. A renamed copy or hard link of such a program
   counts too when the same file is installed under a runner's name on `PATH` or in `/usr/local/bin`, `/usr/bin`,
   `/bin` or their `sbin` folders (`copies_a_runner`: a file of the same size that is the same inode or has the same
-  SHA-256), so `cp /usr/bin/python3 ~/bin/agent` can't turn one Always Allow into every script. A runner Ardia can't
+  SHA-256), so `cp /usr/bin/python3 ~/bin/agent` can't turn one Always Allow into every script. That scan runs on its own
+  thread and admission waits for it at most 2 s, with at most 16 running at once, so a `PATH` folder on a stalled
+  network mount can't hold up the socket; a peer whose scan doesn't finish in time can only be allowed once. A runner Ardia can't
   find there (copied from somewhere else, or built under another name) is keyed like any program, and allowing it
   allows what it is given: the name and path in the doorbell are all Ardia can show for it. What it doesn't stop, beyond what the macOS paragraph below lists: Linux keeps no exec generation
   for a socket peer (macOS's audit token has one), so a process of the user's that connects and then execs an allowed
