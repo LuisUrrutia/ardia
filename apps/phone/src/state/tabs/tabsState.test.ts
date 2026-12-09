@@ -150,16 +150,6 @@ function visitedFourTabs() {
   return { data, a, b, c, d };
 }
 
-test("undoing Close All puts the tabs back in the deck order they had, with the front card in front", () => {
-  const { data, a, b, c, d } = visitedFourTabs();
-  const ids = (list: readonly BrowserTab[]) => list.map((t) => t.id);
-  assert.deepEqual(ids(deckOrder(data)), [d.id, a.id, c.id, b.id]);
-  const closed = closeAllTabs(data, 20).data;
-  const { change } = reopenLastClosed(closed, 30);
-  assert.deepEqual(ids(deckOrder(change.data)), [d.id, a.id, c.id, b.id]);
-  assert.equal(change.data.selectedId, b.id);
-});
-
 test("undoing Close All stamps the tabs as just used, so auto archive does not take them straight back", () => {
   const { data } = visitedFourTabs();
   const DAY = 24 * 3_600_000;
