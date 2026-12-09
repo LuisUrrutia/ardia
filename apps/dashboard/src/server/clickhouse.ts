@@ -3,9 +3,10 @@ import { paramSearch } from "./query-params";
 
 const FRESH_MS = 5 * 60_000;
 const KEEP_MS = 6 * 60 * 60_000;
-const MAX_IN_FLIGHT = 2;
-const MAX_CACHE_ENTRIES = 300;
-const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_IN_FLIGHT = 6;
+const MAX_CACHE_ENTRIES = 400;
+const MAX_CACHE_BYTES = 96 * 1024 * 1024;
+const MAX_RECENT_QUERIES = 60;
 const SETTINGS = {
   max_execution_time: "15",
   cancel_http_readonly_queries_on_client_close: "1",
@@ -24,6 +25,31 @@ type Entry = { at: number; rows: Rows; bytes: number; policy: CachePolicy };
 
 export type QueryParams = Record<string, string | number>;
 
+export type QueryColumn = { name: string; type: string };
+
+export type QueryMetaResult = {
+  columns: QueryColumn[];
+  rows: Rows;
+  rowCount: number;
+  rowsBeforeLimit: number | null;
+  elapsedMs: number;
+  serverMs: number;
+  rowsRead: number;
+  bytesRead: number;
+};
+
+export type QueryTelemetryRecord = {
+  at: number;
+  label: string;
+  totalMs: number;
+  serverMs: number;
+  rowsRead: number;
+  bytesRead: number;
+  rowsReturned: number;
+  cached: boolean;
+  source: "dashboard" | "mcp" | "workbench";
+};
+
 type Job = {
   key: string;
   sql: string;
@@ -40,44 +66,141 @@ type Job = {
 
 const cache = new Map<string, Entry>();
 let cacheBytes = 0;
+let cacheHits = 0;
+let cacheMisses = 0;
 const inFlight = new Map<string, Job>();
 const queue: Job[] = [];
+const recentLog: QueryTelemetryRecord[] = [];
 let running = 0;
 
-function endpoint(params: QueryParams) {
+function recordTelemetry(entry: QueryTelemetryRecord) {
+  recentLog.unshift(entry);
+  if (recentLog.length > MAX_RECENT_QUERIES) recentLog.length = MAX_RECENT_QUERIES;
+}
+
+export function recentQueryStats() {
+  return {
+    cacheEntries: cache.size,
+    cacheBytes,
+    cacheHits,
+    cacheMisses,
+    inFlight: running,
+    queued: queue.length,
+    recent: [...recentLog],
+  };
+}
+
+export function clickhouseConnectionInfo() {
+  const host = serverEnv("CLICKHOUSE_HOST");
+  const url = serverEnv("CLICKHOUSE_URL");
+  const mode = url ? "url" : host ? "internal" : "unconfigured";
+  return {
+    configured: Boolean(url || host) && Boolean(serverEnv("CLICKHOUSE_USER") && serverEnv("CLICKHOUSE_PASSWORD")),
+    mode,
+    target: host ? `${host}:8123` : url ? new URL(url).host : null,
+    user: serverEnv("CLICKHOUSE_USER") ?? null,
+  };
+}
+
+function endpoint(params: QueryParams, extraSettings?: Record<string, string>) {
   const base = serverEnv("CLICKHOUSE_URL") ?? (serverEnv("CLICKHOUSE_HOST") ? `http://${serverEnv("CLICKHOUSE_HOST")}:8123/` : null);
   if (!base) throw new Error("ClickHouse is not configured: set CLICKHOUSE_URL or CLICKHOUSE_HOST");
   const url = new URL(base);
-  for (const [key, value] of Object.entries(SETTINGS)) url.searchParams.set(key, value);
+  for (const [key, value] of Object.entries({ ...SETTINGS, ...extraSettings })) url.searchParams.set(key, value);
   for (const [name, value] of paramSearch(params)) url.searchParams.set(name, value);
   return url;
 }
 
-async function execute(job: Job): Promise<Rows> {
+async function executeRaw(
+  sql: string,
+  params: QueryParams,
+  signal: AbortSignal | undefined,
+  opts: { timeoutMs?: number; settings?: Record<string, string>; source: "dashboard" | "mcp" | "workbench" },
+): Promise<QueryMetaResult> {
   const user = serverEnv("CLICKHOUSE_USER");
   const password = serverEnv("CLICKHOUSE_PASSWORD");
   if (!user || !password) throw new Error("ClickHouse credentials are not configured");
-  const timeout = AbortSignal.timeout(20_000);
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const started = performance.now();
-  const res = await fetch(endpoint(job.params), {
+  const res = await fetch(endpoint(params, opts.settings), {
     method: "POST",
     headers: { "X-ClickHouse-User": user, "X-ClickHouse-Key": password, "Content-Type": "text/plain" },
-    body: `${job.sql}\nFORMAT JSONCompact`,
-    signal: AbortSignal.any([job.controller.signal, timeout]),
+    body: `${sql}\nFORMAT JSONCompact`,
+    signal: combined,
   });
   if (!res.ok) {
     const text = await res.text();
     if (/^\s*</.test(text)) throw new Error(`ClickHouse is unavailable right now (HTTP ${res.status}).`);
     const code = /Code: (\d+)/.exec(text)?.[1];
-    if (code === "159") throw new Error("ClickHouse took longer than 15 s on this, so it was stopped. It will be retried.");
-    throw new Error(`ClickHouse ${res.status}: ${text.slice(0, 240).replace(/\s+/g, " ")}`);
+    if (code === "159") throw new Error("ClickHouse took longer than the execution limit on this query, so it was stopped.");
+    throw new Error(`ClickHouse ${res.status}: ${text.slice(0, 320).replace(/\s+/g, " ")}`);
   }
-  const body = (await res.json()) as { data: Rows; statistics?: { elapsed?: number; rows_read?: number; bytes_read?: number } };
-  const stats = body.statistics;
+  const body = (await res.json()) as {
+    meta?: QueryColumn[];
+    data: Rows;
+    rows_before_limit_at_least?: number;
+    statistics?: { elapsed?: number; rows_read?: number; bytes_read?: number };
+  };
+  const elapsedMs = Math.round(performance.now() - started);
+  const serverMs = Math.round((body.statistics?.elapsed ?? 0) * 1000);
+  const rowsRead = body.statistics?.rows_read ?? 0;
+  const bytesRead = body.statistics?.bytes_read ?? 0;
+  const label = sql.replace(/\s+/g, " ").trim().slice(0, 84);
+  recordTelemetry({
+    at: Date.now(),
+    label,
+    totalMs: elapsedMs,
+    serverMs,
+    rowsRead,
+    bytesRead,
+    rowsReturned: body.data.length,
+    cached: false,
+    source: opts.source,
+  });
   console.log(
-    `[clickhouse] ${Math.round(performance.now() - started)} ms total, ${Math.round((stats?.elapsed ?? 0) * 1000)} ms server, ${stats?.rows_read ?? "?"} rows read, ${body.data.length} rows, ${job.label}`,
+    `[clickhouse] ${elapsedMs} ms total, ${serverMs} ms server, ${rowsRead} rows read, ${(bytesRead / 1_048_576).toFixed(1)} MB, ${body.data.length} rows, ${label}`,
   );
-  return body.data;
+  return {
+    columns: body.meta ?? [],
+    rows: body.data,
+    rowCount: body.data.length,
+    rowsBeforeLimit: typeof body.rows_before_limit_at_least === "number" ? body.rows_before_limit_at_least : null,
+    elapsedMs,
+    serverMs,
+    rowsRead,
+    bytesRead,
+  };
+}
+
+export async function queryWithMeta(
+  sql: string,
+  options: {
+    params?: QueryParams;
+    signal?: AbortSignal;
+    timeoutSeconds?: number;
+    maxResultRows?: number;
+    source?: "dashboard" | "mcp" | "workbench";
+  } = {},
+): Promise<QueryMetaResult> {
+  const timeoutSec = Math.min(30, Math.max(2, Math.floor(options.timeoutSeconds ?? 20)));
+  const maxRows = Math.min(10_000, Math.max(1, Math.floor(options.maxResultRows ?? 5_000)));
+  return executeRaw(sql, options.params ?? {}, options.signal, {
+    timeoutMs: (timeoutSec + 5) * 1000,
+    settings: {
+      readonly: "2",
+      max_execution_time: String(timeoutSec),
+      max_result_rows: String(maxRows),
+      result_overflow_mode: "break",
+    },
+    source: options.source ?? "workbench",
+  });
+}
+
+async function execute(job: Job): Promise<Rows> {
+  const result = await executeRaw(job.sql, job.params, job.controller.signal, { source: "dashboard" });
+  return result.rows;
 }
 
 function pump() {
@@ -133,11 +256,13 @@ export function query(sql: string, signal?: AbortSignal, policy: CachePolicy = D
   const now = Date.now();
   const hit = cache.get(key);
   if (hit && now - hit.at < hit.policy.keepMs) {
+    cacheHits++;
     cache.delete(key);
     cache.set(key, hit);
     if (now - hit.at >= hit.policy.freshMs) refreshInBackground(key, sql, params, policy);
     return Promise.resolve(hit.rows);
   }
+  cacheMisses++;
   if (hit) forget(key);
   return run(key, sql, params, signal, policy);
 }
@@ -190,7 +315,6 @@ function run(key: string, sql: string, params: QueryParams, signal: AbortSignal 
     pump();
   });
 }
-
 
 export const num = (value: unknown): number => {
   const n = typeof value === "number" ? value : Number(value);

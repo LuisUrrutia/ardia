@@ -1,6 +1,6 @@
 import { num, query, str } from "../clickhouse";
 import { frameNames } from "../frame-symbols";
-import { APP_SOURCE, prop } from "../sql";
+import { OTEL_APP_SOURCE, otelRecentDays } from "../sql";
 import { topOwnFrames } from "../../lib/freeze-frames";
 import { frameLabel, frameName } from "../../lib/native-frames";
 
@@ -19,17 +19,17 @@ export type FreezeSignature = {
 
 export async function freezesBySignature(signal?: AbortSignal) {
   const rows = await query(
-    `SELECT properties['signature'] AS signature,
-       uniqExact(distinct_id) AS people,
+    `SELECT LogAttributes['signature'] AS signature,
+       uniqExact(DistinctId) AS people,
        count() AS freezes,
-       sum(toUInt64OrZero(properties['freeze_ms'])) AS frozen_ms,
-       topK(1)(properties['freeze_thread'])[1] AS thread,
-       topK(1)(properties['activity'])[1] AS activity,
-       max(${prop("$app_version")}) AS latest_version,
-       argMax(properties['freeze_frames'], timestamp) AS frames,
-       argMax(properties['freeze_images'], timestamp) AS images
-     FROM telemetry.events
-     WHERE event = 'app_freeze' AND timestamp >= now() - INTERVAL 7 DAY AND ${APP_SOURCE} AND properties['signature'] != ''
+       sum(toUInt64OrZero(LogAttributes['freeze_ms'])) AS frozen_ms,
+       topK(1)(LogAttributes['freeze_thread'])[1] AS thread,
+       topK(1)(LogAttributes['activity'])[1] AS activity,
+       max(toString(AppVersion)) AS latest_version,
+       argMax(LogAttributes['freeze_frames'], Timestamp) AS frames,
+       argMax(LogAttributes['freeze_images'], Timestamp) AS images
+     FROM telemetry.otel_logs
+     WHERE Event = 'app_freeze' AND ${otelRecentDays(7)} AND ${OTEL_APP_SOURCE} AND LogAttributes['signature'] != ''
      GROUP BY signature
      ORDER BY people DESC, frozen_ms DESC
      LIMIT 50`,

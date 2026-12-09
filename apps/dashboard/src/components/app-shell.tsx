@@ -1,14 +1,36 @@
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
-import { Bug, Filter, Gauge, Globe, HeartPulse, Inbox, LogOut, MessageSquareWarning, MonitorPlay, RefreshCw, Settings2, Siren, TrendingDown, UserRound, Users } from "lucide-react";
+import {
+  Bug,
+  Filter,
+  Gauge,
+  GitCompareArrows,
+  Globe,
+  HeartPulse,
+  Inbox,
+  LayoutGrid,
+  LogOut,
+  MessageSquareWarning,
+  MonitorPlay,
+  RefreshCw,
+  Search,
+  Settings2,
+  Terminal,
+  TrendingDown,
+  UserRound,
+  Users,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { GithubMark } from "@/components/github-mark";
-import type { ReactNode } from "react";
+import { OrchidKbd, OrchidThemeSwitcher } from "@/components/orchid/primitives";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -18,30 +40,54 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { hexclaveClientApp } from "@/lib/hexclave";
-import { forgetViewer } from "@/lib/viewer-cache";
 import { RANGES, RANGE_LABEL, parseRange, type RangeKey } from "@/lib/range";
 import { cn } from "@/lib/utils";
+import { forgetViewer } from "@/lib/viewer-cache";
 
-const NAV = [
-  { to: "/", label: "Needs attention", icon: Siren },
-  { to: "/users", label: "Users", icon: Users },
-  { to: "/people", label: "People", icon: UserRound },
-  { to: "/funnels", label: "Funnels", icon: Filter },
-  { to: "/health", label: "Health", icon: HeartPulse },
-  { to: "/performance", label: "Performance", icon: Gauge },
-  { to: "/settings", label: "Settings", icon: Settings2 },
-  { to: "/site", label: "Site", icon: Globe },
-  { to: "/replays", label: "Replays", icon: MonitorPlay },
-  { to: "/errors", label: "Errors", icon: Bug },
-  { to: "/regressions", label: "Regressions", icon: TrendingDown },
-  { to: "/feedback", label: "Feedback", icon: MessageSquareWarning },
-  { to: "/github", label: "GitHub", icon: GithubMark },
-  { to: "/triage", label: "Triage", icon: Inbox },
-] as const;
+type NavItem = { to: string; label: string; icon: ComponentType<{ className?: string }> };
+type NavGroup = { label: string; items: readonly NavItem[] };
 
+const NAV_GROUPS: readonly NavGroup[] = [
+  {
+    label: "Insights",
+    items: [
+      { to: "/", label: "Overview", icon: LayoutGrid },
+      { to: "/correlations", label: "Correlations", icon: GitCompareArrows },
+      { to: "/regressions", label: "Regressions", icon: TrendingDown },
+    ],
+  },
+  {
+    label: "Product",
+    items: [
+      { to: "/users", label: "Users", icon: Users },
+      { to: "/people", label: "People", icon: UserRound },
+      { to: "/funnels", label: "Funnels", icon: Filter },
+      { to: "/performance", label: "Performance", icon: Gauge },
+      { to: "/health", label: "Health", icon: HeartPulse },
+      { to: "/settings", label: "Settings", icon: Settings2 },
+    ],
+  },
+  {
+    label: "Web & Ops",
+    items: [
+      { to: "/site", label: "Site", icon: Globe },
+      { to: "/replays", label: "Replays", icon: MonitorPlay },
+      { to: "/errors", label: "Errors", icon: Bug },
+      { to: "/feedback", label: "Feedback", icon: MessageSquareWarning },
+      { to: "/triage", label: "Triage", icon: Inbox },
+      { to: "/github", label: "GitHub", icon: GithubMark },
+    ],
+  },
+  {
+    label: "Data",
+    items: [{ to: "/explorer", label: "SQL & MCP", icon: Terminal }],
+  },
+];
+
+const ALL_NAV = NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, group: g.label })));
 const SHORT: Record<RangeKey, string> = { "24h": "24h", "7d": "7d", "30d": "30d", "90d": "90d", all: "All" };
 
 export function RangePicker({ className }: { className?: string }) {
@@ -55,14 +101,14 @@ export function RangePicker({ className }: { className?: string }) {
         if (value) navigate({ to: ".", search: (prev) => ({ ...prev, range: value === "7d" ? undefined : (value as RangeKey) }) });
       }}
       aria-label="Time range"
-      className={cn("rounded-lg border bg-card p-0.5 shadow-none", className)}
+      className={cn("h-8 rounded-lg bg-surface-subtle p-0.5 shadow-none", className)}
     >
       {RANGES.map((r) => (
         <ToggleGroupItem
           key={r}
           value={r}
           aria-label={RANGE_LABEL[r]}
-          className="h-7 rounded-md px-2.5 font-mono text-[11px] font-medium tracking-wide text-muted-foreground data-[state=on]:bg-foreground data-[state=on]:text-background sm:px-3"
+          className="h-7 cursor-pointer rounded-md px-2.5 font-mono text-[11px] font-medium text-muted-foreground transition-colors duration-150 data-[state=on]:bg-surface data-[state=on]:text-foreground data-[state=on]:shadow-[var(--orchid-shadow-xs)] sm:px-2.5"
         >
           {SHORT[r]}
         </ToggleGroupItem>
@@ -75,34 +121,46 @@ function NavLinks() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { setOpenMobile } = useSidebar();
   return (
-    <SidebarMenu className="gap-0.5">
-      {NAV.map((item) => {
-        const active = item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
-        return (
-          <SidebarMenuItem key={item.to}>
-            <SidebarMenuButton asChild isActive={active} tooltip={item.label} className="h-9 gap-2.5 rounded-lg text-[0.9rem] data-[active=true]:font-medium">
-              <Link to={item.to} search={(prev) => ({ range: prev.range })} onClick={() => setOpenMobile(false)}>
-                <item.icon className="size-4" />
-                <span>{item.label}</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        );
-      })}
-    </SidebarMenu>
+    <div className="grid gap-4">
+      {NAV_GROUPS.map((group) => (
+        <SidebarGroup key={group.label} className="p-0">
+          <SidebarGroupLabel className="h-6 px-2.5 text-[11px] font-medium text-muted-foreground/70">{group.label}</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu className="gap-0.5">
+              {group.items.map((item) => {
+                const active = item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
+                return (
+                  <SidebarMenuItem key={item.to}>
+                    <SidebarMenuButton
+                      asChild
+                      isActive={active}
+                      tooltip={item.label}
+                      className={cn(
+                        "h-8 gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors duration-150",
+                        active ? "bg-surface-subtle font-medium text-foreground" : "text-muted-foreground hover:bg-surface-weak hover:text-foreground",
+                      )}
+                    >
+                      <Link to={item.to} search={(prev) => ({ range: prev.range })} onClick={() => setOpenMobile(false)}>
+                        <item.icon className={cn("size-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground/80")} />
+                        <span className="truncate">{item.label}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                );
+              })}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      ))}
+    </div>
   );
 }
 
 function Brand() {
   return (
-    <Link to="/" search={(prev) => ({ range: prev.range })} className="flex items-center gap-2.5 rounded-lg px-1.5 py-1">
-      <img src="/app-icon.png" alt="" className="size-8 rounded-[9px] shadow-sm" width={32} height={32} />
-      <span className="grid leading-tight">
-        <span className="text-[0.95rem] font-semibold tracking-[-0.01em]" style={{ fontStretch: "88%" }}>
-          Ardia
-        </span>
-        <span className="label-mono text-muted-foreground">Dashboard</span>
-      </span>
+    <Link to="/" search={(prev) => ({ range: prev.range })} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-surface-weak">
+      <img src="/app-icon.png" alt="" className="size-6 rounded-[6px]" width={24} height={24} />
+      <span className="text-[14px] font-semibold text-foreground">Ardia</span>
     </Link>
   );
 }
@@ -117,35 +175,103 @@ function SignOutButton() {
         queryClient.clear();
         await hexclaveClientApp.signOut({ redirectUrl: "/sign-in" });
       }}
-      className="inline-flex items-center gap-1.5 self-start text-xs font-medium text-foreground/80 hover:text-foreground"
+      className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground"
     >
-      <LogOut className="size-3.5" />
+      <LogOut className="size-3" />
       Sign out
     </button>
   );
 }
 
+function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [queryText, setQueryText] = useState("");
+  const navigate = useNavigate();
+  const range = useSearch({ from: "/_app" }).range;
+
+  useEffect(() => {
+    if (!open) setQueryText("");
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = queryText.trim().toLowerCase();
+    if (!q) return ALL_NAV;
+    return ALL_NAV.filter((item) => item.label.toLowerCase().includes(q) || item.group.toLowerCase().includes(q) || item.to.toLowerCase().includes(q));
+  }, [queryText]);
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-4 pt-[14vh]" onClick={onClose}>
+      <div
+        className="orchid-composer w-full max-w-md shadow-[var(--orchid-shadow-lg)]"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Quick navigation"
+      >
+        <div className="orchid-composer-inner overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
+            <Search className="size-3.5 text-muted-foreground" />
+            <input
+              autoFocus
+              value={queryText}
+              onChange={(e) => setQueryText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") onClose();
+                if (e.key === "Enter" && filtered[0]) {
+                  void navigate({ to: filtered[0].to, search: range ? { range } : {} });
+                  onClose();
+                }
+              }}
+              placeholder="Jump to page..."
+              className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            />
+            <button type="button" onClick={onClose} className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground" aria-label="Close">
+              <X className="size-3.5" />
+            </button>
+          </div>
+          <ul className="max-h-72 overflow-y-auto p-1">
+            {filtered.map((item) => (
+              <li key={item.to}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigate({ to: item.to, search: range ? { range } : {} });
+                    onClose();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors duration-100 hover:bg-surface-subtle"
+                >
+                  <item.icon className="size-3.5 text-muted-foreground" />
+                  <span className="flex-1 text-foreground">{item.label}</span>
+                  <span className="text-[11px] text-muted-foreground">{item.group}</span>
+                </button>
+              </li>
+            ))}
+            {!filtered.length ? <li className="px-3 py-6 text-center text-xs text-muted-foreground">No matching views</li> : null}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ShellSkeleton() {
   return (
-    <div className="flex min-h-dvh">
-      <div className="hidden w-64 shrink-0 flex-col gap-2 bg-sidebar px-4 pt-5 md:flex">
-        <div className="mb-4 flex items-center gap-2.5">
-          <img src="/app-icon.png" alt="" className="size-8 rounded-[9px]" width={32} height={32} />
-          <Skeleton className="h-4 w-20" />
+    <div className="flex min-h-dvh bg-background">
+      <div className="hidden w-56 shrink-0 flex-col gap-2 border-r border-border px-3 pt-4 md:flex">
+        <div className="mb-3 flex items-center gap-2 px-2">
+          <img src="/app-icon.png" alt="" className="size-6 rounded-[6px]" width={24} height={24} />
+          <Skeleton className="h-4 w-16" />
         </div>
-        {Array.from({ length: NAV.length }, (_, i) => (
-          <Skeleton key={i} className="h-8 rounded-lg" />
+        {Array.from({ length: 12 }, (_, i) => (
+          <Skeleton key={i} className="h-7 rounded-md" />
         ))}
       </div>
       <div className="flex-1">
-        <div className="h-14 border-b" />
-        <div className="mx-auto grid max-w-[1400px] gap-5 px-3 py-7 sm:px-6">
-          <Skeleton className="h-8 w-48" />
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {Array.from({ length: 8 }, (_, i) => (
-              <Skeleton key={i} className="h-36 rounded-xl" />
-            ))}
-          </div>
+        <div className="h-12 border-b border-border" />
+        <div className="mx-auto grid max-w-[1320px] gap-6 px-4 py-7 sm:px-8">
+          <Skeleton className="h-7 w-40" />
+          <Skeleton className="h-24 rounded-xl" />
+          <Skeleton className="h-64 rounded-xl" />
         </div>
       </div>
     </div>
@@ -154,21 +280,33 @@ export function ShellSkeleton() {
 
 export function AppShell({ email, children }: { email: string; children: ReactNode }) {
   const loading = useIsFetching() > 0;
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const currentNav = ALL_NAV.find((item) => (item.to === "/" ? pathname === "/" : pathname.startsWith(item.to)));
+
   return (
     <SidebarProvider>
-      <Sidebar collapsible="offcanvas" className="border-r-0">
-        <SidebarHeader className="px-3 pt-4">
+      <Sidebar collapsible="offcanvas" className="border-r border-sidebar-border bg-sidebar">
+        <SidebarHeader className="px-2.5 pt-3 pb-1">
           <Brand />
         </SidebarHeader>
-        <SidebarContent className="px-1">
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <NavLinks />
-            </SidebarGroupContent>
-          </SidebarGroup>
+        <SidebarContent className="px-2.5 py-3">
+          <NavLinks />
         </SidebarContent>
-        <SidebarFooter className="px-3 pb-4">
-          <div className="grid gap-2 rounded-xl border bg-card/60 p-3">
+        <SidebarFooter className="border-t border-sidebar-border px-4 py-3">
+          <div className="grid gap-1.5">
             <span className="truncate text-xs text-muted-foreground" title={email}>
               {email}
             </span>
@@ -177,21 +315,35 @@ export function AppShell({ email, children }: { email: string; children: ReactNo
         </SidebarFooter>
       </Sidebar>
       <SidebarInset className="min-w-0 bg-background">
-        <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b bg-background/85 px-3 backdrop-blur-md sm:px-6">
+        <header className="sticky top-0 z-20 flex h-12 items-center gap-2.5 border-b border-border bg-background/90 px-4 backdrop-blur-sm sm:px-8">
           <SidebarTrigger className="-ml-1 md:hidden" />
           <div className="flex min-w-0 items-center gap-2 md:hidden">
-            <img src="/app-icon.png" alt="" className="size-6 rounded-md" width={24} height={24} />
+            <img src="/app-icon.png" alt="" className="size-5 rounded-[5px]" width={20} height={20} />
             <span className="text-sm font-semibold">Ardia</span>
           </div>
+          <div className="hidden items-center gap-1.5 text-xs text-muted-foreground md:flex">
+            <span>{currentNav?.group ?? "Ardia"}</span>
+            <span className="opacity-35">/</span>
+            <span className="font-medium text-foreground">{currentNav?.label ?? "Dashboard"}</span>
+          </div>
           <div className="ml-auto flex items-center gap-2">
-            <RefreshCw className={cn("size-3.5 text-muted-foreground transition-opacity", loading ? "animate-spin opacity-100" : "opacity-0")} aria-hidden />
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Quick navigation"
+              className="hidden h-8 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-xs text-muted-foreground transition-colors duration-150 hover:bg-surface-weak hover:text-foreground sm:inline-flex"
+            >
+              <Search className="size-3.5" />
+              <OrchidKbd>⌘K</OrchidKbd>
+            </button>
+            <RefreshCw className={cn("size-3.5 text-muted-foreground transition-opacity duration-150", loading ? "animate-spin opacity-100" : "opacity-0")} aria-hidden />
             <RangePicker />
+            <OrchidThemeSwitcher />
           </div>
         </header>
-        <main className="mx-auto grid w-full max-w-[1400px] gap-4 px-3 py-5 sm:gap-5 sm:px-6 sm:py-7">
-          {children}
-        </main>
+        <main className="mx-auto grid w-full max-w-[1320px] gap-6 px-4 py-6 sm:px-8 sm:py-8">{children}</main>
       </SidebarInset>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </SidebarProvider>
   );
 }

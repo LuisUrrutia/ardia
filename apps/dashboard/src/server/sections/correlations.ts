@@ -1,0 +1,430 @@
+import {
+  COHORT_OUTCOMES,
+  CORRELATION_METRICS,
+  TIMESERIES_METRICS,
+  interpretCorrelation,
+  metricDef,
+  pearson,
+  tsMetricDef,
+  type CohortOutcomeId,
+  type CorrelationMetricId,
+  type SegmentId,
+  type TimeSeriesMetricId,
+} from "../../lib/correlations";
+import { windowFor, type RangeKey } from "../../lib/range";
+import { num, query, str } from "../clickhouse";
+import { dayBuckets, fill, floorDay } from "../series";
+import { OTEL_APP_SOURCE, OTEL_DAILY, OTEL_MAC, OTEL_SITE, otelDateSpan, otelDayBucket } from "../sql";
+
+type MetricSql = {
+  event: string;
+  expr: string;
+  filter: string;
+  agg: "median" | "count" | "uniqDays";
+  cap: number;
+};
+
+const METRIC_SQL: Record<CorrelationMetricId, MetricSql> = {
+  tabs: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['tabs'])", filter: "toFloat64OrZero(LogAttributes['tabs']) > 0 AND toFloat64OrZero(LogAttributes['tabs']) <= 500", agg: "median", cap: 500 },
+  total_mb: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['total_mb'])", filter: "toFloat64OrZero(LogAttributes['total_mb']) > 0 AND toFloat64OrZero(LogAttributes['total_mb']) <= 65536", agg: "median", cap: 65536 },
+  gpu_mb: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['gpu_mb'])", filter: "toFloat64OrZero(LogAttributes['gpu_mb']) > 0 AND toFloat64OrZero(LogAttributes['gpu_mb']) <= 16384", agg: "median", cap: 16384 },
+  browser_cpu_pct: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['browser_cpu_pct'])", filter: "LogAttributes['browser_cpu_pct'] != '' AND toFloat64OrZero(LogAttributes['browser_cpu_pct']) >= 0 AND toFloat64OrZero(LogAttributes['browser_cpu_pct']) <= 400", agg: "median", cap: 400 },
+  wakeups_per_s: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['browser_wakeups_per_s'])", filter: "LogAttributes['browser_wakeups_per_s'] != '' AND toFloat64OrZero(LogAttributes['browser_wakeups_per_s']) >= 0 AND toFloat64OrZero(LogAttributes['browser_wakeups_per_s']) <= 10000", agg: "median", cap: 10000 },
+  uptime_hours: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['uptime_hours'])", filter: "LogAttributes['uptime_hours'] != '' AND toFloat64OrZero(LogAttributes['uptime_hours']) >= 0 AND toFloat64OrZero(LogAttributes['uptime_hours']) <= 720", agg: "median", cap: 720 },
+  renderer_processes: { event: "perf_memory", expr: "toFloat64OrZero(LogAttributes['renderer_processes'])", filter: "toFloat64OrZero(LogAttributes['renderer_processes']) > 0 AND toFloat64OrZero(LogAttributes['renderer_processes']) <= 200", agg: "median", cap: 200 },
+  warm_launch_ms: { event: "perf_launch", expr: "toFloat64OrZero(LogAttributes['usable_ms'])", filter: "LogAttributes['first_of_version'] = 'false' AND LogAttributes['cold'] != 'true' AND toFloat64OrZero(LogAttributes['usable_ms']) > 0 AND toFloat64OrZero(LogAttributes['usable_ms']) < 60000", agg: "median", cap: 60000 },
+  omnibox_p50_ms: { event: "perf_omnibox", expr: "toFloat64OrZero(LogAttributes['p50_ms'])", filter: "toFloat64OrZero(LogAttributes['p50_ms']) > 0 AND toFloat64OrZero(LogAttributes['p50_ms']) < 10000", agg: "median", cap: 10000 },
+  omnibox_p95_ms: { event: "perf_omnibox", expr: "toFloat64OrZero(LogAttributes['p95_ms'])", filter: "toFloat64OrZero(LogAttributes['p95_ms']) > 0 AND toFloat64OrZero(LogAttributes['p95_ms']) < 20000", agg: "median", cap: 20000 },
+  profile_switch_ms: { event: "profile_switched", expr: "toFloat64OrZero(LogAttributes['switch_ms'])", filter: "toFloat64OrZero(LogAttributes['switch_ms']) > 0 AND toFloat64OrZero(LogAttributes['switch_ms']) < 30000", agg: "median", cap: 30000 },
+  tab_switch_p95_ms: { event: "perf_journeys", expr: "toFloat64OrZero(LogAttributes['j3_total_p95'])", filter: "toFloat64OrZero(LogAttributes['j3_total_p95']) > 0 AND toFloat64OrZero(LogAttributes['j3_total_p95']) < 10000", agg: "median", cap: 10000 },
+  new_tab_p95_ms: { event: "perf_journeys", expr: "toFloat64OrZero(LogAttributes['j2_typeable_p95'])", filter: "toFloat64OrZero(LogAttributes['j2_typeable_p95']) > 0 AND toFloat64OrZero(LogAttributes['j2_typeable_p95']) < 10000", agg: "median", cap: 10000 },
+  nav_fcp_p95_ms: { event: "perf_journeys", expr: "toFloat64OrZero(LogAttributes['j4_fcp_p95'])", filter: "toFloat64OrZero(LogAttributes['j4_fcp_p95']) > 0 AND toFloat64OrZero(LogAttributes['j4_fcp_p95']) < 30000", agg: "median", cap: 30000 },
+  session_minutes: { event: "app_session_ended", expr: "toFloat64OrZero(LogAttributes['duration_minutes'])", filter: "toFloat64OrZero(LogAttributes['duration_minutes']) > 0 AND toFloat64OrZero(LogAttributes['duration_minutes']) < 4320", agg: "median", cap: 4320 },
+  freeze_ms: { event: "app_freeze", expr: "toFloat64OrZero(LogAttributes['freeze_ms'])", filter: "toFloat64OrZero(LogAttributes['freeze_ms']) > 0 AND toFloat64OrZero(LogAttributes['freeze_ms']) < 120000", agg: "median", cap: 120000 },
+  active_days: { event: "app_launched", expr: "1", filter: "1", agg: "uniqDays", cap: 365 },
+  crashes: { event: "$exception", expr: "1", filter: "LogAttributes['source'] = 'native_crash'", agg: "count", cap: 500 },
+  freezes: { event: "app_freeze", expr: "1", filter: "1", agg: "count", cap: 5000 },
+  command_bar_opens: { event: "command_bar_opened", expr: "1", filter: "1", agg: "count", cap: 10000 },
+  split_views: { event: "split_view_opened", expr: "1", filter: "1", agg: "count", cap: 5000 },
+};
+
+function segmentExpr(segment: SegmentId): string {
+  if (segment === "channel") return "if(position(toString(AppVersion), '-nightly') > 0, 'Nightly', 'Stable')";
+  if (segment === "arch") return "multiIf(LogAttributes['arch'] = 'arm64', 'Apple Silicon', LogAttributes['arch'] = 'x86_64', 'Intel', 'Unknown')";
+  if (segment === "os_major") return "if(LogAttributes['$os_version'] != '', concat('macOS ', splitByChar('.', LogAttributes['$os_version'])[1]), if(Os != '', toString(Os), 'Unknown'))";
+  if (segment === "version") return "if(AppVersion != '', toString(AppVersion), 'Unknown')";
+  return "'All'";
+}
+
+function aggSql(spec: MetricSql, alias: string): string {
+  if (spec.agg === "uniqDays") return `toFloat64(uniqIf(toDate(Timestamp), Event = '${spec.event}' AND (${spec.filter}))) AS ${alias}`;
+  if (spec.agg === "count") return `toFloat64(countIf(Event = '${spec.event}' AND (${spec.filter}))) AS ${alias}`;
+  return `quantileIf(0.5)(${spec.expr}, Event = '${spec.event}' AND (${spec.filter})) AS ${alias}`;
+}
+
+export async function correlateMetrics(input: { range: RangeKey; x: CorrelationMetricId; y: CorrelationMetricId; segment: SegmentId }, signal?: AbortSignal) {
+  const w = windowFor(input.range);
+  const xDef = metricDef(input.x);
+  const yDef = metricDef(input.y);
+  const xSql = METRIC_SQL[xDef.id];
+  const ySql = METRIC_SQL[yDef.id];
+  const span = otelDateSpan(w.start);
+  const seg = segmentExpr(input.segment);
+  const sameSample = xSql.event === ySql.event && xSql.agg === "median" && ySql.agg === "median";
+
+  const pairsCte = sameSample
+    ? `SELECT
+         ${xSql.expr} AS x,
+         ${ySql.expr} AS y,
+         ${seg} AS seg
+       FROM telemetry.otel_logs
+       WHERE Event = '${xSql.event}' AND ${OTEL_APP_SOURCE} AND ${span}
+         AND (${xSql.filter}) AND (${ySql.filter})`
+    : `SELECT x, y, seg
+       FROM (
+         SELECT
+           DistinctId,
+           ${aggSql(xSql, "x")},
+           ${aggSql(ySql, "y")},
+           any(${seg}) AS seg,
+           countIf(Event = '${xSql.event}' AND (${xSql.filter})) AS nx,
+           countIf(Event = '${ySql.event}' AND (${ySql.filter})) AS ny
+         FROM telemetry.otel_logs
+         WHERE Event IN (${[...new Set([xSql.event, ySql.event])].map((e) => `'${e}'`).join(", ")})
+           AND ${OTEL_APP_SOURCE} AND ${span} AND DistinctId != ''
+         GROUP BY DistinctId
+         HAVING nx > 0 AND (${ySql.agg === "count" ? "1" : "ny > 0"})
+       )
+       WHERE isFinite(x) AND isFinite(y)`;
+
+  const statsSql = `WITH pairs AS (${pairsCte})
+    SELECT
+      count(),
+      corr(x, y),
+      avg(x),
+      avg(y),
+      quantile(0.5)(x),
+      quantile(0.5)(y),
+      quantile(0.02)(x),
+      quantile(0.98)(x),
+      covarPop(x, y),
+      varPop(x)
+    FROM pairs`;
+
+  const segSql = `WITH pairs AS (${pairsCte})
+    SELECT seg, count() AS n, corr(x, y) AS r, quantile(0.5)(x) AS mx, quantile(0.5)(y) AS my, quantile(0.9)(y) AS p90y
+    FROM pairs
+    GROUP BY seg
+    ORDER BY n DESC
+    LIMIT 8`;
+
+  const sampleSql = `WITH pairs AS (${pairsCte})
+    SELECT x, y, seg
+    FROM pairs
+    ORDER BY cityHash64(toString(x), toString(y), seg)
+    LIMIT 280`;
+
+  const [[statRow], segRows, sampleRows] = await Promise.all([
+    query(statsSql, signal),
+    query(segSql, signal),
+    query(sampleSql, signal),
+  ]);
+
+  const n = num(statRow?.[0]);
+  const rawR = statRow?.[1];
+  const r = rawR !== null && rawR !== undefined && Number.isFinite(Number(rawR)) ? Number(rawR) : null;
+  const meanX = num(statRow?.[2]);
+  const meanY = num(statRow?.[3]);
+  const medianX = num(statRow?.[4]);
+  const medianY = num(statRow?.[5]);
+  const minX = num(statRow?.[6]);
+  const maxX = num(statRow?.[7]);
+  const cov = num(statRow?.[8]);
+  const varX = num(statRow?.[9]);
+  const slope = varX > 0 ? cov / varX : null;
+  const intercept = slope !== null ? meanY - slope * meanX : null;
+
+  const spanX = Math.max(maxX - minX, 1e-6);
+  const binCount = 10;
+  const stepX = spanX / binCount;
+  const binnedSql = n > 0
+    ? `WITH pairs AS (${pairsCte})
+       SELECT
+         least(${binCount - 1}, greatest(0, toInt32(floor((x - ${minX}) / ${stepX})))) AS b,
+         count() AS n,
+         avg(x) AS ax,
+         quantile(0.25)(y) AS p25,
+         quantile(0.5)(y) AS p50,
+         quantile(0.9)(y) AS p90
+       FROM pairs
+       WHERE x >= ${minX} AND x <= ${maxX}
+       GROUP BY b
+       ORDER BY b`
+    : null;
+
+  const binRows = binnedSql ? await query(binnedSql, signal) : [];
+
+  const bins = binRows.map((row) => {
+    const idx = num(row[0]);
+    return {
+      bucket: idx,
+      from: minX + idx * stepX,
+      to: minX + (idx + 1) * stepX,
+      xMid: num(row[2]),
+      count: num(row[1]),
+      p25: num(row[3]),
+      p50: num(row[4]),
+      p90: num(row[5]),
+    };
+  });
+
+  const segments = segRows.map((row) => {
+    const segR = row[2] !== null && row[2] !== undefined && Number.isFinite(Number(row[2])) ? Number(row[2]) : null;
+    return {
+      segment: str(row[0]) || "Unknown",
+      count: num(row[1]),
+      r: segR,
+      medianX: num(row[3]),
+      medianY: num(row[4]),
+      p90Y: num(row[5]),
+    };
+  });
+
+  const points = sampleRows.map((row) => ({
+    x: num(row[0]),
+    y: num(row[1]),
+    segment: str(row[2]) || "All",
+  }));
+
+  return {
+    range: input.range,
+    granularity: sameSample ? ("sample" as const) : ("user" as const),
+    x: xDef,
+    y: yDef,
+    segment: input.segment,
+    n,
+    r,
+    rSquared: r !== null ? r * r : null,
+    slope,
+    intercept,
+    meanX,
+    meanY,
+    medianX,
+    medianY,
+    interpretation: interpretCorrelation(r, n),
+    bins,
+    segments,
+    points,
+    sql: statsSql.replace(/\s+\n/g, "\n").trim(),
+  };
+}
+
+type FeatureSpec = { key: string; label: string; group: string; sql: string };
+
+const FEATURES: readonly FeatureSpec[] = [
+  { key: "cmd_bar", label: "Used Command Bar", group: "Power workflows", sql: "max(Event = 'command_bar_opened')" },
+  { key: "split_view", label: "Opened Split View", group: "Power workflows", sql: "max(Event = 'split_view_opened')" },
+  { key: "pip", label: "Used Picture-in-Picture", group: "Media", sql: "max(Event = 'pip_shown')" },
+  { key: "profile_switch", label: "Switched profiles", group: "Power workflows", sql: "max(Event = 'profile_switched')" },
+  { key: "settings", label: "Customized settings", group: "Personalization", sql: "max(Event = 'settings_section_opened')" },
+  { key: "extensions", label: "Loaded extensions", group: "Ecosystem", sql: "max(Event IN ('extensions_loaded', 'extension_installed'))" },
+  { key: "sync", label: "Used Sync", group: "Ecosystem", sql: "max(Event = 'sync_toggled')" },
+  { key: "translate", label: "Used Translate", group: "Features", sql: "max(Event = 'translate_used')" },
+  { key: "power_launches", label: "Frequent launches (5+)", group: "Engagement", sql: "toUInt8(countIf(Event = 'app_launched') >= 5)" },
+  { key: "updated", label: "Updated in window", group: "Release", sql: "max(Event = 'app_updated')" },
+  { key: "nightly", label: "On Nightly channel", group: "Release", sql: "max(position(toString(AppVersion), '-nightly') > 0)" },
+  { key: "cli", label: "Used Ardia CLI", group: "Developer", sql: "max(ServiceName = 'ardia-cli')" },
+];
+
+const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
+  retained_2d: "uniqIf(toDate(Timestamp), Event IN ('app_launched', 'perf_launch', 'app_session_ended')) >= 2",
+  retained_4d: "uniqIf(toDate(Timestamp), Event IN ('app_launched', 'perf_launch', 'app_session_ended')) >= 4",
+  long_session: "maxIf(toFloat64OrZero(LogAttributes['duration_minutes']), Event = 'app_session_ended') >= 30",
+  updated: "max(Event = 'app_updated') = 1",
+  had_freeze: "max(Event = 'app_freeze') = 1",
+  had_crash: "max(Event = '$exception' AND LogAttributes['source'] = 'native_crash') = 1",
+};
+
+const COHORT_EVENTS = [
+  "app_launched",
+  "perf_launch",
+  "app_session_ended",
+  "app_updated",
+  "app_freeze",
+  "$exception",
+  "command_bar_opened",
+  "split_view_opened",
+  "pip_shown",
+  "profile_switched",
+  "settings_section_opened",
+  "extensions_loaded",
+  "extension_installed",
+  "sync_toggled",
+  "translate_used",
+  "cli_command",
+];
+
+export async function correlateCohorts(input: { range: RangeKey; outcome: CohortOutcomeId }, signal?: AbortSignal) {
+  const w = windowFor(input.range);
+  const outcomeDef = COHORT_OUTCOMES.find((o) => o.id === input.outcome) ?? COHORT_OUTCOMES[0]!;
+  const span = otelDateSpan(w.start);
+  const eventList = COHORT_EVENTS.map((e) => `'${e}'`).join(", ");
+
+  const featureSelects = FEATURES.map((f) => `${f.sql} AS f_${f.key}`).join(",\n        ");
+  const aggSelects = FEATURES.map(
+    (f) => `countIf(f_${f.key} = 1), countIf(f_${f.key} = 1 AND outcome = 1), countIf(f_${f.key} = 0), countIf(f_${f.key} = 0 AND outcome = 1)`,
+  ).join(",\n      ");
+
+  const sql = `SELECT
+      count(),
+      countIf(outcome = 1),
+      ${aggSelects}
+    FROM (
+      SELECT
+        DistinctId,
+        toUInt8(${OUTCOME_SQL[outcomeDef.id]}) AS outcome,
+        ${featureSelects}
+      FROM telemetry.otel_logs
+      WHERE Event IN (${eventList})
+        AND (${OTEL_APP_SOURCE} OR ServiceName = 'ardia-cli')
+        AND ${span}
+        AND DistinctId != ''
+      GROUP BY DistinctId
+      HAVING countIf(${OTEL_APP_SOURCE}) > 0
+    )`;
+
+  const [row] = await query(sql, signal);
+  const totalUsers = num(row?.[0]);
+  const totalOutcome = num(row?.[1]);
+  const baselineRate = totalUsers > 0 ? totalOutcome / totalUsers : 0;
+
+  const factors = FEATURES.map((f, idx) => {
+    const base = 2 + idx * 4;
+    const withCount = num(row?.[base]);
+    const withOutcome = num(row?.[base + 1]);
+    const withoutCount = num(row?.[base + 2]);
+    const withoutOutcome = num(row?.[base + 3]);
+    const withRate = withCount > 0 ? withOutcome / withCount : 0;
+    const withoutRate = withoutCount > 0 ? withoutOutcome / withoutCount : 0;
+    const lift = withoutRate > 0 ? withRate / withoutRate : withRate > 0 ? null : 1;
+    const diff = withRate - withoutRate;
+    let zScore = 0;
+    if (withCount >= 10 && withoutCount >= 10) {
+      const pooled = (withOutcome + withoutOutcome) / (withCount + withoutCount);
+      const se = Math.sqrt(pooled * (1 - pooled) * (1 / withCount + 1 / withoutCount));
+      if (se > 0) zScore = diff / se;
+    }
+    return {
+      key: f.key,
+      label: f.label,
+      group: f.group,
+      adoption: totalUsers > 0 ? withCount / totalUsers : 0,
+      withCount,
+      withOutcome,
+      withRate,
+      withoutCount,
+      withoutOutcome,
+      withoutRate,
+      diff,
+      lift,
+      zScore,
+      significant: Math.abs(zScore) >= 1.96 && withCount >= 15 && withoutCount >= 15,
+    };
+  }).sort((a, b) => Math.abs(b.zScore) - Math.abs(a.zScore));
+
+  return {
+    range: input.range,
+    outcome: outcomeDef,
+    totalUsers,
+    totalOutcome,
+    baselineRate,
+    factors,
+    sql: sql.replace(/\s+\n/g, "\n").trim(),
+  };
+}
+
+async function fetchTimeSeries(metric: TimeSeriesMetricId, startMs: number, signal?: AbortSignal): Promise<Map<number, number>> {
+  const span = otelDateSpan(startMs);
+  let sql: string;
+  switch (metric) {
+    case "dau":
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
+      break;
+    case "new_installs":
+      sql = `SELECT ${otelDayBucket} AS d, countIf(LogAttributes['first'] = 'true') FROM telemetry.otel_logs WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
+      break;
+    case "site_visitors":
+      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM telemetry.otel_logs WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${span} GROUP BY d`;
+      break;
+    case "site_mac_visitors":
+      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM telemetry.otel_logs WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${OTEL_MAC} AND ${span} GROUP BY d`;
+      break;
+    case "downloads":
+      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM telemetry.otel_logs WHERE Event = 'download_clicked' AND ${OTEL_SITE} AND ${span} GROUP BY d`;
+      break;
+    case "crashes":
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE Event = '$exception' AND LogAttributes['source'] = 'native_crash' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+    case "freezes":
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE Event = 'app_freeze' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+    case "unclean_exits":
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE Event = 'app_launched' AND LogAttributes['previous_session'] = 'unclean' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+    case "warm_launch_p50":
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['usable_ms'])) FROM telemetry.otel_logs WHERE Event = 'perf_launch' AND LogAttributes['first_of_version'] = 'false' AND LogAttributes['cold'] != 'true' AND toFloat64OrZero(LogAttributes['usable_ms']) > 0 AND toFloat64OrZero(LogAttributes['usable_ms']) < 60000 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+    case "memory_p50":
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['total_mb'])) FROM telemetry.otel_logs WHERE Event = 'perf_memory' AND toFloat64OrZero(LogAttributes['total_mb']) > 0 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+    case "cpu_p50":
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['browser_cpu_pct'])) FROM telemetry.otel_logs WHERE Event = 'perf_memory' AND LogAttributes['browser_cpu_pct'] != '' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+    case "tab_switch_p95":
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['j3_total_p95'])) FROM telemetry.otel_logs WHERE Event = 'perf_journeys' AND toFloat64OrZero(LogAttributes['j3_total_p95']) > 0 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      break;
+  }
+  const rows = await query(sql, signal);
+  return new Map(rows.map((r) => [num(r[0]), num(r[1])]));
+}
+
+export async function correlateTimeSeries(input: { range: RangeKey; left: TimeSeriesMetricId; right: TimeSeriesMetricId }, signal?: AbortSignal) {
+  const w = windowFor(input.range);
+  const start = floorDay(w.step === "hour" ? Math.min(w.start, w.end - 13 * 86_400_000) : w.start);
+  const days = dayBuckets(start, w.end);
+  const [leftMap, rightMap] = await Promise.all([fetchTimeSeries(input.left, start, signal), fetchTimeSeries(input.right, start, signal)]);
+  const leftValues = fill(
+    days,
+    [...leftMap.entries()].map(([d, v]) => [d, v]),
+    1,
+  );
+  const rightValues = fill(
+    days,
+    [...rightMap.entries()].map(([d, v]) => [d, v]),
+    1,
+  );
+  const completeLen = Math.max(0, days.length - 1);
+  const lx = leftValues.slice(0, completeLen);
+  const rx = rightValues.slice(0, completeLen);
+  const lag0 = pearson(lx, rx);
+  const lagPlus1 = completeLen > 4 ? pearson(lx.slice(0, -1), rx.slice(1)) : null;
+  const lagMinus1 = completeLen > 4 ? pearson(lx.slice(1), rx.slice(0, -1)) : null;
+
+  return {
+    range: input.range,
+    left: tsMetricDef(input.left),
+    right: tsMetricDef(input.right),
+    days,
+    leftValues,
+    rightValues,
+    r: lag0,
+    lags: [
+      { lag: -1, label: `${tsMetricDef(input.right).label} leads by 1d`, r: lagMinus1 },
+      { lag: 0, label: "Same day", r: lag0 },
+      { lag: 1, label: `${tsMetricDef(input.left).label} leads by 1d`, r: lagPlus1 },
+    ],
+    interpretation: interpretCorrelation(lag0, completeLen),
+  };
+}
+
+export { CORRELATION_METRICS, TIMESERIES_METRICS };
