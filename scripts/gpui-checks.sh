@@ -20,9 +20,9 @@
 # Linux and Windows run check, clippy and test; fmt and bundle run on macOS. On Windows the test groups
 # run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
-# On a Mac whose `xcrun metal --version` fails (Command Line Tools only, or no Metal Toolchain), check, clippy, test,
-# attached and dialogs pass `--features <dep>/runtime_shaders` for the selected crates that build GPUI's Metal shaders,
-# so they compile at run time instead. GPUI_CHECKS_RUNTIME_SHADERS=1 or 0 forces it on or off.
+# Outside CI, on a Mac whose `xcrun -sdk macosx metal` fails (Command Line Tools only, or no Metal Toolchain), check,
+# clippy, test, attached and dialogs pass `--features <dep>/runtime_shaders` for the selected crates that build GPUI's
+# Metal shaders, so they compile at run time instead. GPUI_CHECKS_RUNTIME_SHADERS=1 or 0 forces it on or off.
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
 # A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
 # changes it checked against the merge base with origin/main (or with the stacked base, when scripts/agent/guard-git
@@ -52,11 +52,11 @@ runtime_shaders_needed() {
       0) runtime_shaders_state=no ;;
       *)
         runtime_shaders_state=no
-        if [ "$(uname -s)" = Darwin ] && ! xcrun metal --version >/dev/null 2>&1; then runtime_shaders_state=yes; fi
+        if [ -z "${CI:-}" ] && [ "$(uname -s)" = Darwin ] && ! xcrun -sdk "${SDKROOT:-macosx}" metal --version >/dev/null 2>&1; then runtime_shaders_state=yes; fi
         ;;
     esac
     if [ "$runtime_shaders_state" = yes ]; then
-      echo "==> this Mac has no Metal compiler (xcrun metal fails): GPUI compiles its shaders at run time (runtime_shaders)" >&2
+      echo "==> this Mac has no Metal compiler (xcrun metal fails): GPUI compiles its shaders at run time (runtime_shaders); the precompiled-shader build is left to CI" >&2
     fi
   fi
   [ "$runtime_shaders_state" = yes ]

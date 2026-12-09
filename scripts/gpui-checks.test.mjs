@@ -153,7 +153,7 @@ test("a Mac with a Metal compiler runs exactly the commands it ran before", () =
     const result = run(args.split(" "), { metal: true });
     assert.deepEqual(result.cargo, [command], args);
     assert.deepEqual(result.calls.filter((line) => line.startsWith("cargo metadata")), [], args);
-    assert.deepEqual(result.calls.filter((line) => line.startsWith("xcrun")), ["xcrun metal --version"], args);
+    assert.deepEqual(result.calls.filter((line) => line.startsWith("xcrun")), ["xcrun -sdk macosx metal --version"], args);
     assert.doesNotMatch(result.stderr, /runtime_shaders/, args);
   }
   const tests = run(["--crates", "ardia-ui", "test"], { metal: true });
@@ -169,6 +169,19 @@ test("Linux never asks for xcrun and passes no extra feature", () => {
     for (const line of result.cargo) assert.doesNotMatch(line, /--features/, line);
   }
   assert.equal(onlyCall(run(["--crates", "ardia-ui", "clippy"], { os: "Linux" }), "cargo clippy"), "cargo clippy --locked --no-deps -p ardia-ui --all-targets -- -D warnings");
+});
+
+test("CI never falls back, so it keeps proving the precompiled shaders", () => {
+  const result = run(["--crates", "ardia-ui", "clippy"], { env: { CI: "1" } });
+  assert.equal(onlyCall(result, "cargo clippy"), "cargo clippy --locked --no-deps -p ardia-ui --all-targets -- -D warnings");
+  assert.deepEqual(result.calls.filter((line) => line.startsWith("xcrun") || line.startsWith("cargo metadata")), []);
+  const forced = run(["--crates", "ardia-ui", "clippy"], { env: { CI: "1", GPUI_CHECKS_RUNTIME_SHADERS: "1" } });
+  assert.deepEqual(featuresOf(onlyCall(forced, "cargo clippy")), ["gpui_macos/runtime_shaders", "gpui_platform/runtime_shaders"]);
+});
+
+test("the probe asks for the SDK the build script compiles with", () => {
+  const result = run(["--crates", "ardia-ui", "clippy"], { metal: true, env: { SDKROOT: "/sdk/MacOSX.sdk" } });
+  assert.deepEqual(result.calls.filter((line) => line.startsWith("xcrun")), ["xcrun -sdk /sdk/MacOSX.sdk metal --version"]);
 });
 
 test("steps that compile nothing never probe for the Metal compiler", () => {
@@ -207,7 +220,7 @@ test("every flag the real workspace gets is one Cargo accepts, and it turns runt
     const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), ["--crates", crate, "clippy"], {
       cwd: tree,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${realBin}:${bin}:${process.env.PATH}`, GPUI_CHECKS_HERE: "1", FAKE_LOG: log, FAKE_UNAME: "Darwin", FAKE_METAL: "" },
+      env: { ...process.env, PATH: `${realBin}:${bin}:${process.env.PATH}`, GPUI_CHECKS_HERE: "1", GPUI_CHECKS_RUNTIME_SHADERS: "1", FAKE_LOG: log },
     });
     assert.equal(result.status, 0, result.stderr);
     const line = readFileSync(log, "utf8").trim();
