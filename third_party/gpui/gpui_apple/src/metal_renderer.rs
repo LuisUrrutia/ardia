@@ -4492,10 +4492,6 @@ mod tests {
 
     #[test]
     fn a_headless_renderer_waits_for_its_last_frame_on_the_gpu_when_dropped() -> Result<()> {
-        use std::{
-            sync::atomic::{AtomicBool, Ordering},
-            time::Duration,
-        };
         let mut renderer = MetalHeadlessRenderer::new()?;
         let stall = renderer.renderer.stall_gpu_queue()?;
         gpui::PlatformHeadlessRenderer::render_scene(
@@ -4503,21 +4499,22 @@ mod tests {
             &Scene::default(),
             size(DevicePixels(16), DevicePixels(16)),
         )?;
-        let released = Arc::new(AtomicBool::new(false));
-        let releaser = std::thread::spawn({
-            let released = released.clone();
-            move || {
-                std::thread::sleep(Duration::from_millis(500));
-                released.store(true, Ordering::SeqCst);
-                stall.release();
-            }
+        let frame = renderer
+            .frame_on_gpu
+            .clone()
+            .context("the committed frame")?;
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            stall.release();
         });
         drop(renderer);
-        assert!(
-            released.load(Ordering::SeqCst),
+        let status = frame.status();
+        releaser.join().unwrap();
+        assert_eq!(
+            status,
+            MTLCommandBufferStatus::Completed,
             "the renderer dropped with its last frame still on the GPU"
         );
-        releaser.join().unwrap();
         Ok(())
     }
 

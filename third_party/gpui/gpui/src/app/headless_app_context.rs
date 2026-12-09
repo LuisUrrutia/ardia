@@ -223,6 +223,7 @@ impl Drop for HeadlessAppContext {
         // Shut down the app so windows are closed and entity handles are
         // released before the LeakDetector runs.
         self.app.borrow_mut().shutdown();
+        self.dispatcher.drain_tasks();
     }
 }
 
