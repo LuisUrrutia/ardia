@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -83,4 +83,48 @@ test("an ignored fast part beside a passing helper test fails", () => {
   const run = runFast("ignored", ignored, 0);
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /no fast matrix part ran/);
+});
+
+test("a fast run on a Mac without a Metal compiler builds ardia-ui with runtime_shaders, which is issue 8131", () => {
+  const bin = join(scratch, "no-metal-bin");
+  mkdirSync(bin, { recursive: true });
+  const tool = (name, body) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  const metadata = join(scratch, "metadata.json");
+  const dependency = (name) => ({ name, rename: null, kind: null, target: null, optional: false });
+  writeFileSync(metadata, JSON.stringify({
+    packages: [
+      { name: "ardia-ui", features: {}, dependencies: [dependency("gpui"), dependency("gpui_macos"), dependency("gpui_platform")] },
+      { name: "gpui", features: { default: [] }, dependencies: [] },
+      { name: "gpui_macos", features: { default: [], runtime_shaders: [] }, dependencies: [] },
+      { name: "gpui_platform", features: { default: [], runtime_shaders: [] }, dependencies: [] },
+    ],
+  }));
+  const output = join(scratch, "no-metal.out");
+  writeFileSync(output, `${nocapturePassing}\n`);
+  tool("cargo", [
+    'echo "cargo $*" >> "$FAKE_LOG"',
+    `if [ "$1" = metadata ]; then cat '${metadata}'; exit 0; fi`,
+    'case "$*" in *runtime_shaders*) ;; *) if ! xcrun -sdk macosx metal -c shaders.metal; then echo "error: failed to run custom build command for \\`gpui_apple v0.2.2\\`"; exit 101; fi ;; esac',
+    `cat '${output}'`,
+  ].join("\n"));
+  tool("uname", 'if [ "$1" = -s ]; then echo Darwin; else exec /usr/bin/uname "$@"; fi');
+  tool("xcrun", "echo 'xcrun: error: unable to find utility \"metal\", not a developer tool or in PATH' >&2\nexit 72");
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CARGO: join(bin, "cargo") };
+  for (const name of ["CI", "GPUI_CHECKS_RUNTIME_SHADERS", "SDKROOT"]) delete env[name];
+  const fast = (name, extra) => {
+    const log = join(scratch, `${name}.log`);
+    writeFileSync(log, "");
+    const run = spawnSync(configMatrix, ["--out", join(scratch, name)], { encoding: "utf8", env: { ...env, FAKE_LOG: log, ...extra } });
+    return { ...run, tests: readFileSync(log, "utf8").split("\n").filter((line) => line.startsWith("cargo test")) };
+  };
+  const without = fast("no-metal-forced-off", { GPUI_CHECKS_RUNTIME_SHADERS: "0" });
+  assert.notEqual(without.status, 0);
+  assert.deepEqual(without.tests, ["cargo test -p ardia-ui --lib config_matrix -- --test-threads 1 --nocapture"]);
+  const run = fast("no-metal", {});
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.deepEqual(run.tests, ["cargo test -p ardia-ui --lib --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders config_matrix -- --test-threads 1 --nocapture"]);
+  assert.match(run.stderr, /no Metal compiler \(xcrun metal fails\)/);
 });
