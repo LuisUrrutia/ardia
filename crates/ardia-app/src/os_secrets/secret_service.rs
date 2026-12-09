@@ -58,6 +58,21 @@ impl std::fmt::Display for Failure {
     }
 }
 
+fn service_missing(error: &oo7::zbus::Error) -> bool {
+    match error {
+        oo7::zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        oo7::zbus::Error::FDO(fdo) => matches!(
+            **fdo,
+            oo7::zbus::fdo::Error::ServiceUnknown(_) | oo7::zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        _ => false,
+    }
+}
+
 fn absent(error: &oo7::zbus::Error) -> bool {
     match error {
         oo7::zbus::Error::Address(_) => true,
@@ -65,11 +80,7 @@ fn absent(error: &oo7::zbus::Error) -> bool {
             io.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
         ),
-        oo7::zbus::Error::MethodError(name, _, _) => {
-            name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
-                || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner"
-        }
-        _ => false,
+        other => service_missing(other),
     }
 }
 
@@ -111,11 +122,10 @@ pub fn failure_of(error: oo7::dbus::Error) -> Failure {
         oo7::dbus::Error::Dismissed | oo7::dbus::Error::Service(ServiceError::IsLocked(_)) => {
             Failure::Locked
         }
-        oo7::dbus::Error::ZBus(oo7::zbus::Error::MethodError(name, _, _))
-            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
-                || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" =>
+        oo7::dbus::Error::ZBus(inner) | oo7::dbus::Error::Service(ServiceError::ZBus(inner))
+            if service_missing(inner) =>
         {
-            Failure::NoService(name.to_string())
+            Failure::NoService(error.to_string())
         }
         oo7::dbus::Error::Service(ServiceError::NoSession(_)) => Failure::Lost(error.to_string()),
         oo7::dbus::Error::ZBus(inner) | oo7::dbus::Error::Service(ServiceError::ZBus(inner))
@@ -682,6 +692,71 @@ mod tests {
         assert_eq!(answer(lost.clone()), Err(lost));
         assert_eq!(counted(), 2);
         assert!(cache.try_lock().unwrap().is_none());
+    }
+
+    fn method_error(name: &str) -> oo7::zbus::Error {
+        let call = oo7::zbus::Message::method_call("/org/freedesktop/secrets", "ReadAlias")
+            .unwrap()
+            .build(&("default",))
+            .unwrap();
+        let reply = oo7::zbus::Message::error(&call.header(), name)
+            .unwrap()
+            .build(&("the name has no owner",))
+            .unwrap();
+        oo7::zbus::Error::from(reply)
+    }
+
+    #[test]
+    fn a_secret_service_gone_from_the_bus_is_missing_however_oo7_wraps_it() {
+        for name in [
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+        ] {
+            let direct = oo7::dbus::Error::ZBus(method_error(name));
+            let wrapped = oo7::dbus::Error::Service(ServiceError::ZBus(method_error(name)));
+            assert!(
+                matches!(failure_of(direct), Failure::NoService(_)),
+                "{name}"
+            );
+            assert!(
+                matches!(failure_of(wrapped), Failure::NoService(_)),
+                "{name}"
+            );
+            assert!(matches!(
+                connect_failure(oo7::dbus::Error::Service(ServiceError::ZBus(method_error(
+                    name
+                )))),
+                Failure::NoService(_)
+            ));
+        }
+        let fdo = |error| {
+            oo7::dbus::Error::Service(ServiceError::ZBus(oo7::zbus::Error::FDO(Box::new(error))))
+        };
+        assert!(matches!(
+            failure_of(fdo(oo7::zbus::fdo::Error::ServiceUnknown("gone".into()))),
+            Failure::NoService(_)
+        ));
+        assert!(matches!(
+            failure_of(fdo(oo7::zbus::fdo::Error::NameHasNoOwner("gone".into()))),
+            Failure::NoService(_)
+        ));
+        assert!(session_may_be_stale(&failure_of(
+            oo7::dbus::Error::Service(ServiceError::ZBus(method_error(
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+            )))
+        )));
+        assert!(matches!(
+            failure_of(oo7::dbus::Error::Service(ServiceError::ZBus(method_error(
+                "org.freedesktop.DBus.Error.AccessDenied"
+            )))),
+            Failure::Failed(_)
+        ));
+        assert!(matches!(
+            failure_of(oo7::dbus::Error::Service(ServiceError::ZBus(method_error(
+                "org.freedesktop.DBus.Error.NoReply"
+            )))),
+            Failure::Lost(_)
+        ));
     }
 
     #[test]
