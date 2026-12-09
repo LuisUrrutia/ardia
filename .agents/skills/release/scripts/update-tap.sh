@@ -33,8 +33,7 @@ dmg_digest() {
   fi
   local_sum=""
   [ -f "$dir/$name" ] && local_sum="$(sha256_file "$dir/$name")"
-  published="$(gh release view "v$version" -R "$REPO" --json assets \
-    -q ".assets[] | select(.name == \"$name\") | .digest" 2>/dev/null || true)"
+  published="$(awk -v name="$name" '$1 == name { print $2 }' <<<"$assets")"
   published="${published#sha256:}"
   [ -z "$published" ] || [ -z "$local_sum" ] || [ "$published" = "$local_sum" ] \
     || die "the published $name ($published) isn't $dir/$name ($local_sum)"
@@ -44,6 +43,12 @@ dmg_digest() {
     echo "$local_sum"
   fi
 }
+if ! assets="$(gh release view "v$version" -R "$REPO" --json assets -q '.assets[] | .name + " " + .digest' 2>&1)"; then
+  case "$assets" in
+    *"release not found"*) assets="" ;;
+    *) die "couldn't read v$version's assets: $assets" ;;
+  esac
+fi
 arm_sum="$(dmg_digest arm64)"
 [ -n "$arm_sum" ] || [ "$dry" = 1 ] || die "v$version's release has no Ardia-$version.dmg yet: publish it first"
 [ -n "$arm_sum" ] || die "no Ardia-$version.dmg on v$version's release or in $dist"
@@ -58,13 +63,14 @@ current="$(sed -n 's/^  version "\(.*\)"$/\1/p' "$file")"
 [ -n "$current" ] || die "can't read the version in $tap's $cask"
 [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" = "$version" ] \
   || die "$tap's $cask is at $current, newer than $version"
+head -1 "$file" | grep -qx "cask \"$(basename "$cask" .rb)\" do" || die "$tap's $cask doesn't open with its cask line"
 grep -q '^  url ' "$file" || die "can't find the url in $tap's $cask"
 grep -q '^  depends_on macos: ' "$file" || die "can't find depends_on macos in $tap's $cask"
 
-head="$work/head.rb"
+stanzas="$work/stanzas.rb"
 if [ -n "$intel_sum" ]; then
   arm_only=0
-  cat > "$head" <<EOF
+  cat > "$stanzas" <<EOF
   arch arm: "", intel: "-x86_64"
 
   version "$version"
@@ -75,15 +81,15 @@ if [ -n "$intel_sum" ]; then
 EOF
 else
   arm_only=1
-  cat > "$head" <<EOF
+  cat > "$stanzas" <<EOF
   version "$version"
   sha256 "$arm_sum"
 
   url "https://github.com/$REPO/releases/download/v#{version}/Ardia-#{version}.dmg"
 EOF
 fi
-awk -v head="$head" -v arm_only="$arm_only" '
-  NR == 1 { print; while ((getline line < head) > 0) print line; skipping = 1; next }
+awk -v stanzas="$stanzas" -v arm_only="$arm_only" '
+  NR == 1 { print; while ((getline line < stanzas) > 0) print line; skipping = 1; next }
   skipping { if ($0 ~ /^  url /) skipping = 0; next }
   /^  depends_on arch: / { next }
   /^  depends_on macos: / && arm_only == 1 { print "  depends_on arch: :arm64" }

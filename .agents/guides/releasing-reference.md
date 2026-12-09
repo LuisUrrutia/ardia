@@ -78,8 +78,8 @@ every copy on Stable sees only stable items. A copy on Nightly allows `nightly` 
   Silicon, so one feed can't serve both). `ARDIA_ARCH=x86_64 publish.sh <version>` runs after the Apple Silicon publish:
   it adds those assets to `v<version>`, merges onto the newest stable release that carries `appcast-x86_64.xml` (the
   first Intel release starts the feed), puts the feed on the latest stable release like `appcast.xml`, and uploads
-  `Ardia-Nightly-x86_64.dmg` behind `https://ardia.dev/nightly-intel`. It never touches the Apple Silicon assets, the
-  tap, Linux or Windows. Before it uploads anything it checks that `ardia.dev/appcast-x86_64.xml` (and
+  `Ardia-Nightly-x86_64.dmg` behind `https://ardia.dev/nightly-intel`. It never touches the Apple Silicon assets, Linux
+  or Windows, and reruns `update-tap.sh` so the cask gains the Intel DMG. Before it uploads anything it checks that `ardia.dev/appcast-x86_64.xml` (and
   `/nightly-intel` for a nightly) redirect to GitHub, and a retry skips assets `v<version>` already has with the same
   SHA-256 (a different one stops it). An Intel stable whose `v<version>` is no longer the latest release stops before
   uploading. An Apple Silicon stable carries the latest release's `appcast-x86_64.xml` into its own assets, so Intel
