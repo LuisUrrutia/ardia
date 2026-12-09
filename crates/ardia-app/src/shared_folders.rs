@@ -3479,20 +3479,15 @@ mod guard_tests {
 
     #[test]
     fn dragging_every_link_out_of_a_shared_folder_keeps_it_shared_and_empty() {
-        let drops: [(&str, fn(Vec<ardia_state::TabId>) -> Action); 3] = [
-            ("guard-emptied", |tabs| Action::RemoveFromGroups { tabs }),
-            ("guard-favorites", |tabs| Action::PinTabs {
-                tabs,
-                pin: Some(ardia_state::model::TabPin::TILE),
-            }),
-            ("guard-pinned-rows", |tabs| Action::PinTabs {
-                tabs,
-                pin: Some(ardia_state::model::TabPin::Row),
-            }),
-        ];
-        for (launch, drop) in drops {
-            empties_and_stays_shared(launch, drop);
-        }
+        empties_and_stays_shared("guard-emptied", |tabs| Action::RemoveFromGroups { tabs });
+        empties_and_stays_shared("guard-favorites", |tabs| Action::PinTabs {
+            tabs,
+            pin: Some(ardia_state::model::TabPin::TILE),
+        });
+        empties_and_stays_shared("guard-pinned-rows", |tabs| Action::PinTabs {
+            tabs,
+            pin: Some(ardia_state::model::TabPin::Row),
+        });
     }
 
     fn empties_and_stays_shared(launch: &str, drop: fn(Vec<ardia_state::TabId>) -> Action) {
