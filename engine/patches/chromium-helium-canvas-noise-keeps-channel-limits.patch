@@ -13,7 +13,8 @@ black fills picked up visible speckle.
 A channel at 0 or 255 now keeps its exact value, and noise never moves another channel onto 0 or 255, so a page can
 trust an exact 0 or 255 it reads back. Every other channel gets the same noise as before, from the same hash
 sequence. That's where readback fingerprints come from: anti-aliased text and shape edges, gradients and blending.
-The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that quantize to 0 or 255.
+The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels in [0, 1] that quantize to 0 or 255.
+Extended-range channels (below 0 or above 1, from wide-gamut and HDR content) keep Helium's noise as it was.
 
 --- a/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc
 +++ b/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc
@@ -66,7 +67,7 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
  
      int noise = 0;
      if (is_alpha) {
-@@ -198,12 +200,15 @@
+@@ -198,12 +200,18 @@
  
      const bool is_alpha = i == kChannelsPerPixel - 1;
  
@@ -76,14 +77,17 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
        continue;
      }
  
-+    if (IsChannelAtLimit(QuantizeFloatChannel(channel_value))) {
++    const bool outside_unit_range =
++        channel_value < 0.0f || channel_value > 1.0f;
++    if (!outside_unit_range &&
++        IsChannelAtLimit(QuantizeFloatChannel(channel_value))) {
 +      continue;
 +    }
 +
      int noise = 0;
      if (is_alpha) {
        noise = GetSignedNoiseValue(coordinate_hash, kMaxAlphaNoise);
-@@ -211,12 +216,9 @@
+@@ -211,12 +219,15 @@
        noise = rgb_noise[i];
      }
  
@@ -93,9 +97,15 @@ The float readbacks (RGBA_F16, RGBA_F32) follow the same rule for channels that 
 -        is_alpha ? 1.0f : std::numeric_limits<float>::max();
 -    pixel[i] = std::clamp(channel_value + noise * kFloatChannelScale,
 -                          lower_limit, upper_limit);
-+    pixel[i] = std::clamp(channel_value + noise * kFloatChannelScale,
-+                          kLowestNoisedChannelValue * kFloatChannelScale,
-+                          kHighestNoisedChannelValue * kFloatChannelScale);
++    const float noised_value = channel_value + noise * kFloatChannelScale;
++    if (outside_unit_range) {
++      pixel[i] = std::max(noised_value, 0.0f);
++      continue;
++    }
++
++    pixel[i] =
++        std::clamp(noised_value, kLowestNoisedChannelValue * kFloatChannelScale,
++                   kHighestNoisedChannelValue * kFloatChannelScale);
    }
  }
  
