@@ -12,6 +12,7 @@ use gpui::{
     SharedString, Styled, div, prelude::*,
 };
 
+use crate::chrome_slots::SlotId;
 use crate::msg::{MenuTarget, Msg};
 use crate::primitives::controls::EmptyDrag;
 use crate::sidebar::header::{
@@ -735,12 +736,57 @@ fn dots_band(c: &Chrome) -> f32 {
     }
 }
 
-pub fn footer_height(c: &Chrome) -> f32 {
+pub const PLUGIN_FOOTER_BAND: f32 = sidebar::FOOTER_HEIGHT;
+
+fn plugin_band(c: &Chrome) -> f32 {
+    let window = c.window.id.as_str();
+    if crate::chrome_slots::contributed_in(
+        SlotId::SidebarFooter,
+        crate::chrome_slots::private_window(window),
+    ) {
+        PLUGIN_FOOTER_BAND
+    } else {
+        0.0
+    }
+}
+
+fn stock_height(c: &Chrome) -> f32 {
     dots_band(c) + bottom_field_band(c)
 }
 
+pub fn footer_height(c: &Chrome) -> f32 {
+    stock_height(c) + plugin_band(c)
+}
+
 pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
-    let height = footer_height(c);
+    let band = plugin_band(c);
+    if band <= 0.0 {
+        return stock_footer(c, position);
+    }
+    let stock = stock_footer(c, position);
+    Some(
+        div()
+            .id("sidebar-footer-slot")
+            .debug_selector(|| "sidebar-footer-slot".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mx(px(-sidebar::INSET))
+            .px(px(sidebar::INSET))
+            .h(px(stock_height(c) + band))
+            .overflow_hidden()
+            .child(crate::chrome_slots::compose(
+                SlotId::SidebarFooter,
+                c.window.id.as_str(),
+                c.active.map(|tab| tab.id.as_str()),
+                || stock.unwrap_or_else(|| div().into_any_element()),
+            ))
+            .into_any_element(),
+    )
+}
+
+fn stock_footer(c: &Chrome, position: f32) -> Option<AnyElement> {
+    let height = stock_height(c);
     if height <= 0.0 {
         return None;
     }

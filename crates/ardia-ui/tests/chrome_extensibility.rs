@@ -2678,3 +2678,151 @@ fn find_bar_stays_visible_when_window_root_embeds_stock_chrome_or_tab_viewport(
     );
     cx.update(|cx| assert!(custom.dispose(cx)));
 }
+
+struct FooterNote {
+    height: f32,
+}
+
+impl Render for FooterNote {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "plugin-footer-note".into())
+            .h(px(self.height))
+            .w_full()
+            .bg(gpui::blue())
+            .child("Footer note")
+    }
+}
+
+fn sidebar_rect(opened: &Opened, cx: &mut TestAppContext) -> ardia_ui::window::layout::Rect {
+    opened
+        .handle
+        .read_with(cx, |view, _| {
+            view.chrome_layout()
+                .and_then(|layout| layout.sidebar)
+                .expect("a shown sidebar")
+        })
+        .expect("the window is open")
+}
+
+#[gpui::test]
+fn a_sidebar_footer_view_mounts_in_the_sidebar_footer_updates_and_unmounts(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened.settle(cx);
+    let icon = format!("tab-icon:{first}");
+    let row = opened.bounds(cx, &icon).expect("a stock tab row");
+    let stock_footer = opened.bounds(cx, "sidebar-footer");
+    assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
+    let note = cx.new(|_| FooterNote { height: 24.0 });
+    let mount = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "footer-note",
+                SlotId::SidebarFooter,
+                Composition::Append,
+                note.clone().into(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let slot = opened
+        .bounds(cx, "sidebar-footer-slot")
+        .expect("the sidebar footer composes its slot");
+    let shown = opened
+        .bounds(cx, "plugin-footer-note")
+        .expect("the footer view renders");
+    let sidebar = sidebar_rect(&opened, cx);
+    assert!(shown.size.width > px(0.0) && shown.size.height == px(24.0));
+    assert!(
+        shown.left() >= px(sidebar.x) && shown.right() <= px(sidebar.x + sidebar.w),
+        "{shown:?} in {sidebar:?}"
+    );
+    assert!(shown.top() >= slot.top() && shown.bottom() <= slot.bottom());
+    assert!(
+        shown.top() > row.bottom(),
+        "the note sits below the tab list"
+    );
+    assert!(
+        slot.bottom() <= px(sidebar.y + sidebar.h) + px(0.5),
+        "{slot:?} ends inside {sidebar:?}"
+    );
+    assert_eq!(
+        opened.bounds(cx, &icon),
+        Some(row),
+        "the tab list does not move"
+    );
+    assert_eq!(
+        opened.bounds(cx, "sidebar-footer").map(|b| b.size),
+        stock_footer.map(|b| b.size),
+        "the stock footer keeps its size"
+    );
+    note.update(cx, |note, cx| {
+        note.height = 30.0;
+        cx.notify();
+    });
+    opened.settle(cx);
+    assert_eq!(
+        opened
+            .bounds(cx, "plugin-footer-note")
+            .map(|b| b.size.height),
+        Some(px(30.0)),
+        "an update redraws the cached sidebar"
+    );
+    cx.update(|cx| {
+        assert!(chrome_slots::set_muted(SlotId::SidebarFooter, true, cx));
+    });
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "plugin-footer-note").is_none());
+    assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
+    cx.update(|cx| {
+        assert!(chrome_slots::set_muted(SlotId::SidebarFooter, false, cx));
+    });
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "plugin-footer-note").is_some());
+    cx.update(|cx| assert!(mount.dispose(cx)));
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "plugin-footer-note").is_none());
+    assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
+    assert_eq!(opened.bounds(cx, &icon), Some(row));
+    assert_eq!(opened.bounds(cx, "sidebar-footer"), stock_footer);
+}
+
+#[gpui::test]
+fn a_sidebar_footer_replacement_takes_the_stock_footer_as_its_inner(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    opened.settle(cx);
+    let replace = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                "footer-shell",
+                SlotId::SidebarFooter,
+                Composition::Replace,
+                |_, inner| {
+                    div()
+                        .debug_selector(|| "plugin-footer-shell".into())
+                        .flex()
+                        .flex_col()
+                        .children(inner)
+                        .child(div().h(px(20.0)).child("Shell footer"))
+                        .into_any_element()
+                },
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let slot = opened
+        .bounds(cx, "sidebar-footer-slot")
+        .expect("the slot is composed");
+    let shell = opened
+        .bounds(cx, "plugin-footer-shell")
+        .expect("the replacement renders");
+    assert!(shell.top() >= slot.top() && shell.bottom() <= slot.bottom());
+    cx.update(|cx| assert!(replace.dispose(cx)));
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "plugin-footer-shell").is_none());
+}
