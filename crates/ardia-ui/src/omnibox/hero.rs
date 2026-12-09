@@ -302,8 +302,7 @@ impl BrowserWindowView {
                 if self
                     .panel
                     .copies_page_url(page.as_ref().map(|tab| tab.url.as_str()), cx)
-                    && let Some(hint) =
-                        crate::popovers::toast::copy_url_hint(&state, ardia_state::store::now_ms())
+                    && let Some(hint) = crate::popovers::toast::copy_url_hint(&state, Self::now())
                 {
                     ardia_telemetry::counts::count("copy_url_shortcut_hints");
                     self.push_toast(hint, window, cx);
