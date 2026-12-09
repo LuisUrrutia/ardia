@@ -53,6 +53,7 @@ fn container_items(
             format!("container:{}", container.id.as_str()),
             container.name.clone(),
         )
+        .verbatim()
         .swatch(Some(hsla(container.color.preset().spec().swatch)))
         .checked(checked(Some(&container.id)))
         .msg(choose(Some(container.id.clone())))
