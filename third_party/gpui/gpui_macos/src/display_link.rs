@@ -1018,6 +1018,7 @@ mod sys {
 mod tests {
     use super::*;
     use objc2::AnyThread;
+    use objc2_metal::MTLCommandBuffer;
     use objc2_quartz_core::CAMetalDisplayLink;
 
     #[test]
@@ -1237,7 +1238,10 @@ mod tests {
 
         link.invalidate();
         renderer.set_display_link_attached(false);
-        renderer.draw(&gpui::Scene::default());
+        renderer
+            .draw(&gpui::Scene::default())
+            .expect("the detached renderer draws")
+            .waitUntilCompleted();
     }
 
     #[test]
