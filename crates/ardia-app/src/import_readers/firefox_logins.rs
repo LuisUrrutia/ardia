@@ -359,7 +359,10 @@ pub fn logins_database(
     key: impl FnOnce() -> Result<Bytes, String>,
 ) -> Result<StoredLogins, String> {
     let db = Snapshot::copying(database)?;
-    if !db.table_exists("loginsL") {
+    if !db
+        .try_table_exists("loginsL")
+        .map_err(|problem| format!("logins.db couldn't be read: {problem}"))?
+    {
         return Ok(StoredLogins {
             credentials: Vec::new(),
             guids: std::collections::HashSet::new(),
@@ -851,6 +854,15 @@ mod tests {
         );
         std::fs::write(dir.path().join("logins.json"), r#"{"logins":[]}"#).unwrap();
         assert!(logins(dir.path(), "").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_logins_db_fails_instead_of_reading_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("logins.db"), vec![0x5a; 4096]).unwrap();
+        assert!(logins(dir.path(), "").is_err());
+        std::fs::write(dir.path().join("logins.json"), r#"{"logins":[]}"#).unwrap();
+        assert!(logins(dir.path(), "").is_err());
     }
 
     #[test]

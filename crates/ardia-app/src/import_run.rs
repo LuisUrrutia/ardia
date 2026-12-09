@@ -190,10 +190,6 @@ fn wants(plan: &ImportPlan, kind: &str) -> bool {
     plan.kinds.iter().any(|k| k == kind)
 }
 
-fn profile_wants(plan: &ImportPlan, profile: &ImportBrowserProfile, kind: &str) -> bool {
-    wants(plan, kind) && (profile.kinds.is_empty() || profile.kinds.iter().any(|k| k == kind))
-}
-
 fn if_present<T>(
     present: impl Fn() -> bool,
     read: impl FnOnce() -> Result<T, String>,
@@ -302,7 +298,7 @@ fn read_secrets(
     let now = ardia_state::store::now_ms() as f64;
     let browser = plan.source_name.clone();
     let has = |kind: &str| crate::import::chromium_reads(path, kind);
-    if profile_wants(plan, profile, "passwords") && !cancel.load(Ordering::Acquire) {
+    if wants(plan, "passwords") && !cancel.load(Ordering::Acquire) {
         let found = if_present(
             || has("passwords"),
             || match key {
@@ -313,7 +309,7 @@ fn read_secrets(
         );
         read.passwords = found;
     }
-    if profile_wants(plan, profile, "cookies") && !cancel.load(Ordering::Acquire) {
+    if wants(plan, "cookies") && !cancel.load(Ordering::Acquire) {
         let found = if_present(
             || has("cookies"),
             || match key {
@@ -418,6 +414,9 @@ fn read_firefox(
             } else {
                 Vec::new()
             }));
+        }
+        Some(Err(problem)) if wants(plan, "tabs") && problem != zen::NO_SESSION && !has("tabs") => {
+            read.tabs = Some(Err(problem));
         }
         _ if wants(plan, "tabs") => {
             read.tabs = if_present(
@@ -554,7 +553,7 @@ fn read_chromium(
         }
     }
     read.dia.apple_script = !app_kinds.is_empty() && (!reads_file || read.dia.unreadable);
-    if profile_wants(plan, profile, "bookmarks") {
+    if wants(plan, "bookmarks") {
         read.bookmarks = if_present(
             || has("bookmarks"),
             || {
@@ -568,7 +567,7 @@ fn read_chromium(
     if cancel.load(Ordering::Acquire) {
         return read;
     }
-    if profile_wants(plan, profile, "history") {
+    if wants(plan, "history") {
         read.history = if_present(
             || has("history"),
             || crate::import_readers::chromium_history::read_cancellable(&path, cancel),
@@ -2853,7 +2852,7 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_is_only_read_for_the_kinds_it_has() {
+    fn a_profile_is_read_for_the_files_it_has_now() {
         let empty = tempfile::tempdir().unwrap();
         let mut plan = chrome_plan(&["bookmarks", "history"]);
         plan.profiles[0].kinds = vec!["bookmarks".into()];
@@ -2868,7 +2867,7 @@ mod tests {
         assert_eq!(read.len(), 2);
         assert!(read[1].bookmarks.is_none() && read[1].history.is_none());
         assert!(read[0].bookmarks.as_ref().is_some_and(Result::is_ok));
-        assert!(read[0].history.is_none());
+        assert!(read[0].history.is_some());
     }
 
     #[test]
@@ -4356,6 +4355,48 @@ mod tests {
         assert!(has);
         let problem = loaded.err().unwrap();
         assert!(problem.contains("sessionstore-backups"), "{problem}");
+    }
+
+    #[test]
+    fn a_file_that_appeared_after_the_picker_listed_the_profile_is_still_read() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles = chrome_user_data(root.path(), false, 1);
+        assert_eq!(profiles[0].kinds, vec!["extensions".to_owned()]);
+        let source = fixture("home/Library/Application Support/Google/Chrome/Default");
+        let work = root.path().join("Profile 1");
+        for file in ["Bookmarks", "History"] {
+            std::fs::copy(source.join(file), work.join(file)).unwrap();
+        }
+        let read = read_chrome(&chrome_plan_for(profiles, &["bookmarks", "history"]));
+        assert!(read[0].bookmarks.as_ref().is_some_and(Result::is_ok));
+        assert!(read[0].history.as_ref().is_some_and(Result::is_ok));
+    }
+
+    #[test]
+    fn a_corrupt_zen_session_fails_tabs_when_firefox_has_none() {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            profile.path().join("zen-sessions.jsonlz4"),
+            b"not a session",
+        )
+        .unwrap();
+        let plan = ImportPlan {
+            source_id: "zen".into(),
+            source_name: "Zen".into(),
+            profiles: vec![ImportBrowserProfile {
+                id: "zen1234.Default".into(),
+                name: "Default".into(),
+                path: profile.path().display().to_string(),
+                ..ImportBrowserProfile::default()
+            }],
+            kinds: vec!["tabs".into(), "spaces".into(), "pinnedTabs".into()],
+            ..Default::default()
+        };
+        let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        assert!(read[0].tabs.as_ref().is_some_and(Result::is_err));
+        std::fs::remove_file(profile.path().join("zen-sessions.jsonlz4")).unwrap();
+        let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        assert!(read[0].tabs.is_none());
     }
 
     #[test]
