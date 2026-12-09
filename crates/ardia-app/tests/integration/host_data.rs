@@ -1735,3 +1735,37 @@ fn settings_extensions_still_list_when_the_engine_has_no_grants_call() {
     assert_eq!(listed["extensions"][0]["name"], "iCloud Passwords");
     assert!(listed["extensions"][0].get("apis").is_none());
 }
+
+#[test]
+fn a_privacy_grant_at_runtime_reaches_the_settings_extension_list() {
+    let privacy = Arc::new(Mutex::new(false));
+    let granted = Arc::clone(&privacy);
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_extensions_list", |_, _| {
+            Ok(json!({"extensions": [
+                {"id": "icloud", "name": "iCloud Passwords", "enabled": true}
+            ]}))
+        });
+        engine.set_service_handler("ac_extension_grants_get", move |_, _| {
+            let apis = if *granted.lock() {
+                json!(["storage", "privacy"])
+            } else {
+                json!(["storage"])
+            };
+            Ok(json!({"grants": [{"id": "icloud", "apis": apis}]}))
+        });
+    });
+    let profile = ProfileId::from(h.app.store().snapshot().settings.default_profile_id.clone());
+    let query = SettingsQuery::Extensions(profile);
+    let apis = |app: &AppCoordinator| {
+        app.settings_value(&query)
+            .map(|listed| listed["extensions"][0]["apis"].clone())
+    };
+    h.pump_until(|app| apis(app) == Some(json!(["storage"])));
+    *privacy.lock() = true;
+    h.emit_service(
+        "extensions.grants",
+        json!({"id": "icloud", "apis": ["storage", "privacy"]}),
+    );
+    h.pump_until(|app| apis(app) == Some(json!(["storage", "privacy"])));
+}
