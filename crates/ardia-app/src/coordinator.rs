@@ -1787,7 +1787,11 @@ impl AppCoordinator {
                 folder,
                 engine_profile,
                 shared_engine,
+                shared_containers,
             } => {
+                for container in shared_containers {
+                    self.delete_container_data(container);
+                }
                 self.advance_webkit_profile_binding_epoch(&profile);
                 self.forget_webkit_cookie_profile(&webkit_store);
                 self.forget_profile_binding(&profile);
@@ -4035,6 +4039,7 @@ enum Intent {
         folder: String,
         engine_profile: Option<EngineProfileId>,
         shared_engine: Option<EngineProfileId>,
+        shared_containers: Vec<ContainerData>,
     },
     DeleteContainer(ContainerData),
     ShareProfileData {
@@ -4099,7 +4104,20 @@ impl Intent {
                         }))
                 });
                 let current_engine = current_engine.map(|(_, id)| id);
+                let shared_containers = state
+                    .profiles
+                    .get(profile)
+                    .filter(|_| shared)
+                    .map(|owner| {
+                        owner
+                            .containers
+                            .iter()
+                            .map(|c| coordinator.container_data(&state, profile, &c.id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 Intent::DeleteProfile {
+                    shared_containers,
                     profile: profile.clone(),
                     webkit_store: state.engine_profile(profile),
                     folder,

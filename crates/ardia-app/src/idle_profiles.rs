@@ -702,9 +702,10 @@ impl AppCoordinator {
             if let Err(problem) = &done {
                 log::warn!("container {work:?} failed: {problem}");
             }
-            let still_unused = me
-                .upgrade()
-                .is_some_and(|me| me.engine_profile(&profile).is_none());
+            let still_unused = me.upgrade().is_some_and(|me| {
+                me.engine_profile(&profile).is_none()
+                    && me.bridge.lock().profiles.owner(engine_profile).is_none()
+            });
             if cleanup_only
                 && still_unused
                 && let Err(problem) = engine.release_profile(engine_profile)

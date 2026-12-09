@@ -1948,7 +1948,7 @@ pub fn sidebar_menu_with(
                 }))
                 .entry(),
         ],
-        new_tab_container_entries(state, &window.profile_id),
+        new_tab_container_entries(state, &window.id, &window.profile_id),
         vec![
             MenuItem::new("newGroup", "New Group")
                 .icon(Icon::Folder)

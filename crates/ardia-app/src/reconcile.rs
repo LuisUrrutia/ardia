@@ -4425,7 +4425,7 @@ mod little_frame_tests {
     }
 
     #[test]
-    fn clearing_a_container_of_a_profile_no_window_uses_succeeds() {
+    fn clearing_a_container_of_a_never_opened_profile_succeeds_without_engine_work() {
         let (app, engine) = coordinator_with_mock();
         let side = app
             .dispatch_action(Action::CreateProfile {

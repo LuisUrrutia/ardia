@@ -108,7 +108,11 @@ pub(crate) fn container_entries_where(
     )]
 }
 
-pub fn new_tab_container_entries(state: &BrowserState, profile_id: &ProfileId) -> Vec<MenuEntry> {
+pub fn new_tab_container_entries(
+    state: &BrowserState,
+    window: &ardia_state::WindowId,
+    profile_id: &ProfileId,
+) -> Vec<MenuEntry> {
     if !TAB_CONTAINERS || profile_id.is_incognito() {
         return Vec::new();
     }
@@ -119,10 +123,12 @@ pub fn new_tab_container_entries(state: &BrowserState, profile_id: &ProfileId) -
         return Vec::new();
     }
     let profile_id = profile_id.clone();
+    let window = window.clone();
     let items = container_items(profile, None, true, |container| {
         Msg::Store(Action::OpenInContainer {
             profile: profile_id.clone(),
             container,
+            window: Some(window.clone()),
             url: None,
             new_window: false,
         })

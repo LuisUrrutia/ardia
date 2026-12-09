@@ -455,6 +455,7 @@ impl AppCoordinator {
             Some(container) if kind == WindowKind::Main => Action::OpenInContainer {
                 profile,
                 container: Some(container),
+                window: None,
                 url: Some(url),
                 new_window: true,
             },
