@@ -2686,6 +2686,46 @@ pub fn removal_question(
     })
 }
 
+enum Bindings {
+    Live(Arc<SharedFolders>),
+    Saved {
+        data_dir: PathBuf,
+        keys: std::cell::OnceCell<HashSet<(String, String)>>,
+    },
+}
+
+impl Bindings {
+    fn of(coordinator: &AppCoordinator) -> Option<Self> {
+        if let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(coordinator) {
+            return Some(Self::Live(folders));
+        }
+        let data_dir = coordinator.config.data_dir.clone()?;
+        Some(Self::Saved {
+            data_dir,
+            keys: std::cell::OnceCell::new(),
+        })
+    }
+
+    fn may_hold(&self, g: &ardia_state::groups::TabGroup) -> bool {
+        g.pinned
+            && g.parent_id.is_none()
+            && match self {
+                Self::Live(folders) => folders.bound(&g.profile_id, g.pin_key()).is_some(),
+                Self::Saved { .. } => true,
+            }
+    }
+
+    fn holds(&self, g: &ardia_state::groups::TabGroup) -> bool {
+        self.may_hold(g)
+            && match self {
+                Self::Live(_) => true,
+                Self::Saved { data_dir, keys } => keys
+                    .get_or_init(|| load_folders(data_dir).into_keys().collect())
+                    .contains(&(g.profile_id.as_str().to_owned(), g.pin_key().to_owned())),
+            }
+    }
+}
+
 thread_local! {
     static REMOVAL_CONFIRMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -2757,12 +2797,12 @@ impl AppCoordinator {
         {
             return true;
         }
-        let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(self) else {
+        let Some(bindings) = Bindings::of(self) else {
             return true;
         };
         for _ in 0..3 {
             let state = self.store.snapshot();
-            let Some(filled) = self.with_emptied_shared_folders_kept(&folders, &state, action)
+            let Some(filled) = self.with_emptied_shared_folders_kept(&bindings, &state, action)
             else {
                 return true;
             };
@@ -2771,7 +2811,10 @@ impl AppCoordinator {
                 .replace_settled_if_current(&state, filled)
                 .is_ok()
             {
-                ardia_telemetry::counts::count("shared_folders_kept_when_emptied");
+                ardia_telemetry::counts::count(match bindings {
+                    Bindings::Live(_) => "shared_folders_kept_when_emptied",
+                    Bindings::Saved { .. } => "shared_folders_kept_when_emptied_before_sync",
+                });
                 return true;
             }
         }
@@ -2781,27 +2824,27 @@ impl AppCoordinator {
 
     fn with_emptied_shared_folders_kept(
         &self,
-        folders: &SharedFolders,
+        bindings: &Bindings,
         state: &BrowserState,
         action: &Action,
     ) -> Option<BrowserState> {
-        let shared: Vec<&ardia_state::groups::TabGroup> = state
+        let candidates: Vec<&ardia_state::groups::TabGroup> = state
             .groups
             .values()
-            .filter(|g| shared_group_of(state, folders, &g.id).is_some())
+            .filter(|g| bindings.may_hold(g))
             .map(|g| g.as_ref())
             .collect();
-        if shared.is_empty() {
+        if candidates.is_empty() {
             return None;
         }
         let now = ardia_state::store::now_ms();
         let (next, _) = state.reduce(action.clone(), now, self.store.ids()).ok()?;
         let mut filled: Option<BrowserState> = None;
-        for g in shared {
+        for g in candidates {
             let emptied = !next.groups.contains_key(&g.id)
                 && next.windows.contains_key(&g.window_id)
                 && next.profiles.contains_key(&g.profile_id);
-            if !emptied {
+            if !emptied || !bindings.holds(g) {
                 continue;
             }
             let base = filled.as_ref().unwrap_or(state);
@@ -3494,6 +3537,62 @@ mod guard_tests {
             .groups
             .get(&mac.group)
             .expect("sync keeps the emptied folder");
+        assert_eq!(group.tab_ids.len(), 1, "sync keeps one Empty Folder row");
+        assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
+        mac.app.begin_shutdown();
+    }
+
+    #[test]
+    fn emptying_a_shared_folder_while_sync_gets_ready_keeps_it_shared_and_empty() {
+        script(false);
+        let (mac, release) = mac("guard-emptied-cold", true);
+        assert!(crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_none());
+        let s = mac.app.store.snapshot();
+        let window = s.groups[&mac.group].window_id.clone();
+        let (next, unshared) =
+            with_shared_group(&s, &window, "Not Shared", mac.app.store.ids(), 1).unwrap();
+        mac.app.store.replace(next);
+        let unshared_rows = mac.app.store.snapshot().groups[&unshared].tab_ids.clone();
+        let _ = mac.app.dispatch_action(Action::RemoveFromGroups {
+            tabs: unshared_rows,
+        });
+        mac.pump();
+        assert!(
+            !mac.app.store.snapshot().groups.contains_key(&unshared),
+            "an unshared pinned folder still goes when emptied"
+        );
+        let tabs = mac.app.store.snapshot().groups[&mac.group].tab_ids.clone();
+        let _ = mac
+            .app
+            .dispatch_action(Action::RemoveFromGroups { tabs: tabs.clone() });
+        mac.pump();
+        assert_eq!(asked(), 0, "emptying a shared folder doesn't ask");
+        let s = mac.app.store.snapshot();
+        let group = s
+            .groups
+            .get(&mac.group)
+            .expect("the folder emptied before sync was ready stays");
+        assert!(group.pinned && group.parent_id.is_none());
+        assert_eq!(group.tab_ids.len(), 1);
+        assert!(!tabs.contains(&group.tab_ids[0]));
+        assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
+        drop(release);
+        mac.pump_until(|mac| crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_some());
+        let folders = crate::sync_engine::ui_bridge::shared_folders(&mac.app).unwrap();
+        let key = mac.key.clone();
+        let round = std::thread::spawn(move || folders.round(&ProfileId::new("default"), &key));
+        mac.pump_until(|_| round.is_finished());
+        round.join().unwrap();
+        mac.pump();
+        assert!(
+            mac.bound(),
+            "the folder emptied before sync was ready stays shared"
+        );
+        let s = mac.app.store.snapshot();
+        let group = s
+            .groups
+            .get(&mac.group)
+            .expect("sync keeps the folder emptied before it was ready");
         assert_eq!(group.tab_ids.len(), 1, "sync keeps one Empty Folder row");
         assert_eq!(s.tabs[&group.tab_ids[0]].title, sf::EMPTY_FOLDER_TITLE);
         mac.app.begin_shutdown();
