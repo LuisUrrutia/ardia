@@ -2293,8 +2293,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string url = StringArg(args, "url");
-    const std::string container = StringArg(args, "container");
-    const std::string profile_name = StringArg(args, "profile");
     ResolveDesktopProfile(
         profile_name, true,
         base::BindOnce(&LinuxAppHost::FinishCreateTab, weak_factory_.GetWeakPtr(),
