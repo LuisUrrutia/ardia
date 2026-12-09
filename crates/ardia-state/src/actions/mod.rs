@@ -784,9 +784,12 @@ impl<'a> Tx<'a> {
             Action::DeleteContainer { profile, container } => {
                 self.delete_container(&profile, &container)
             }
-            Action::OpenInContainer { profile, container } => {
-                self.open_in_container(&profile, container)
-            }
+            Action::OpenInContainer {
+                profile,
+                container,
+                url,
+                new_window,
+            } => self.open_in_container(&profile, container, url, new_window),
             Action::MoveTabToContainer { tab, container } => {
                 self.move_tab_to_container(&tab, container)
             }

@@ -166,7 +166,7 @@ fn lenient_containers<'de, D: Deserializer<'de>>(
         .into_iter()
         .flatten()
         .filter_map(|row| Container::deserialize(row).ok())
-        .filter(|container| !container.id.as_str().is_empty())
+        .filter(|container| container.id.is_usable())
         .collect())
 }
 
@@ -511,6 +511,8 @@ mod tests {
                 {"id": "c1", "name": "Bank", "color": "red", "icon": "creditcard.fill"},
                 {"name": "no id"},
                 {"id": "", "name": "empty id"},
+                {"id": "x".repeat(129), "name": "too long"},
+                {"id": "line\nbreak", "name": "control"},
                 {"id": "c2", "name": 7, "color": 9}
             ]
         }))

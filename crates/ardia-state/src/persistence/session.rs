@@ -1,6 +1,6 @@
 use crate::closed::{ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, ParkedPins};
 use crate::groups::{FOLDER_LOOKS, TabGroup, bounded_folder_looks};
-use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
+use crate::ids::{ContainerId, GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::json::Fields;
 use crate::model::Millis;
 use crate::persistence::migrations::{ROW_KEYS, SESSION_VERSION, listed_rows, migrate_session};
@@ -307,20 +307,23 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             None => dropped += 1,
         }
     }
-    let mut tabs: Vec<Tab> = rows(&mut doc, "tabs", Tab::row_is_valid, &mut dropped);
-    for tab in &mut tabs {
-        let listed = tab.container_id.as_ref().is_none_or(|container| {
+    let owned_container = |profile: &ProfileId, container: &mut Option<ContainerId>| {
+        let listed = container.as_ref().is_none_or(|container| {
             profiles
-                .get(&tab.profile_id)
+                .get(profile)
                 .is_some_and(|owner| owner.container(container).is_some())
         });
         if !listed {
-            tab.container_id = None;
+            *container = None;
         }
+    };
+    let mut tabs: Vec<Tab> = rows(&mut doc, "tabs", Tab::row_is_valid, &mut dropped);
+    for tab in &mut tabs {
+        owned_container(&tab.profile_id, &mut tab.container_id);
     }
     let groups: Vec<TabGroup> = rows(&mut doc, "groups", TabGroup::row_is_valid, &mut dropped);
     let splits: Vec<SplitView> = rows(&mut doc, "splits", SplitView::row_is_valid, &mut dropped);
-    let closed = ClosedLists {
+    let mut closed = ClosedLists {
         tabs: rows(
             &mut doc,
             "closedTabs",
@@ -355,11 +358,18 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
     };
     let parked_raw = object(&mut doc, "parkedPins");
     let parked_listed = parked_raw.len();
-    let parked_pins: IndexMap<ProfileId, ParkedPins> = parked_raw
+    let mut parked_pins: IndexMap<ProfileId, ParkedPins> = parked_raw
         .into_iter()
         .filter(|(p, park)| crate::ids::is_own_id(p) && ParkedPins::row_is_valid(park))
         .filter_map(|(p, park)| Some((ProfileId::new(p), serde_json::from_value(park).ok()?)))
         .collect();
+    for snapshot in closed.snapshots_mut().chain(
+        parked_pins
+            .values_mut()
+            .flat_map(|park| park.tabs.iter_mut().map(|parked| &mut parked.snapshot)),
+    ) {
+        owned_container(&snapshot.profile_id, &mut snapshot.container_id);
+    }
     dropped += parked_listed - parked_pins.len();
     let keyed = |listed: usize, kept: usize, dropped: &mut usize| *dropped += listed - kept;
     let windows_listed = windows.len();

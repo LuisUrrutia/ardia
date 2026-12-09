@@ -15,6 +15,19 @@ fn container_icon(icon: Option<String>) -> Option<String> {
 }
 
 impl Tx<'_> {
+    pub(super) fn owned_container(
+        &self,
+        profile: &ProfileId,
+        container: Option<ContainerId>,
+    ) -> Option<ContainerId> {
+        container.filter(|container| {
+            self.s
+                .profiles
+                .get(profile)
+                .is_some_and(|owner| owner.container(container).is_some())
+        })
+    }
+
     fn container_profile_mut(&mut self, profile: &ProfileId) -> Result<&mut Profile, ActionError> {
         Arc::make_mut(&mut self.s.profiles)
             .get_mut(profile)
@@ -92,6 +105,32 @@ impl Tx<'_> {
                 tab.container_id = None;
             }
         }
+        let left_in = |snapshot: &TabSnapshot| {
+            snapshot.profile_id == *profile && snapshot.container_id.as_ref() == Some(container)
+        };
+        if self.s.closed.snapshots().any(left_in) {
+            for snapshot in self.closed_mut().snapshots_mut() {
+                if left_in(snapshot) {
+                    snapshot.container_id = None;
+                }
+            }
+        }
+        let parked = |park: &crate::closed::ParkedPins| {
+            park.tabs.iter().any(|parked| left_in(&parked.snapshot))
+        };
+        if self.s.persisted.parked_pins.values().any(parked) {
+            let persisted = Arc::make_mut(&mut self.s.persisted);
+            for parked in persisted
+                .parked_pins
+                .values_mut()
+                .flat_map(|park| &mut park.tabs)
+            {
+                if left_in(&parked.snapshot) {
+                    parked.snapshot.container_id = None;
+                }
+            }
+            self.out.changes.note(Topics::PINS, false);
+        }
         self.note_containers(profile);
         Ok(())
     }
@@ -100,6 +139,8 @@ impl Tx<'_> {
         &mut self,
         profile: &ProfileId,
         container: Option<ContainerId>,
+        url: Option<String>,
+        new_window: bool,
     ) -> Result<(), ActionError> {
         let owner = self
             .s
@@ -109,18 +150,32 @@ impl Tx<'_> {
         if let Some(missing) = container.as_ref().filter(|c| owner.container(c).is_none()) {
             return Err(ActionError::NoContainer(missing.to_string()));
         }
-        let window = match self.s.main_window_for(Some(profile)).cloned() {
+        let existing = self
+            .s
+            .main_window_for(Some(profile))
+            .filter(|_| !new_window)
+            .cloned();
+        let window = match existing {
             Some(window) => window,
-            None => self.open_window(WindowKind::Main, Some(profile.clone()), None, None)?,
+            None => {
+                let (window, _) =
+                    self.open_bare_window(WindowKind::Main, Some(profile.clone()), None);
+                self.out.window = Some(window.clone());
+                window
+            }
         };
-        self.new_tab(
+        let tab = self.new_tab(
             &window,
             NewTab {
+                url,
                 profile: Some(profile.clone()),
                 container,
                 ..NewTab::default()
             },
         )?;
+        if new_window {
+            self.activate(&tab);
+        }
         Ok(())
     }
 

@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 
 pub const SESSION_VERSION: u64 = 12;
 pub const OLDEST_SESSION_VERSION: u64 = 2;
+const FIRST_STEP_WITHOUT_ROWS: u64 = 11;
 pub const ROW_KEYS: [&str; 4] = ["windows", "tabs", "groups", "splits"];
 const LEGACY_PAGE_FIELDS: [&str; 5] =
     ["navigation", "adoptId", "pageIn", "unloaded", "wakeAdoptId"];
@@ -430,12 +431,10 @@ pub fn migrate_session(doc: &mut Map<String, Value>, from: u64) -> bool {
     if from < OLDEST_SESSION_VERSION {
         return false;
     }
-    let tables: Vec<&str> = ROW_KEYS
-        .into_iter()
-        .filter(|key| doc.get(*key).is_some_and(Value::is_object))
-        .collect();
     for version in from..SESSION_VERSION {
-        listed_rows(doc);
+        if version < FIRST_STEP_WITHOUT_ROWS {
+            listed_rows(doc);
+        }
         match version {
             2 => clean_up_minutes(doc),
             3 => own_tab_mutes(doc),
@@ -453,15 +452,6 @@ pub fn migrate_session(doc: &mut Map<String, Value>, from: u64) -> bool {
             _ => return false,
         }
         doc.insert("version".into(), (version + 1).into());
-    }
-    for key in tables {
-        if let Some(Value::Array(rows)) = doc.get(key) {
-            let table: Map<String, Value> = rows
-                .iter()
-                .filter_map(|row| Some((row.get("id")?.as_str()?.to_owned(), row.clone())))
-                .collect();
-            doc.insert(key.to_owned(), Value::Object(table));
-        }
     }
     true
 }

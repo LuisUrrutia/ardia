@@ -514,6 +514,8 @@ pub enum Action {
     OpenInContainer {
         profile: ProfileId,
         container: Option<ContainerId>,
+        url: Option<String>,
+        new_window: bool,
     },
     MoveTabToContainer {
         tab: TabId,

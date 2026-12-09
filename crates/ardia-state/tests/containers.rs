@@ -98,6 +98,37 @@ fn deleting_a_container_leaves_its_tabs_open_on_the_default_data() {
 }
 
 #[test]
+fn a_closed_tab_reopens_outside_a_container_deleted_while_it_was_closed() {
+    let mut w = World::new();
+    let window = w.open();
+    let home = w.default_profile();
+    let work = first_container(&w, &home, "Work");
+    let tab = w.open_tab(&window, "https://a.example");
+    w.open_tab(&window, "https://b.example");
+    w.act(Action::MoveTabToContainer {
+        tab: tab.clone(),
+        container: Some(work.clone()),
+    });
+    w.act(Action::CloseTabs {
+        tabs: vec![tab],
+        last_closes_window: false,
+    });
+    w.act(Action::DeleteContainer {
+        profile: home,
+        container: work,
+    });
+    let reopened = w
+        .act(Action::ReopenClosed {
+            window: Some(window),
+        })
+        .tab
+        .expect("the closed tab reopens");
+    assert_eq!(w.state.tabs[&reopened].container_id, None);
+    assert!(w.state.closed.snapshots().all(|s| s.container_id.is_none()));
+    check_invariants(&w.state);
+}
+
+#[test]
 fn open_in_container_creates_a_tab_in_that_container() {
     let mut w = World::new();
     let window = w.open();
@@ -107,6 +138,8 @@ fn open_in_container_creates_a_tab_in_that_container() {
     w.act(Action::OpenInContainer {
         profile: home,
         container: Some(banking.clone()),
+        url: None,
+        new_window: false,
     });
     let tabs = w
         .state
@@ -218,6 +251,8 @@ fn unknown_containers_are_rejected_without_changing_anything() {
         Action::OpenInContainer {
             profile: home.clone(),
             container: Some(ghost.clone()),
+            url: None,
+            new_window: false,
         },
         Action::MoveTabToContainer {
             tab: tab.clone(),

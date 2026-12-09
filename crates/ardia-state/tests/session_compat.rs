@@ -117,6 +117,31 @@ fn a_tab_pointing_at_a_container_its_profile_lacks_loads_on_the_default() {
 }
 
 #[test]
+fn a_version_eleven_table_keeps_a_tab_beside_a_stray_row_with_its_id() {
+    let mut doc: Value = serde_json::from_str(FIXTURE_V11).expect("the fixture is JSON");
+    let rows = doc["tabs"].as_array().unwrap().clone();
+    let kept = rows[0]["id"].as_str().unwrap().to_owned();
+    let mut table: serde_json::Map<String, Value> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let key = if at == 0 {
+                "misfiled".to_owned()
+            } else {
+                row["id"].as_str().unwrap().to_owned()
+            };
+            (key, row)
+        })
+        .collect();
+    table.insert("stray".into(), json!({ "id": kept }));
+    doc["tabs"] = Value::Object(table);
+    let (state, report, _dir) = load(&doc);
+    assert_eq!(report.from_version, Some(11));
+    assert!(state.tabs.get(kept.as_str()).is_some());
+    check_invariants(&state);
+}
+
+#[test]
 fn table_shaped_rows_stay_tables() {
     let mut doc = fixture();
     for key in ["windows", "tabs", "groups", "splits"] {

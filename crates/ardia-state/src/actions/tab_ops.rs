@@ -66,12 +66,7 @@ impl Tx<'_> {
             }
         }
         let container = inherited_container.or_else(|| tab.container_id.take());
-        tab.container_id = container.filter(|c| {
-            self.s
-                .profiles
-                .get(&profile)
-                .is_some_and(|owner| owner.container(c).is_some())
-        });
+        tab.container_id = self.owned_container(&profile, container);
         if spec.pin.is_some() {
             tab.pin = spec.pin;
         }
