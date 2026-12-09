@@ -385,19 +385,6 @@ fn start_verifies_an_installed_official_plugin_that_will_not_launch_before_the_u
         Arc::new(super::programs_tests::Quiet),
     );
     fresh.set_official_catalog(catalog);
-    fresh.discover();
-    for on in [true, false] {
-        assert_eq!(
-            fresh.set_grant(
-                "cli",
-                ardia_ui::plugins::disclosure::AccessToggle::Enabled,
-                on
-            ),
-            Ok(true)
-        );
-    }
-    fresh.reset_intact_hash_passes();
-
     fresh.start();
     assert!(!fresh.is_running("cli"));
     assert_eq!(fresh.intact_hash_passes(), 1);

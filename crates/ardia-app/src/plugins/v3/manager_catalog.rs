@@ -137,7 +137,10 @@ impl Manager {
     pub(super) fn migrate_at_start(self: &Arc<Self>) {
         let receipts = official::read_receipts(&self.config.data_dir);
         for id in self.ids() {
-            if !receipts.contains_key(&id) || self.book.lock().get(&id).is_some() {
+            if !receipts.contains_key(&id)
+                || self.book.lock().get(&id).is_some()
+                || !migrate::legacy_enabled(&self.config.data_dir, &id)
+            {
                 continue;
             }
             match self.migrate_official_v2(&id) {
