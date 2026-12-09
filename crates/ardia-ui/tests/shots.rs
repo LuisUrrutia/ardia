@@ -662,31 +662,26 @@ mod mac {
     }
 
     fn shoot_the_copy_url_hint_after_copying_the_address() {
-        let layouts: [(&str, &[(&str, bool)], &str); 4] = [
-            ("toolbar", &[], "toolbar"),
-            ("sidebar", &[], "sidebar"),
-            ("sidebar-auto-hide", &[("autoHideTabs", true)], "sidebar"),
-            ("minimalism", &[("minimalismMode", true)], "toolbar"),
+        let layouts = [
+            ("toolbar", None, "toolbar"),
+            ("sidebar", None, "sidebar"),
+            ("sidebar-auto-hide", Some("autoHideTabs"), "sidebar"),
+            ("minimalism", Some("minimalismMode"), "toolbar"),
         ];
-        for (layout, flags, address_bar) in layouts {
+        for (layout, flag, address_bar) in layouts {
             for look in ["light", "dark"] {
-                shoot_the_copy_url_hint_in(layout, flags, address_bar, look);
+                shoot_the_copy_url_hint_in(layout, flag, address_bar, look);
             }
         }
     }
 
-    fn shoot_the_copy_url_hint_in(
-        layout: &str,
-        flags: &[(&str, bool)],
-        address_bar: &str,
-        look: &str,
-    ) {
+    fn shoot_the_copy_url_hint_in(layout: &str, flag: Option<&str>, address_bar: &str, look: &str) {
         let mut shot = Shot::open(|host, _| {
             let mut patch = SettingsPatch::new()
                 .set("appearance", look)
                 .set("addressBar", address_bar);
-            for (setting, on) in flags {
-                patch = patch.set(setting, *on);
+            if let Some(setting) = flag {
+                patch = patch.set(setting, true);
             }
             host.dispatch(Action::UpdateSettings {
                 patch,
