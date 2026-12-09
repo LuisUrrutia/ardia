@@ -587,7 +587,7 @@ pub fn module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
         .sync_fn(
             "snapshot",
             Signature::new()
-                .param("options", "{ include?: string[] }")
+                .opt_param("options", "{ include?: string[] }")
                 .returns("Record<string, unknown>"),
             move |args| {
                 let state = snap_ctx.env.state().ok_or(STOPPED)?;
@@ -613,7 +613,7 @@ pub fn module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
         .sync_fn(
             "windowLayout",
             Signature::new()
-                .param("windowId", "string")
+                .opt_param("windowId", "string")
                 .returns("Record<string, unknown>"),
             move |args| {
                 let state = layout_ctx.env.state().ok_or(STOPPED)?;
@@ -628,8 +628,8 @@ pub fn module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
         .sync_fn(
             "eventsSince",
             Signature::new()
-                .param("cursor", "number")
-                .param("options", "{ limit?: number; types?: string[] }")
+                .opt_param("cursor", "number")
+                .opt_param("options", "{ limit?: number; types?: string[] }")
                 .returns("{ events: Array<{ seq: number; atMs: number; type: string; payload: unknown }>; nextCursor: number; latestCursor: number; truncated: boolean }"),
             move |args| {
                 let cursor = args.first().and_then(Value::as_u64).unwrap_or(0);

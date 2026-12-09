@@ -702,6 +702,7 @@ const host = Object.freeze({
     return jsonStringify(failures);
   },
 });
+const MAX_TIMERS = 4096;
 let nextTimer = 1;
 const timers = new Map();
 const cancelTimer = (id) => {
@@ -714,6 +715,7 @@ const cancelTimer = (id) => {
 };
 const scheduleTimer = (callback, delay, repeat, raf, args) => {
   if (typeof callback !== "function") throw new TypeError("timer callback must be a function");
+  if (timers.size >= MAX_TIMERS) throw new RangeError("ardia: too many active timers");
   const id = nextTimer++;
   const owner = current;
   const ms = Number.isFinite(Number(delay)) ? Math.max(0, Math.floor(Number(delay))) : 0;

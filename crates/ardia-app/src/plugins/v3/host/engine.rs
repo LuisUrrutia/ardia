@@ -24,8 +24,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "call",
             Signature::new()
                 .param("service", "string")
-                .param("args", "Record<string, unknown>")
-                .param("options", "{ profile?: string }")
+                .opt_param("args", "Record<string, unknown>")
+                .opt_param("options", "{ profile?: string }")
                 .returns("unknown"),
             move |args, responder| {
                 if !call_ctx.alive() {

@@ -618,6 +618,7 @@ impl ShellRuntime {
             config.carry.as_ref().map(|carry| Arc::clone(&carry.stamp)),
         );
         let carry = config.carry.clone();
+        let timer_origin = Instant::now();
         let env = EngineEnv {
             limits: config.limits,
             host: host.clone(),
@@ -633,6 +634,7 @@ impl ShellRuntime {
             },
             epoch: 0,
             diagnostics: config.diagnostics.clone(),
+            timer_origin,
         };
         let stats = Arc::new(RuntimeStats::default());
         let pending_events = Arc::new(AtomicUsize::new(0));
@@ -664,7 +666,7 @@ impl ShellRuntime {
                     next_revision: 0,
                     retired_revisions: 0,
                     timers: BTreeMap::new(),
-                    timer_origin: Instant::now(),
+                    timer_origin,
                 }
                 .run(rx)
             })
@@ -1482,6 +1484,7 @@ impl Worker {
         self.engine = None;
         self.loaded.clear();
         self.pending_render.clear();
+        self.timers.clear();
         for (view, record) in self.views.iter_mut() {
             record.mounted = false;
             if !record.failed {

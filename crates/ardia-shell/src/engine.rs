@@ -96,6 +96,7 @@ pub struct EngineEnv {
     pub link: HostLink,
     pub epoch: Epoch,
     pub diagnostics: Arc<Diagnostics>,
+    pub timer_origin: std::time::Instant,
 }
 
 pub trait ScriptEngine {

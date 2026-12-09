@@ -521,7 +521,7 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
             "open",
             Signature::new()
                 .param("url", "string")
-                .param(
+                .opt_param(
                     "options",
                     "{ background?: boolean; windowId?: string; profile?: string; index?: number; after?: string; pin?: \"tile\" | \"row\" | boolean; opensSplit?: boolean }",
                 )
@@ -806,7 +806,7 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
             "call",
             Signature::new()
                 .param("method", "string")
-                .param("params", "Record<string, unknown>")
+                .opt_param("params", "Record<string, unknown>")
                 .returns("unknown"),
             move |args, responder| {
                 if !call_ctx.alive() {

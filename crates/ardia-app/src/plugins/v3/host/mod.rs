@@ -116,6 +116,7 @@ pub struct PluginCtx {
     pub processes: Arc<super::inspector::ProcessLedger>,
     pub audit: Arc<super::inspector::AccessAudit>,
     pub journal: Arc<super::event_journal::EventJournal>,
+    pub stores: Arc<storage::ScopedStores>,
     emitters: Mutex<HashMap<(String, String), HostEmitter>>,
     runtime: Mutex<Option<ShellRuntime>>,
     io_threads: Arc<AtomicUsize>,
@@ -138,6 +139,7 @@ pub struct CtxParts {
 
 impl PluginCtx {
     pub fn new(parts: CtxParts) -> Arc<PluginCtx> {
+        let stores = Arc::new(storage::ScopedStores::new(parts.storage_dir.clone()));
         Arc::new(PluginCtx {
             id: parts.id,
             runtime_token: RUNTIMES.fetch_add(1, Ordering::AcqRel) + 1,
@@ -156,6 +158,33 @@ impl PluginCtx {
             processes: Arc::default(),
             audit: Arc::default(),
             journal: parts.journal,
+            stores,
+            emitters: Mutex::new(HashMap::new()),
+            runtime: Mutex::new(None),
+            io_threads: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    pub fn for_worker(&self) -> Arc<PluginCtx> {
+        Arc::new(PluginCtx {
+            id: self.id.clone(),
+            runtime_token: RUNTIMES.fetch_add(1, Ordering::AcqRel) + 1,
+            dir: self.dir.clone(),
+            storage_dir: self.storage_dir.clone(),
+            config_dir: self.config_dir.clone(),
+            manifest: self.manifest.clone(),
+            effective: self.effective,
+            isolated: self.isolated,
+            env: Arc::clone(&self.env),
+            ui: Arc::clone(&self.ui),
+            theme: Arc::clone(&self.theme),
+            teardown: Teardown::default(),
+            cdp: cdp::Sessions::default(),
+            cdp_routes: Arc::clone(&self.cdp_routes),
+            processes: Arc::clone(&self.processes),
+            audit: Arc::clone(&self.audit),
+            journal: Arc::clone(&self.journal),
+            stores: Arc::clone(&self.stores),
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),

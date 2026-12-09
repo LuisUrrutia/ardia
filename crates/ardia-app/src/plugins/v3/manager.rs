@@ -261,7 +261,24 @@ impl Manager {
         self.pillar_shared.profiles_changed();
     }
 
-    pub(super) fn start_journal_watch(&self) {
+    #[cfg(test)]
+    pub fn flush_journal(&self) {
+        self.journal.flush();
+    }
+
+    fn drop_profile_stores(&self, profile: &str) {
+        let running: Vec<Arc<PluginCtx>> = self
+            .plugins
+            .lock()
+            .values()
+            .filter_map(|entry| entry.running.as_ref().map(|r| Arc::clone(&r.ctx)))
+            .collect();
+        for ctx in running {
+            ctx.stores.drop_profile(profile);
+        }
+    }
+
+    pub(super) fn start_journal_watch(self: &Arc<Self>) {
         if self.closing() || self.journal_watch.lock().is_some() {
             return;
         }
@@ -270,10 +287,14 @@ impl Manager {
         }
         let journal = Arc::clone(&self.journal);
         let data_dir = self.config.data_dir.clone();
+        let weak = Arc::downgrade(self);
         let guard = self.env.watch(Box::new(move |state| {
             let deleted_profiles = journal.observe(&state);
             for profile in deleted_profiles {
-                host::storage::wipe_profile_storage(&data_dir, &profile);
+                if let Some(manager) = weak.upgrade() {
+                    manager.drop_profile_stores(&profile);
+                }
+                journal.enqueue_wipe_profile(data_dir.clone(), profile);
             }
         }));
         let mut slot = self.journal_watch.lock();

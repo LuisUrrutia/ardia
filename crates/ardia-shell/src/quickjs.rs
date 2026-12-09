@@ -400,7 +400,7 @@ impl QuickJsEngine {
         let diagnostics = env.diagnostics.clone();
         let link = env.link;
         let epoch = env.epoch;
-        let timer_origin = Instant::now();
+        let timer_origin = env.timer_origin;
         engine.turn(move |ctx| {
             let native = Object::new(ctx.clone())?;
             let sync_host = host_registry.clone();

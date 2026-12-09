@@ -736,6 +736,9 @@ fn parse_canvas_color(raw: &str, palette: &ardia_shell::ThemePalette) -> Option<
         return Some(token);
     }
     let hex = trimmed.strip_prefix('#')?;
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let (r, g, b, a) = match hex.len() {
         6 => (
             u8::from_str_radix(&hex[0..2], 16).ok()?,
@@ -808,12 +811,23 @@ enum DrawOp {
     },
 }
 
+const MAX_COORD: f64 = 1_000_000.0;
+
+fn bounded_f32(value: Option<f64>, low: f64, high: f64) -> Option<f32> {
+    let clamped = value?.clamp(low, high) as f32;
+    clamped.is_finite().then_some(clamped)
+}
+
 fn num_field(value: &serde_json::Value, key: &str, default: f32) -> f32 {
-    value
-        .get(key)
-        .and_then(serde_json::Value::as_f64)
-        .filter(|n| n.is_finite())
-        .map_or(default, |n| n as f32)
+    bounded_f32(
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|n| n.is_finite()),
+        -MAX_COORD,
+        MAX_COORD,
+    )
+    .unwrap_or(default)
 }
 
 fn color_field(
@@ -881,8 +895,16 @@ fn parse_draw_ops(
                     .take(MAX_CANVAS_POINTS)
                     .filter_map(|pt| {
                         let pair = pt.as_array()?;
-                        let x = pair.first()?.as_f64().filter(|n| n.is_finite())? as f32;
-                        let y = pair.get(1)?.as_f64().filter(|n| n.is_finite())? as f32;
+                        let x = bounded_f32(
+                            pair.first()?.as_f64().filter(|n| n.is_finite()),
+                            -MAX_COORD,
+                            MAX_COORD,
+                        )?;
+                        let y = bounded_f32(
+                            pair.get(1)?.as_f64().filter(|n| n.is_finite()),
+                            -MAX_COORD,
+                            MAX_COORD,
+                        )?;
                         Some((x, y))
                     })
                     .collect();
@@ -1423,6 +1445,15 @@ struct AnimatedState {
     was_moving: bool,
 }
 
+#[derive(Clone, Copy)]
+struct AnimSpec {
+    easing: EasingKind,
+    duration_secs: f32,
+    stiffness: f32,
+    damping: f32,
+    reduce_motion: bool,
+}
+
 impl AnimatedState {
     fn new() -> Self {
         Self {
@@ -1441,18 +1472,29 @@ impl AnimatedState {
         slot: &mut Option<AnimChannel>,
         target: Option<f32>,
         dt: f32,
-        easing: EasingKind,
-        duration_secs: f32,
-        stiffness: f32,
-        damping: f32,
+        spec: AnimSpec,
     ) -> (Option<f32>, bool) {
         let Some(target) = target else {
             *slot = None;
             return (None, false);
         };
         let channel = slot.get_or_insert_with(|| AnimChannel::new(target));
+        if spec.reduce_motion {
+            channel.current = target;
+            channel.start = target;
+            channel.target = target;
+            channel.velocity = 0.0;
+            channel.elapsed = 0.0;
+            return (Some(target), false);
+        }
         channel.set_target(target);
-        let moving = channel.step(dt, easing, duration_secs, stiffness, damping);
+        let moving = channel.step(
+            dt,
+            spec.easing,
+            spec.duration_secs,
+            spec.stiffness,
+            spec.damping,
+        );
         (Some(channel.current), moving)
     }
 }
@@ -1479,16 +1521,19 @@ impl NativeWidget for AnimatedWidget {
     }
 
     fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement {
-        let easing = EasingKind::parse(cx.prop_str("easing"));
-        let duration_secs = finite(cx.prop_f64("durationMs"), 1.0, 5000.0, 180.0) / 1000.0;
-        let stiffness = finite(cx.prop_f64("stiffness"), 10.0, 2000.0, 320.0);
-        let damping = finite(cx.prop_f64("damping"), 1.0, 200.0, 28.0);
-        let target_x = cx.prop_f64("x").map(|v| v as f32);
-        let target_y = cx.prop_f64("y").map(|v| v as f32);
-        let target_w = cx.prop_f64("width").map(|v| (v as f32).max(0.0));
-        let target_h = cx.prop_f64("height").map(|v| (v as f32).max(0.0));
-        let target_opacity = cx.prop_f64("opacity").map(|v| (v as f32).clamp(0.0, 1.0));
-        let target_radius = cx.prop_f64("radius").map(|v| (v as f32).max(0.0));
+        let spec = AnimSpec {
+            easing: EasingKind::parse(cx.prop_str("easing")),
+            duration_secs: finite(cx.prop_f64("durationMs"), 1.0, 5000.0, 180.0) / 1000.0,
+            stiffness: finite(cx.prop_f64("stiffness"), 10.0, 2000.0, 320.0),
+            damping: finite(cx.prop_f64("damping"), 1.0, 200.0, 28.0),
+            reduce_motion: app.reduce_motion(),
+        };
+        let target_x = bounded_f32(cx.prop_f64("x"), -MAX_COORD, MAX_COORD);
+        let target_y = bounded_f32(cx.prop_f64("y"), -MAX_COORD, MAX_COORD);
+        let target_w = bounded_f32(cx.prop_f64("width"), 0.0, MAX_COORD);
+        let target_h = bounded_f32(cx.prop_f64("height"), 0.0, MAX_COORD);
+        let target_opacity = bounded_f32(cx.prop_f64("opacity"), 0.0, 1.0);
+        let target_radius = bounded_f32(cx.prop_f64("radius"), 0.0, MAX_COORD);
         let fill = cx
             .prop_str("fill")
             .and_then(|raw| parse_canvas_color(raw, cx.palette));
@@ -1497,60 +1542,14 @@ impl NativeWidget for AnimatedWidget {
             let now = Instant::now();
             let dt = now.saturating_duration_since(anim.last_frame).as_secs_f32();
             anim.last_frame = now;
-            let (x, mx) = AnimatedState::update_channel(
-                &mut anim.x,
-                target_x,
-                dt,
-                easing,
-                duration_secs,
-                stiffness,
-                damping,
-            );
-            let (y, my) = AnimatedState::update_channel(
-                &mut anim.y,
-                target_y,
-                dt,
-                easing,
-                duration_secs,
-                stiffness,
-                damping,
-            );
-            let (w, mw) = AnimatedState::update_channel(
-                &mut anim.width,
-                target_w,
-                dt,
-                easing,
-                duration_secs,
-                stiffness,
-                damping,
-            );
-            let (h, mh) = AnimatedState::update_channel(
-                &mut anim.height,
-                target_h,
-                dt,
-                easing,
-                duration_secs,
-                stiffness,
-                damping,
-            );
-            let (op, mo) = AnimatedState::update_channel(
-                &mut anim.opacity,
-                target_opacity,
-                dt,
-                easing,
-                duration_secs,
-                stiffness,
-                damping,
-            );
-            let (rad, mr) = AnimatedState::update_channel(
-                &mut anim.radius,
-                target_radius,
-                dt,
-                easing,
-                duration_secs,
-                stiffness,
-                damping,
-            );
+            let (x, mx) = AnimatedState::update_channel(&mut anim.x, target_x, dt, spec);
+            let (y, my) = AnimatedState::update_channel(&mut anim.y, target_y, dt, spec);
+            let (w, mw) = AnimatedState::update_channel(&mut anim.width, target_w, dt, spec);
+            let (h, mh) = AnimatedState::update_channel(&mut anim.height, target_h, dt, spec);
+            let (op, mo) =
+                AnimatedState::update_channel(&mut anim.opacity, target_opacity, dt, spec);
+            let (rad, mr) =
+                AnimatedState::update_channel(&mut anim.radius, target_radius, dt, spec);
             let moving = mx || my || mw || mh || mo || mr;
             let settled = anim.was_moving && !moving;
             anim.was_moving = moving;
@@ -1879,16 +1878,37 @@ mod tests {
         assert!(parse_canvas_color("#ff8800", &palette).is_some());
         assert!(parse_canvas_color("#ff880080", &palette).is_some());
         assert!(parse_canvas_color("#f80", &palette).is_some());
+        assert!(parse_canvas_color("#éa", &palette).is_none());
         assert!(parse_canvas_color("not-a-color", &palette).is_none());
         let commands = json!([
             { "type": "rect", "x": 1, "y": 2, "w": 30, "h": 10, "radius": 4, "fill": "accent" },
-            { "type": "line", "x1": 0, "y1": 0, "x2": 100, "y2": 50, "stroke": "#ffffff", "width": 2 },
-            { "type": "polyline", "points": [[0, 10], [20, 5], [40, 15]], "stroke": "accent" },
+            { "type": "line", "x1": 0, "y1": 0, "x2": 1e300, "y2": -1e300, "stroke": "#ffffff", "width": 2 },
+            { "type": "polyline", "points": [[0, 10], [20, 5], [1e300, 15]], "stroke": "accent" },
             { "type": "circle", "cx": 12, "cy": 12, "r": 5, "fill": "#ff0000" },
             { "type": "rect", "x": 0, "y": 0, "w": 0, "h": 10, "fill": "#fff" }
         ]);
         let ops = parse_draw_ops(Some(&commands), &palette);
         assert_eq!(ops.len(), 4);
+        if let DrawOp::Line { x2, y2, .. } = &ops[1] {
+            assert!(x2.is_finite() && y2.is_finite());
+        } else {
+            panic!("expected line op");
+        }
+        let mut slot = Some(AnimChannel::new(0.0));
+        let (snapped, moving) = AnimatedState::update_channel(
+            &mut slot,
+            Some(80.0),
+            0.016,
+            AnimSpec {
+                easing: EasingKind::Spring,
+                duration_secs: 0.18,
+                stiffness: 320.0,
+                damping: 28.0,
+                reduce_motion: true,
+            },
+        );
+        assert_eq!(snapped, Some(80.0));
+        assert!(!moving);
     }
 
     #[test]

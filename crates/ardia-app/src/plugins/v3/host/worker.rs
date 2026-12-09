@@ -22,8 +22,17 @@ pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Worker {
+    ctx: Arc<PluginCtx>,
     runtime: ShellRuntime,
     inbox: HostEmitter,
+}
+
+impl Worker {
+    fn shutdown(self) {
+        self.ctx.teardown.close();
+        self.ctx.detach();
+        self.runtime.shutdown(STOP_TIMEOUT);
+    }
 }
 
 #[derive(Default)]
@@ -67,7 +76,7 @@ impl Workers {
         let worker = self.book.lock().live.remove(&id);
         match worker {
             Some(worker) => {
-                worker.runtime.shutdown(STOP_TIMEOUT);
+                worker.shutdown();
                 true
             }
             None => false,
@@ -83,7 +92,7 @@ impl Workers {
             .map(|(_, worker)| worker)
             .collect();
         for worker in all {
-            worker.runtime.shutdown(STOP_TIMEOUT);
+            worker.shutdown();
         }
     }
 }
@@ -121,6 +130,8 @@ fn self_module(ctx: &Arc<PluginCtx>, id: u64) -> HostModule {
 }
 
 fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> {
+    let worker_ctx = ctx.for_worker();
+    let modules = worker_modules(&worker_ctx);
     let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(ctx.dir.clone())))
         .limits(EngineLimits {
             memory_bytes: WORKER_MEMORY_BYTES,
@@ -128,20 +139,32 @@ fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> 
             ..EngineLimits::default()
         })
         .host_module(self_module(ctx, id));
-    for module in worker_modules(ctx) {
-        config = config.host_module(module);
+    for module in &modules {
+        config = config.host_module(module.clone());
     }
     config.thread_name = format!("ardia-plugin-worker-{}", ctx.id);
-    let runtime = ShellRuntime::spawn(config).map_err(|error| error.message)?;
+    let runtime = ShellRuntime::spawn(config).map_err(|error| {
+        worker_ctx.teardown.close();
+        error.message
+    })?;
+    worker_ctx.attach(&runtime, &modules);
     if let Err(error) = runtime.load_blocking(entry, LOAD_TIMEOUT) {
+        worker_ctx.teardown.close();
+        worker_ctx.detach();
         runtime.shutdown(STOP_TIMEOUT);
         return Err(format!("the worker didn't load: {}", error.message));
     }
     let Some(inbox) = runtime.emitter(SELF_MODULE, "message") else {
+        worker_ctx.teardown.close();
+        worker_ctx.detach();
         runtime.shutdown(STOP_TIMEOUT);
         return Err("the worker has no inbox".into());
     };
-    Ok(Worker { runtime, inbox })
+    Ok(Worker {
+        ctx: worker_ctx,
+        runtime,
+        inbox,
+    })
 }
 
 fn start(ctx: &Arc<PluginCtx>, workers: &Arc<Workers>, args: &[Value]) -> Result<Value, String> {
@@ -166,7 +189,7 @@ fn start(ctx: &Arc<PluginCtx>, workers: &Arc<Workers>, args: &[Value]) -> Result
         }
     };
     if let Some(refused) = workers.settle(Some((id, worker)), || ctx.alive()) {
-        refused.runtime.shutdown(STOP_TIMEOUT);
+        refused.shutdown();
         return Err(STOPPED.into());
     }
     ardia_telemetry::plugins_v3::note(ardia_telemetry::plugins_v3::Event::WorkerStarted);

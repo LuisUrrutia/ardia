@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ardia_shell::{HostModule, Signature};
 use parking_lot::Mutex;
@@ -16,6 +17,17 @@ pub const FILES_FOLDER: &str = "files";
 pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_STORE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FILE_READ_BYTES: u64 = 64 * 1024 * 1024;
+const TEMP_FILE_PREFIX: &str = ".ardia-tmp-";
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_temp_path(target: &Path) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = format!("{TEMP_FILE_PREFIX}{pid}-{seq}");
+    target
+        .parent()
+        .map_or_else(|| PathBuf::from(&name), |parent| parent.join(&name))
+}
 
 pub fn storage_dir(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join(STORAGE_FOLDER).join(id)
@@ -71,7 +83,15 @@ fn resolve_storage_file(
     let mut current = root;
     for component in Path::new(relative).components() {
         match component {
-            Component::Normal(part) => current.push(part),
+            Component::Normal(part) => {
+                if part
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(TEMP_FILE_PREFIX))
+                {
+                    return Err("file path uses a reserved temporary name".into());
+                }
+                current.push(part);
+            }
             Component::CurDir => {}
             _ => return Err("file path must stay inside plugin storage".into()),
         }
@@ -108,6 +128,7 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
 pub struct KvStore {
     path: PathBuf,
     entries: Mutex<Option<BTreeMap<String, Value>>>,
+    revoked: AtomicBool,
 }
 
 impl KvStore {
@@ -115,7 +136,13 @@ impl KvStore {
         KvStore {
             path: dir.join(STORAGE_FILE),
             entries: Mutex::new(None),
+            revoked: AtomicBool::new(false),
         }
+    }
+
+    pub fn invalidate(&self) {
+        self.revoked.store(true, Ordering::Release);
+        *self.entries.lock() = None;
     }
 
     fn loaded<R>(&self, use_it: impl FnOnce(&mut BTreeMap<String, Value>) -> R) -> R {
@@ -141,16 +168,21 @@ impl KvStore {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             set_private_dir(parent);
         }
-        let staged = self.path.with_extension("json.tmp");
-        std::fs::write(&staged, bytes)
-            .and_then(|()| {
-                set_private_file(&staged);
-                std::fs::rename(&staged, &self.path)
-            })
-            .map_err(|error| error.to_string())
+        let staged = unique_temp_path(&self.path);
+        let written = std::fs::write(&staged, bytes).and_then(|()| {
+            set_private_file(&staged);
+            std::fs::rename(&staged, &self.path)
+        });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&staged);
+        }
+        written.map_err(|error| error.to_string())
     }
 
     pub fn get(&self, key: &str) -> Value {
+        if self.revoked.load(Ordering::Acquire) {
+            return Value::Null;
+        }
         self.loaded(|entries| entries.get(key).cloned().unwrap_or(Value::Null))
     }
 
@@ -159,6 +191,9 @@ impl KvStore {
             return Err(format!("a storage key is 1 to {MAX_KEY_BYTES} bytes"));
         }
         self.loaded(|entries| {
+            if self.revoked.load(Ordering::Acquire) {
+                return Err("profile storage was deleted".into());
+            }
             let previous = entries.insert(key.to_owned(), value);
             let saved = self.save(entries);
             if saved.is_err() {
@@ -173,6 +208,9 @@ impl KvStore {
 
     pub fn delete(&self, key: &str) -> Result<bool, String> {
         self.loaded(|entries| {
+            if self.revoked.load(Ordering::Acquire) {
+                return Ok(false);
+            }
             let removed = entries.remove(key).is_some();
             if removed {
                 self.save(entries)?;
@@ -182,27 +220,40 @@ impl KvStore {
     }
 
     pub fn keys(&self) -> Vec<String> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         self.loaded(|entries| entries.keys().cloned().collect())
     }
 
     pub fn clear(&self) -> Result<(), String> {
         self.loaded(|entries| {
+            if self.revoked.load(Ordering::Acquire) {
+                return Ok(());
+            }
             entries.clear();
             self.save(entries)
         })
     }
 }
 
-struct ScopedStores {
+pub struct ScopedStores {
     base: PathBuf,
     stores: Mutex<HashMap<Option<String>, Arc<KvStore>>>,
 }
 
 impl ScopedStores {
-    fn new(base: PathBuf) -> Self {
+    pub fn new(base: PathBuf) -> Self {
         Self {
             base,
             stores: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn drop_profile(&self, profile: &str) {
+        let removed = self.stores.lock().remove(&Some(profile.to_owned()));
+        if let Some(store) = removed {
+            store.invalidate();
         }
     }
 
@@ -227,7 +278,7 @@ fn profile_option(args: &[Value], index: usize) -> Option<String> {
 }
 
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
-    let stores = Arc::new(ScopedStores::new(ctx.storage_dir.clone()));
+    let stores = Arc::clone(&ctx.stores);
     let get_stores = Arc::clone(&stores);
     let get_ctx = Arc::clone(ctx);
     let set_stores = Arc::clone(&stores);
@@ -250,7 +301,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "get",
             Signature::new()
                 .param("key", "string")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("unknown"),
             move |args, responder| {
                 let stores = Arc::clone(&get_stores);
@@ -266,7 +317,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("key", "string")
                 .param("value", "unknown")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("void"),
             move |args, responder| {
                 let stores = Arc::clone(&set_stores);
@@ -283,7 +334,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "remove",
             Signature::new()
                 .param("key", "string")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("boolean"),
             move |args, responder| {
                 let stores = Arc::clone(&delete_stores);
@@ -297,7 +348,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .async_fn(
             "keys",
             Signature::new()
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("string[]"),
             move |args, responder| {
                 let stores = Arc::clone(&keys_stores);
@@ -313,7 +364,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .async_fn(
             "clear",
             Signature::new()
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("void"),
             move |args, responder| {
                 let stores = Arc::clone(&clear_stores);
@@ -328,7 +379,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "readFile",
             Signature::new()
                 .param("name", "string")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("string | null"),
             move |args, responder| {
                 read_file_ctx.io(responder, move |ctx| {
@@ -353,7 +404,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("name", "string")
                 .param("text", "string")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("void"),
             move |args, responder| {
                 write_file_ctx.io(responder, move |ctx| {
@@ -362,13 +413,15 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let profile = profile_option(&args, 2);
                     let path = resolve_storage_file(&ctx.storage_dir, profile.as_deref(), &name)?;
                     ensure_private_parent(&path)?;
-                    let staged = path.with_extension("tmp");
-                    std::fs::write(&staged, text.as_bytes())
-                        .and_then(|()| {
-                            set_private_file(&staged);
-                            std::fs::rename(&staged, &path)
-                        })
-                        .map_err(|error| error.to_string())?;
+                    let staged = unique_temp_path(&path);
+                    let written = std::fs::write(&staged, text.as_bytes()).and_then(|()| {
+                        set_private_file(&staged);
+                        std::fs::rename(&staged, &path)
+                    });
+                    if written.is_err() {
+                        let _ = std::fs::remove_file(&staged);
+                    }
+                    written.map_err(|error| error.to_string())?;
                     Ok(Value::Null)
                 });
             },
@@ -378,7 +431,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("name", "string")
                 .param("text", "string")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("void"),
             move |args, responder| {
                 append_ctx.io(responder, move |ctx| {
@@ -402,7 +455,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .async_fn(
             "listFiles",
             Signature::new()
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("string[]"),
             move |args, responder| {
                 list_files_ctx.io(responder, move |ctx| {
@@ -416,7 +469,10 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                         .map_err(|error| error.to_string())?
                         .flatten()
                     {
-                        names.push(entry.file_name().to_string_lossy().into_owned());
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !name.starts_with(TEMP_FILE_PREFIX) {
+                            names.push(name);
+                        }
                     }
                     names.sort();
                     Ok(Value::Array(names.into_iter().map(Value::String).collect()))
@@ -427,7 +483,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "removeFile",
             Signature::new()
                 .param("name", "string")
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("boolean"),
             move |args, responder| {
                 remove_file_ctx.io(responder, move |ctx| {
@@ -447,7 +503,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .sync_fn(
             "path",
             Signature::new()
-                .param("options", "{ profile?: string }")
+                .opt_param("options", "{ profile?: string }")
                 .returns("string"),
             move |args| {
                 let profile = profile_option(&args, 0);
@@ -516,5 +572,25 @@ mod tests {
         assert!(!p1.exists() && !p2.exists());
         assert!(kept.exists());
         assert_eq!(wipe_profile_storage(dir.path(), "../escape"), 0);
+    }
+
+    #[test]
+    fn drop_profile_invalidates_loaded_store_and_temp_paths_never_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let stores = ScopedStores::new(dir.path().to_path_buf());
+        let store = stores.store(Some("work")).unwrap();
+        store.set("secret", json!("value")).unwrap();
+        assert_eq!(store.get("secret"), json!("value"));
+        stores.drop_profile("work");
+        assert_eq!(store.get("secret"), Value::Null);
+        assert!(store.set("resurrect", json!("nope")).is_err());
+
+        let report_tmp = resolve_storage_file(dir.path(), None, "report.tmp").unwrap();
+        let report_json = resolve_storage_file(dir.path(), None, "report.json").unwrap();
+        let temp_a = unique_temp_path(&report_json);
+        let temp_b = unique_temp_path(&report_json);
+        assert_ne!(temp_a, report_tmp);
+        assert_ne!(temp_a, temp_b);
+        assert!(resolve_storage_file(dir.path(), None, ".ardia-tmp-1-0").is_err());
     }
 }

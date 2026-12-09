@@ -1817,6 +1817,7 @@ void run();
             profile: extra_profile,
         })
         .unwrap();
+    world.manager.flush_journal();
     assert!(
         !profile_dir.exists(),
         "host must automatically wipe per-profile plugin storage when a profile is deleted"
