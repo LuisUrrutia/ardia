@@ -946,7 +946,6 @@ impl AppCoordinator {
         }
         self.container_work(
             crate::idle_profiles::ContainerWork::Clear,
-            profile.clone(),
             crate::reconcile::canonical_profile_folder(&state, &profile),
             self.engine_profile(&profile),
             container,

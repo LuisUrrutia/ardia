@@ -1804,26 +1804,8 @@ impl AppCoordinator {
                         .retain(|_, current| *current != engine_profile);
                     self.delete_engine_profile(engine_profile);
                     self.release_hidden_of_profile(engine_profile);
-                } else if let Some(shared_engine) = shared_engine
-                    && crate::idle_profiles::unloadable(&folder)
-                {
-                    let orphaned = {
-                        let mut bridge = self.bridge.lock();
-                        if !bridge.profiles.iter().any(|(_, id)| id == shared_engine) {
-                            bridge
-                                .lifecycle
-                                .profiles
-                                .orphaned
-                                .insert(folder.clone(), shared_engine);
-                            bridge.lifecycle.profiles.had_pages.insert(folder);
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if orphaned {
-                        self.wake_lifecycle();
-                    }
+                } else if let Some(shared_engine) = shared_engine {
+                    self.leave_to_idle_sweep(folder, shared_engine);
                 }
             }
             Intent::DeleteContainer(container) => self.delete_container_data(container),
@@ -2000,10 +1982,18 @@ impl AppCoordinator {
         }
         let reloaded_elsewhere: Option<Vec<TabId>> = match action {
             Action::MoveTabToContainer { tab, container } => Some(self.store.read(|s| {
-                s.tab(tab.as_str())
-                    .filter(|listed| listed.container_id != *container)
-                    .map(|listed| vec![listed.id.clone()])
-                    .unwrap_or_default()
+                let Some(moving) = s.tab(tab.as_str()) else {
+                    return Vec::new();
+                };
+                s.tabs
+                    .values()
+                    .filter(|listed| {
+                        listed.profile_id == moving.profile_id
+                            && listed.pin_key() == moving.pin_key()
+                            && listed.container_id != *container
+                    })
+                    .map(|listed| listed.id.clone())
+                    .collect()
             })),
             Action::DeleteContainer { profile, container } => Some(self.store.read(|s| {
                 s.tabs
@@ -4021,7 +4011,6 @@ pub struct Owner {
 }
 
 pub(crate) struct ContainerData {
-    pub profile: ProfileId,
     pub container: ardia_state::ContainerId,
     pub folder: String,
     pub engine_profile: Option<EngineProfileId>,
@@ -7130,11 +7119,27 @@ mod tests {
         );
         assert_eq!(
             app.closing_after_asking(delete.clone(), &both, &[], false),
-            Some(delete)
+            Some(delete.clone())
+        );
+        app.finish_closing(
+            delete,
+            both,
+            std::slice::from_ref(&asks),
+            Vec::new(),
+            &HashSet::new(),
         );
         let snapshot = app.store().snapshot();
-        assert!(snapshot.tab(quiet.as_str()).is_some());
-        assert_eq!(snapshot.tabs[&quiet].container_id, Some(work));
+        assert!(
+            snapshot.tab(quiet.as_str()).is_some(),
+            "staying closes nothing"
+        );
+        assert_eq!(snapshot.tabs[&quiet].container_id, Some(work.clone()));
+        assert!(
+            snapshot.profiles[&snapshot.tabs[&quiet].profile_id]
+                .container(&work)
+                .is_some(),
+            "and deletes nothing"
+        );
     }
 
     #[test]

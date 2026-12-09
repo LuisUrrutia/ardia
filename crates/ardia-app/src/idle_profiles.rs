@@ -607,7 +607,6 @@ impl AppCoordinator {
         container: &ardia_state::ContainerId,
     ) -> crate::coordinator::ContainerData {
         crate::coordinator::ContainerData {
-            profile: profile.clone(),
             folder: crate::reconcile::canonical_profile_folder(state, profile),
             engine_profile: self.engine_profile(profile),
             container: container.clone(),
@@ -624,7 +623,6 @@ impl AppCoordinator {
 
     pub(crate) fn delete_container_data(&self, container: crate::coordinator::ContainerData) {
         let crate::coordinator::ContainerData {
-            profile,
             container,
             folder,
             engine_profile,
@@ -637,19 +635,12 @@ impl AppCoordinator {
                 }
             }
         }
-        drop(self.container_work(
-            ContainerWork::Delete,
-            profile,
-            folder,
-            engine_profile,
-            container,
-        ));
+        drop(self.container_work(ContainerWork::Delete, folder, engine_profile, container));
     }
 
     pub(crate) fn container_work(
         &self,
         work: ContainerWork,
-        profile: ProfileId,
         folder: String,
         engine_profile: Option<EngineProfileId>,
         container: ardia_state::ContainerId,
@@ -702,19 +693,35 @@ impl AppCoordinator {
             if let Err(problem) = &done {
                 log::warn!("container {work:?} failed: {problem}");
             }
-            let still_unused = me.upgrade().is_some_and(|me| {
-                me.engine_profile(&profile).is_none()
-                    && me.bridge.lock().profiles.owner(engine_profile).is_none()
-            });
-            if cleanup_only
-                && still_unused
-                && let Err(problem) = engine.release_profile(engine_profile)
-            {
-                log::warn!("a profile opened only for container data stayed loaded: {problem}");
+            if cleanup_only && let Some(me) = me.upgrade() {
+                me.leave_to_idle_sweep(folder, engine_profile);
             }
             let _ = answer.send(done.is_ok());
         });
         reply
+    }
+
+    pub(crate) fn leave_to_idle_sweep(&self, folder: String, engine_profile: EngineProfileId) {
+        if !unloadable(&folder) {
+            return;
+        }
+        let orphaned = {
+            let mut bridge = self.bridge.lock();
+            if bridge.profiles.iter().any(|(_, id)| id == engine_profile) {
+                false
+            } else {
+                bridge
+                    .lifecycle
+                    .profiles
+                    .orphaned
+                    .insert(folder.clone(), engine_profile);
+                bridge.lifecycle.profiles.had_pages.insert(folder);
+                true
+            }
+        };
+        if orphaned {
+            self.wake_lifecycle();
+        }
     }
 
     pub(crate) fn delete_engine_profile(&self, engine_profile: EngineProfileId) {

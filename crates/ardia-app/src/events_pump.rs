@@ -1928,6 +1928,17 @@ impl AppCoordinator {
         let placeholder = self.bridge.lock().placeholders.remove(&state_window);
         let state_tab = match placeholder {
             Some(placeholder) if self.store.snapshot().tab(placeholder.as_str()).is_some() => {
+                let state = self.store.snapshot();
+                let container = opener
+                    .and_then(|opener| self.state_tab(opener))
+                    .and_then(|opener| state.tab(opener.as_str()))
+                    .and_then(|opener| opener.container_id.clone());
+                if container.is_some() {
+                    let _ = self.store.dispatch(Action::MoveTabToContainer {
+                        tab: placeholder.clone(),
+                        container,
+                    });
+                }
                 placeholder
             }
             _ => {

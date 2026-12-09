@@ -1047,6 +1047,7 @@ impl BrowserState {
         tx.unshare_tabs(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
+        tx.settle_containers(prev);
         tx.note_profiles_left(prev);
         let mut out = std::mem::take(&mut tx.out);
         let next = &mut self;

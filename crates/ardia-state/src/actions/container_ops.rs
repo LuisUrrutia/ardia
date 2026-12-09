@@ -28,6 +28,28 @@ impl Tx<'_> {
         })
     }
 
+    pub(super) fn settle_containers(&mut self, prev: &BrowserState) {
+        if Arc::ptr_eq(&self.s.tabs, &prev.tabs) {
+            return;
+        }
+        let stray: Vec<TabId> = crate::state::changed_tab_ids(&self.s.tabs, &prev.tabs)
+            .into_iter()
+            .filter(|id| {
+                self.s.tabs.get(id).is_some_and(|tab| {
+                    tab.container_id.is_some()
+                        && self
+                            .owned_container(&tab.profile_id, tab.container_id.clone())
+                            .is_none()
+                })
+            })
+            .collect();
+        for id in &stray {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.container_id = None;
+            }
+        }
+    }
+
     fn container_profile_mut(&mut self, profile: &ProfileId) -> Result<&mut Profile, ActionError> {
         Arc::make_mut(&mut self.s.profiles)
             .get_mut(profile)

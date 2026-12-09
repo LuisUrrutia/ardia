@@ -344,3 +344,35 @@ fn a_pinned_container_tab_is_mirrored_into_another_window_with_its_container() {
     assert_eq!(w.state.tabs[&copy(&w)].container_id, Some(work));
     check_invariants(&w.state);
 }
+
+#[test]
+fn a_reopened_window_from_a_deleted_profile_keeps_no_container_of_it() {
+    use ardia_state::windows::WindowKind;
+    let mut w = World::new();
+    w.open();
+    let side = create_work_profile(&mut w);
+    let work = first_container(&w, &side, "Work");
+    let window = w
+        .act(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(side.clone()),
+            url: Some("https://side.example/".into()),
+            frame: None,
+        })
+        .window
+        .expect("a window");
+    let tab = w.order(&window)[0].clone();
+    w.open_tab(&window, "https://side.example/two");
+    w.act(Action::MoveTabToContainer {
+        tab,
+        container: Some(work),
+    });
+    w.act(Action::CloseWindow { window });
+    w.act(Action::DeleteProfile { profile: side });
+    let reopened = w.try_act(Action::ReopenClosed { window: None });
+    if reopened.is_ok() {
+        assert!(w.state.tabs.len() > 1);
+    }
+    assert!(w.state.tabs.values().all(|t| t.container_id.is_none()));
+    check_invariants(&w.state);
+}
