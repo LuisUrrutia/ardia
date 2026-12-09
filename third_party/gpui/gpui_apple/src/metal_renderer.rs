@@ -4473,6 +4473,37 @@ mod tests {
     }
 
     #[test]
+    fn a_headless_renderer_waits_for_its_last_frame_on_the_gpu_when_dropped() -> Result<()> {
+        use std::{
+            sync::atomic::{AtomicBool, Ordering},
+            time::Duration,
+        };
+        let mut renderer = MetalHeadlessRenderer::new()?;
+        let stall = renderer.renderer.stall_gpu_queue()?;
+        gpui::PlatformHeadlessRenderer::render_scene(
+            &mut renderer,
+            &Scene::default(),
+            size(DevicePixels(16), DevicePixels(16)),
+        )?;
+        let released = Arc::new(AtomicBool::new(false));
+        let releaser = std::thread::spawn({
+            let released = released.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(500));
+                released.store(true, Ordering::SeqCst);
+                stall.release();
+            }
+        });
+        drop(renderer);
+        assert!(
+            released.load(Ordering::SeqCst),
+            "the renderer dropped with its last frame still on the GPU"
+        );
+        releaser.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn render_to_image_rejects_zero_sized_layer() -> Result<()> {
         let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
         for (width, height) in [(0, 0), (0, 64), (64, 0)] {
