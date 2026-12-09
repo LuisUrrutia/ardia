@@ -522,6 +522,37 @@ fn copying_the_page_address_from_the_bar_teaches_the_copy_url_shortcut(cx: &mut 
 }
 
 #[gpui::test]
+fn a_hint_shown_as_a_tab_switch_closes_the_bar_still_expires(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    let first = b.active();
+    let other = b.new_tab(cx, "https://other.example/");
+    b.activate(cx, &first);
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    b.activate(cx, &other);
+    assert!(!b.panel_open(cx), "switching tabs closes the bar");
+    assert_eq!(
+        shortcut_hints(&b).len(),
+        1,
+        "the hint shows once the bar closes"
+    );
+    advance(cx, crate::popovers::toast::TOAST_ACTION_MS as u64 + 1_000);
+    assert!(shortcut_hints(&b).is_empty(), "the hint keeps its expiry");
+}
+
+#[gpui::test]
+fn a_new_tab_bar_that_replaces_the_copied_one_still_shows_the_hint(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    b.keys(cx, "cmd-t");
+    assert!(b.panel_open(cx), "the new tab bar replaces the address bar");
+    assert!(shortcut_hints(&b).is_empty());
+    close_bar(&b, cx);
+    assert_eq!(shortcut_hints(&b).len(), 1);
+}
+
+#[gpui::test]
 fn closing_the_bar_without_copying_shows_no_shortcut_hint(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.keys(cx, "cmd-l");
