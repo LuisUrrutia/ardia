@@ -559,25 +559,25 @@
      "id": "default-personal",
      "name": "Personal",
      "color": "blue",
-     "icon": "house.fill"
+     "icon": "symbol:house.fill"
     },
     {
      "id": "default-work",
      "name": "Work",
      "color": "purple",
-     "icon": "briefcase.fill"
+     "icon": "symbol:briefcase.fill"
     },
     {
      "id": "default-banking",
      "name": "Banking",
      "color": "green",
-     "icon": "creditcard.fill"
+     "icon": "symbol:creditcard.fill"
     },
     {
      "id": "default-shopping",
      "name": "Shopping",
      "color": "pink",
-     "icon": "cart.fill"
+     "icon": "symbol:cart.fill"
     }
    ]
   },
@@ -712,25 +712,25 @@
      "id": "p-mwur3ykub40s-av-personal",
      "name": "Personal",
      "color": "blue",
-     "icon": "house.fill"
+     "icon": "symbol:house.fill"
     },
     {
      "id": "p-mwur3ykub40s-av-work",
      "name": "Work",
      "color": "purple",
-     "icon": "briefcase.fill"
+     "icon": "symbol:briefcase.fill"
     },
     {
      "id": "p-mwur3ykub40s-av-banking",
      "name": "Banking",
      "color": "green",
-     "icon": "creditcard.fill"
+     "icon": "symbol:creditcard.fill"
     },
     {
      "id": "p-mwur3ykub40s-av-shopping",
      "name": "Shopping",
      "color": "pink",
-     "icon": "cart.fill"
+     "icon": "symbol:cart.fill"
     }
    ]
   },
@@ -748,25 +748,25 @@
      "id": "p-mwur3ykub40s-lp-personal",
      "name": "Personal",
      "color": "blue",
-     "icon": "house.fill"
+     "icon": "symbol:house.fill"
     },
     {
      "id": "p-mwur3ykub40s-lp-work",
      "name": "Work",
      "color": "purple",
-     "icon": "briefcase.fill"
+     "icon": "symbol:briefcase.fill"
     },
     {
      "id": "p-mwur3ykub40s-lp-banking",
      "name": "Banking",
      "color": "green",
-     "icon": "creditcard.fill"
+     "icon": "symbol:creditcard.fill"
     },
     {
      "id": "p-mwur3ykub40s-lp-shopping",
      "name": "Shopping",
      "color": "pink",
-     "icon": "cart.fill"
+     "icon": "symbol:cart.fill"
     }
    ]
   },
@@ -784,25 +784,25 @@
      "id": "p-mwur3ykub40s-lq-personal",
      "name": "Personal",
      "color": "blue",
-     "icon": "house.fill"
+     "icon": "symbol:house.fill"
     },
     {
      "id": "p-mwur3ykub40s-lq-work",
      "name": "Work",
      "color": "purple",
-     "icon": "briefcase.fill"
+     "icon": "symbol:briefcase.fill"
     },
     {
      "id": "p-mwur3ykub40s-lq-banking",
      "name": "Banking",
      "color": "green",
-     "icon": "creditcard.fill"
+     "icon": "symbol:creditcard.fill"
     },
     {
      "id": "p-mwur3ykub40s-lq-shopping",
      "name": "Shopping",
      "color": "pink",
-     "icon": "cart.fill"
+     "icon": "symbol:cart.fill"
     }
    ]
   }

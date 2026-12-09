@@ -531,7 +531,7 @@ mod tests {
         assert_eq!(names, ["Personal", "Work", "Banking", "Shopping"]);
         assert_eq!(
             doc["profiles"]["p-1"]["containers"][1],
-            json!({"id": "p-1-work", "name": "Work", "color": "purple", "icon": "briefcase.fill"})
+            json!({"id": "p-1-work", "name": "Work", "color": "purple", "icon": "symbol:briefcase.fill"})
         );
         assert_eq!(doc["profiles"]["p-2"]["containers"], json!([]));
         assert_eq!(doc["settings"]["containerIndicator"], json!("tint"));

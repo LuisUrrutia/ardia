@@ -152,7 +152,7 @@ pub fn default_containers(profile: &ProfileId) -> Vec<Container> {
         id: ContainerId::new(format!("{profile}-{slug}")),
         name: name.to_owned(),
         color: ColorChoice::Preset(color),
-        icon: Some(icon.to_owned()),
+        icon: Some(format!("symbol:{icon}")),
     })
     .collect()
 }
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(names, ["Personal", "Work", "Banking", "Shopping"]);
         let work = &profile.containers[1];
         assert_eq!(work.id.as_str(), "p-1-work");
-        assert_eq!(work.icon.as_deref(), Some("briefcase.fill"));
+        assert_eq!(work.icon.as_deref(), Some("symbol:briefcase.fill"));
         assert_eq!(
             profile.container(&work.id).map(|c| c.name.as_str()),
             Some("Work")
