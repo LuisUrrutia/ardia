@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ardia_state::model::Orientation;
+use ardia_state::windows::WindowKind;
 use ardia_state::{Action, TabId};
 use gpui::{AppContext as _, Focusable as _, TestAppContext};
 
@@ -112,6 +113,54 @@ fn closing_the_focused_tab_from_the_store_hands_keyboard_focus_to_the_next_page(
     assert!(
         page_holds_focus(&browser, cx, &next),
         "a tab closed from elsewhere while focused leaves keyboard focus on the page that replaced it"
+    );
+}
+
+#[gpui::test]
+fn moving_the_focused_tab_to_another_window_hands_keyboard_focus_to_the_next_page(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs) = pages_with_views(cx, 3);
+    let other = browser
+        .host
+        .open_window(WindowKind::Main, Some("https://elsewhere.test/page"))
+        .expect("a second window");
+    cx.update(|cx| {
+        crate::open_browser_window(
+            browser.host.clone(),
+            crate::OpenWindowTarget {
+                window_id: other.clone(),
+                ..crate::OpenWindowTarget::default()
+            },
+            cx,
+        )
+    })
+    .expect("the second window opens");
+    cx.run_until_parked();
+    browser
+        .handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the window is open");
+    focused_on(&browser, cx, &tabs[1]);
+    browser.act(
+        cx,
+        Action::MoveTab {
+            tab: tabs[1].clone(),
+            window: other.clone(),
+            index: 0,
+        },
+    );
+    assert_eq!(
+        browser.state().tab(tabs[1].as_str()).map(|t| &t.window_id),
+        Some(&other),
+        "the focused tab moved to the other window"
+    );
+    let next = browser.active();
+    assert_ne!(next, tabs[1]);
+    frames(&browser, cx, retry_frames());
+    assert!(
+        page_holds_focus(&browser, cx, &next),
+        "the window the focused tab left hands keyboard focus to its next page"
     );
 }
 
