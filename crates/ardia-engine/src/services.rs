@@ -920,6 +920,8 @@ mod tests {
         );
         for known in [
             "ac_bookmarks_tree",
+            "ac_extension_grants_get",
+            "ac_extensions_list",
             "ac_history_query",
             "ac_passwords_reveal",
             "ac_tab_diagnostics",
