@@ -329,6 +329,29 @@ fn many_sessions_cap_the_chips_and_the_stack(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_session_can_be_reached_from_the_open_card(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tabs = playing_in_background(cx, &browser, MAX_STACK + 2, |_| None);
+    let card = browser.bounds(cx, "sidebar-player").expect("card");
+    hover(&browser, cx, card.center());
+    let mut led = vec![primary(&browser)[0].clone()];
+    for _ in 1..tabs.len() {
+        browser.click(cx, "sidebar-player-stack-0");
+        browser.redraw(cx);
+        led.push(primary(&browser)[0].clone());
+    }
+    led.sort();
+    led.dedup();
+    assert_eq!(
+        led.len(),
+        tabs.len(),
+        "stepping through the stack reaches every session, not just the first few"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn closing_the_other_tab_takes_its_chip_away(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tabs = playing_in_background(cx, &browser, 2, |_| None);

@@ -591,13 +591,21 @@ impl MediaBook {
         let Some(primary) = self.sidebar_player_tab(state, window, profile) else {
             return Vec::new();
         };
-        let mut others: Vec<TabId> = self
+        let candidates: Vec<TabId> = self
             .sidebar_candidates(state, window, profile)
             .into_iter()
-            .filter(|id| *id != primary && self.has_player(id))
+            .filter(|id| *id == primary || self.has_player(id))
             .collect();
-        others.sort_by_key(|id| !self.sessions.get(id).is_some_and(|s| s.now.is_playing()));
-        std::iter::once(primary).chain(others).collect()
+        let after = candidates
+            .iter()
+            .position(|id| *id == primary)
+            .map_or(0, |at| at + 1);
+        let others = candidates[after..]
+            .iter()
+            .chain(&candidates[..after])
+            .filter(|id| **id != primary)
+            .cloned();
+        std::iter::once(primary.clone()).chain(others).collect()
     }
 
     pub fn choose_sidebar_player(

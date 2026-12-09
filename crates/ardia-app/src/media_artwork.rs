@@ -71,8 +71,14 @@ impl ArtworkCache {
                     self.failed
                         .retain(|_, at| now.saturating_duration_since(*at) < RETRY_ARTWORK_AFTER);
                 }
-                if self.failed.len() >= MAX_FAILED_ARTWORK {
-                    self.failed.clear();
+                if self.failed.len() >= MAX_FAILED_ARTWORK
+                    && let Some(oldest) = self
+                        .failed
+                        .iter()
+                        .min_by_key(|(_, at)| **at)
+                        .map(|(key, _)| key.clone())
+                {
+                    self.failed.remove(&oldest);
                 }
                 self.failed.insert(key, now);
             }
@@ -88,11 +94,16 @@ impl ArtworkCache {
     }
 }
 
+fn is_artwork_format(bytes: &[u8]) -> bool {
+    match favicons::sniff(bytes) {
+        Some(ImageFormat::Svg) => false,
+        Some(_) => true,
+        None => favicons::is_avif(bytes),
+    }
+}
+
 pub fn decode_artwork(bytes: &[u8]) -> Option<Arc<Image>> {
-    if bytes.is_empty()
-        || bytes.len() > MAX_ARTWORK_BYTES
-        || favicons::sniff(bytes) == Some(ImageFormat::Svg)
-    {
+    if bytes.is_empty() || bytes.len() > MAX_ARTWORK_BYTES || !is_artwork_format(bytes) {
         return None;
     }
     let raster = ardia_ui::primitives::web_image::thumbnail(bytes, ARTWORK_SIDE)?;
@@ -223,6 +234,9 @@ mod tests {
         assert!(decode_artwork(b"not an image at all").is_none());
         assert!(decode_artwork(&vec![0u8; MAX_ARTWORK_BYTES + 1]).is_none());
         assert!(decode_artwork(b"<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>").is_none());
+        let tiff = [b"II*\0".as_slice(), &[8, 0, 0, 0], &[0u8; 64]].concat();
+        assert!(decode_artwork(&tiff).is_none());
+        assert!(decode_artwork(b"%PDF-1.7 not an artwork").is_none());
         let mut truncated = encoded(64, 64, image::ImageFormat::Png);
         truncated.truncate(40);
         assert!(decode_artwork(&truncated).is_none());
@@ -309,5 +323,10 @@ mod tests {
             cache.settle(key(&format!("https://c/{n}")), None, t0);
         }
         assert!(cache.failed.len() <= MAX_FAILED_ARTWORK);
+        let recent = key(&format!("https://c/{}", MAX_FAILED_ARTWORK * 3 - 1));
+        assert!(
+            !cache.begin(&recent, t0),
+            "a full failure list keeps the newest backoffs"
+        );
     }
 }
