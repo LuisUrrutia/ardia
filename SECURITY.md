@@ -12,8 +12,8 @@ it safe.
 | Anything older | ❌ Update first |
 
 A fix usually ships as a nightly first and then in the next stable. Ardia updates itself: on a Mac through the
-built-in updater (Settings › General picks stable or nightly), on Linux through Check for Updates, and on Windows from
-the `windows-alpha` release. If you installed it with a package manager (Homebrew, a Linux package), update it there.
+built-in updater (Settings › General picks stable or nightly), on Linux through Check for Updates, and on Windows
+through the app's own updater. If you installed it with a package manager (Homebrew, a Linux package), update it there.
 If you're on an older version, update and check the problem is still there before you report it.
 
 ## Reporting a vulnerability
