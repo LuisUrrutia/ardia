@@ -783,6 +783,48 @@ mod mac {
         shot.save("tab-switcher-split", 0, 2000);
     }
 
+    fn key(shot: &mut Shot, keys: &str) {
+        shot.cx
+            .update_window(shot.handle, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse(keys).expect("a keystroke"),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            })
+            .expect("the window is open");
+        shot.settle();
+    }
+
+    fn shoot_the_copy_url_hint_after_copying_the_address() {
+        for look in ["light", "dark"] {
+            let mut shot = Shot::open(|host, _| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("appearance", look),
+                    from_sync: false,
+                });
+            });
+            key(&mut shot, "cmd-l");
+            key(&mut shot, "cmd-c");
+            for _ in 0..10 {
+                shot.cx.advance_clock(std::time::Duration::from_millis(100));
+                shot.settle();
+            }
+            assert!(
+                shot.cx
+                    .update_window(shot.handle, |_, window, _| window
+                        .debug_bounds("toast-keys")
+                        .is_some())
+                    .expect("the window is open"),
+                "the hint's keycap is drawn"
+            );
+            shot.save(&format!("copy-url-hint-{look}"), 0, 2000);
+        }
+    }
+
     fn film_a_split_pane_reordered() {
         let (mut shot, _, split) = split_film_stage();
         let a = chip_centre(&mut shot, &split, 0, 2);
@@ -2567,6 +2609,10 @@ mod mac {
                 shoot_automatic_picture_in_picture_in_site_controls,
             ),
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
+            (
+                "copy-url-hint",
+                shoot_the_copy_url_hint_after_copying_the_address,
+            ),
             ("tab-speakers", shoot_tab_speakers),
             (
                 "share-native-picker",

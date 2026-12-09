@@ -297,6 +297,16 @@ impl BrowserWindowView {
                 self.host.start_dictation();
                 Outcome::Stay
             }
+            PanelMsg::Copying => {
+                if self.panel.copies_page_url(cx)
+                    && let Some(hint) =
+                        crate::popovers::toast::copy_url_hint(&state, ardia_state::store::now_ms())
+                {
+                    ardia_telemetry::counts::count("copy_url_shortcut_hints");
+                    self.push_toast(hint, window, cx);
+                }
+                Outcome::Stay
+            }
             PanelMsg::SiteControls => {
                 self.dismiss_bar(window, cx);
                 self.emit

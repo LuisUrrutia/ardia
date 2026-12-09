@@ -156,6 +156,7 @@ pub enum PanelMsg {
     Dictate,
     SiteControls,
     RowsHovered(bool),
+    Copying,
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +484,16 @@ impl CommandPanel {
 
     pub fn is_hero(&self) -> bool {
         self.open && self.variant.hero()
+    }
+
+    pub fn copies_page_url(&self, cx: &gpui::App) -> bool {
+        let input = self.input.read(cx);
+        self.open
+            && !self.variant.hero()
+            && self.new_tab.is_none()
+            && !self.initial_text.is_empty()
+            && input.text() == self.initial_text
+            && input.selection() == (0..input.text().len())
     }
 
     pub fn typed(&self) -> &str {
