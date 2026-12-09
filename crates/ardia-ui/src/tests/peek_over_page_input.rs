@@ -72,7 +72,12 @@ fn window_size(browser: &Browser, cx: &mut TestAppContext) -> (f32, f32) {
         .expect("open")
 }
 
-fn compact_over_a_page(cx: &mut TestAppContext, side: &str, page_frame: u32) -> Browser {
+fn compact_over_a_page(
+    cx: &mut TestAppContext,
+    side: &str,
+    page_frame: u32,
+    address_bar: &str,
+) -> Browser {
     let browser = Browser::open(cx);
     browser.host.set_native_views(
         browser.active(),
@@ -86,7 +91,8 @@ fn compact_over_a_page(cx: &mut TestAppContext, side: &str, page_frame: u32) -> 
         Action::UpdateSettings {
             patch: ardia_state::settings::SettingsPatch::new()
                 .set("pageFrame", page_frame)
-                .set("sidebarSide", side),
+                .set("sidebarSide", side)
+                .set("addressBar", address_bar),
             from_sync: false,
         },
     );
@@ -156,14 +162,15 @@ fn the_peeked_sidebar_keeps_the_pointer_over_a_page(
     cx: &mut TestAppContext,
     side: &str,
     page_frame: u32,
+    address_bar: &str,
 ) {
-    let browser = compact_over_a_page(cx, side, page_frame);
+    let browser = compact_over_a_page(cx, side, page_frame, address_bar);
     let trailing = side == "right";
     let (width, height) = window_size(&browser, cx);
     let page = browser.bounds(cx, "page").expect("the page").center();
     let edge_x = if trailing { width - 1.0 } else { 1.0 };
     let edge = point(px(edge_x), page.y);
-    let case = format!("{side} sidebar, page frame {page_frame}");
+    let case = format!("{side} sidebar, page frame {page_frame}, address bar in the {address_bar}");
     assert!(
         !window_takes(&browser, cx, page),
         "{case}: the page takes the pointer where nothing covers it"
@@ -264,20 +271,34 @@ fn the_peeked_sidebar_keeps_the_pointer_over_a_page(
 
 #[gpui::test]
 fn the_peeked_left_sidebar_keeps_the_pointer_over_a_page(cx: &mut TestAppContext) {
-    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "left", 9);
+    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "left", 9, "toolbar");
 }
 
 #[gpui::test]
 fn the_peeked_right_sidebar_keeps_the_pointer_over_a_page(cx: &mut TestAppContext) {
-    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "right", 9);
+    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "right", 9, "toolbar");
 }
 
 #[gpui::test]
 fn the_peeked_left_sidebar_keeps_the_pointer_over_a_page_on_a_thin_frame(cx: &mut TestAppContext) {
-    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "left", 3);
+    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "left", 3, "toolbar");
 }
 
 #[gpui::test]
 fn the_peeked_right_sidebar_keeps_the_pointer_over_a_page_on_a_thin_frame(cx: &mut TestAppContext) {
-    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "right", 3);
+    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "right", 3, "toolbar");
+}
+
+#[gpui::test]
+fn the_peeked_left_sidebar_with_the_address_field_keeps_the_pointer_over_a_page(
+    cx: &mut TestAppContext,
+) {
+    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "left", 9, "sidebar");
+}
+
+#[gpui::test]
+fn the_peeked_right_sidebar_with_the_address_field_keeps_the_pointer_over_a_page(
+    cx: &mut TestAppContext,
+) {
+    the_peeked_sidebar_keeps_the_pointer_over_a_page(cx, "right", 9, "sidebar");
 }
