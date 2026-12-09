@@ -672,6 +672,12 @@ fn inline_target(q: &str, c: &Candidate) -> (String, String) {
             c.shown[..=slash].to_owned(),
             format!("{origin}{}", &c.shown[host.len()..=slash]),
         ),
+        (Some(_), None)
+            if c.url.ends_with('/')
+                && typed_end(&c.shown, q).is_some_and(|at| at < c.shown.len()) =>
+        {
+            (format!("{}/", c.shown), c.url.clone())
+        }
         _ => (c.shown.clone(), c.url.clone()),
     }
 }
@@ -683,7 +689,9 @@ fn typed_end(text: &str, q: &str) -> Option<usize> {
             return Some(at);
         }
         for lower in ch.to_lowercase() {
-            rest = rest.strip_prefix(lower)?;
+            rest = rest
+                .strip_prefix(lower)
+                .or_else(|| rest.strip_prefix('ς').filter(|_| lower == 'σ'))?;
         }
     }
     rest.is_empty().then_some(text.len())
@@ -712,17 +720,21 @@ struct Segment<'c> {
 
 fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
     let typed = typed_end(&c.shown, q)?;
+    let host_len = c.shown.find('/').unwrap_or(0);
     if let Some(cut) = segment_end(q, c) {
-        return Some((segment_path(c, Some(cut)), Some(cut), true));
+        return Some((&c.shown[host_len..cut], Some(cut), true));
     }
     let page_end = c.shown.find(['?', '#']).unwrap_or(c.shown.len());
-    (typed <= page_end && !c.shown_clipped)
-        .then(|| (segment_path(c, Some(page_end)), None, inline_match(c, q)))
-}
-
-fn segment_path(c: &Candidate, cut: Option<usize>) -> &str {
-    let folder = c.shown[..cut.unwrap_or(c.shown.len())].trim_end_matches('/');
-    &folder[folder.find('/').unwrap_or(folder.len())..]
+    if typed > page_end || c.shown_clipped {
+        return None;
+    }
+    let page = &c.shown[host_len.min(page_end)..page_end];
+    let page = if page_end < c.shown.len() {
+        page.strip_suffix('/').unwrap_or(page)
+    } else {
+        page
+    };
+    Some((page, None, inline_match(c, q)))
 }
 
 fn typed_is_page(c: &Candidate, q: &str) -> bool {
@@ -1010,7 +1022,7 @@ pub fn build_suggestions(
                 0.0
             }
             - derank;
-        if completes && c.visits > 0 {
+        if completes && (c.visits > 0 || (by_segment && c.bookmarked)) {
             let ranked = || Ranked {
                 c,
                 tab: tab_ref.cloned(),
@@ -1026,23 +1038,26 @@ pub fn build_suggestions(
                         pick_cut: false,
                         folder: None,
                     });
-                    if !current && segment_counted_pages.insert(c.key.as_str()) {
-                        segment.visits += u64::from(c.visits);
+                    if completable && cut.is_none() && segment.folder.is_none_or(|(at, _)| s > at) {
+                        segment.folder = Some((s, c));
                     }
-                    segment.top_s = segment.top_s.max(s);
-                    if completable {
-                        if cut.is_none() && segment.folder.is_none_or(|(at, _)| s > at) {
-                            segment.folder = Some((s, c));
+                    if c.visits > 0 {
+                        if !current && segment_counted_pages.insert(c.key.as_str()) {
+                            segment.visits += u64::from(c.visits);
                         }
-                        if segment.pick.as_ref().is_none_or(|p| {
+                        segment.top_s = segment.top_s.max(s);
+                    }
+                    if completable
+                        && c.visits > 0
+                        && segment.pick.as_ref().is_none_or(|p| {
                             cut.is_some()
                                 .cmp(&segment.pick_cut)
                                 .then(s.total_cmp(&p.s))
                                 .is_gt()
-                        }) {
-                            segment.pick = Some(ranked());
-                            segment.pick_cut = cut.is_some();
-                        }
+                        })
+                    {
+                        segment.pick = Some(ranked());
+                        segment.pick_cut = cut.is_some();
                     }
                 }
             } else if inline_match(c, &q) && inline.as_ref().is_none_or(|i| s > i.s) {
@@ -1155,14 +1170,7 @@ pub fn build_suggestions(
         .collect();
     let target = inline.as_ref().map(|i| {
         let (text, url) = inline_target(&q, i.c);
-        let saved = segment_cut
-            .then(|| {
-                segment_folder.or_else(|| {
-                    let page = &index.pages[*index.by_key.get(&page_key(&url))?];
-                    (page.url.trim_end_matches('/') == url.trim_end_matches('/')).then_some(page)
-                })
-            })
-            .flatten();
+        let saved = segment_folder.filter(|_| segment_cut);
         (text, saved.map_or(url, |c| c.url.clone()))
     });
     let completion: String = target
@@ -1254,11 +1262,11 @@ pub fn build_suggestions(
             (row, false)
         });
         let row = tag(row, literal(is_literal && !segment_cut));
-        let row = tag(row, segment_cut.then_some(SuggestionVia::PathSegment));
-        tag(
+        let row = tag(
             row,
             (!options.website_first).then_some(SuggestionVia::SearchFirstInline),
-        )
+        );
+        tag(row, segment_cut.then_some(SuggestionVia::PathSegment))
     } else if let Some(url) = &typed {
         match known(url) {
             Some((row, is_literal)) => tag(row, literal(is_literal)),
@@ -1959,6 +1967,56 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_leaf_saved_with_a_trailing_slash_completes_and_opens_with_it() {
+        let result = suggest_in("example.com/ab", &[("https://example.com/abc/", 4)]);
+        assert_eq!(result.completion, "c/");
+        assert_eq!(first_url(&result), Some("https://example.com/abc/"));
+    }
+
+    #[test]
+    fn a_typed_folder_page_lends_no_visits_to_an_empty_child_segment() {
+        let result = suggest_in(
+            "example.com/a/",
+            &[
+                ("https://example.com/a/?q=1", 100),
+                ("https://example.com/a//child", 1),
+                ("https://example.com/a/b", 10),
+            ],
+        );
+        assert_eq!(result.completion, "b");
+    }
+
+    #[test]
+    fn a_folder_bookmarked_on_another_origin_of_the_site_opens_as_saved() {
+        let result = suggest_from(
+            "example.com/a",
+            vec![saved("http://example.com/a/child", "Child", None)],
+            vec![saved("https://www.example.com/a", "Folder", None)],
+        );
+        assert_eq!(result.completion, "/");
+        assert_eq!(first_url(&result), Some("https://www.example.com/a"));
+    }
+
+    #[test]
+    fn a_final_sigma_in_the_typed_path_still_finds_its_segment() {
+        let result = suggest_in("example.com/ΟΣ", &[("https://example.com/ΟΣ/one", 10)]);
+        assert_eq!(result.completion, "/");
+        assert_eq!(first_url(&result), Some("https://example.com/ΟΣ/"));
+    }
+
+    #[test]
+    fn a_segment_pick_is_reported_as_one_under_prefer_search_engine() {
+        let rows = vec![saved("https://example.com/alpha/child", "Child", None)];
+        let index = SuggestionIndex::build(rows, Vec::new());
+        let engines = built_in_engines();
+        let mut options = SuggestOptions::new(&engines[0], NOW);
+        options.website_first = false;
+        let result = build_suggestions("example.com/al", &index, &[], &options);
+        assert_eq!(result.completion, "pha/");
+        assert_eq!(via_of(&result), Some(SuggestionVia::PathSegment));
     }
 
     #[test]
