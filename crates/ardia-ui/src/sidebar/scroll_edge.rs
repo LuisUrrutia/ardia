@@ -32,6 +32,14 @@ pub fn toolbar_edge_lift(header: f32, card_top: f32, toolbar: f32) -> f32 {
     (sidebar_line - toolbar_line).max(0.0)
 }
 
+pub fn uncollapsed_toolbar(toolbar: f32, row: f32, full_row: f32, custom_bar: bool) -> f32 {
+    if custom_bar || row <= 0.0 {
+        toolbar
+    } else {
+        toolbar.max(full_row)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {
     pub offset: f32,
@@ -229,5 +237,9 @@ mod tests {
     fn the_edge_lifts_to_the_toolbar_line_when_lower() {
         assert_eq!(toolbar_edge_lift(46.0, 9.0, 44.0), 0.0);
         assert_eq!(toolbar_edge_lift(46.0, 6.0, 40.0), 7.0);
+        assert_eq!(
+            toolbar_edge_lift(46.0, 9.0, uncollapsed_toolbar(20.0, 20.0, 41.0, false)),
+            toolbar_edge_lift(46.0, 9.0, 41.0)
+        );
     }
 }

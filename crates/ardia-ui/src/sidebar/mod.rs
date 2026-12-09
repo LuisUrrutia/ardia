@@ -70,6 +70,7 @@ use crate::sidebar::header::header;
 use crate::sidebar::pager::{Phase, with_pager};
 use crate::sidebar::scroll_edge::{
     EDGE_INSET, edge_line, hidden_below, scrolled_past_top, span_of, toolbar_edge_lift,
+    uncollapsed_toolbar,
 };
 use crate::window::chrome::Chrome;
 use crate::window::layout::{ARC_FIELD_GAP, ARC_FIELD_ROW, Rect};
@@ -1083,7 +1084,13 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let lift = if (has_tiles && fixed) || arc {
         0.0
     } else {
-        toolbar_edge_lift(c.layout.header, c.layout.card.y, c.layout.toolbar)
+        let toolbar = uncollapsed_toolbar(
+            c.layout.toolbar,
+            c.layout.toolbar_row,
+            ardia_theme::layout::toolbar::row(c.state.settings.compact_toolbar).height,
+            c.layout.custom_bar,
+        );
+        toolbar_edge_lift(c.layout.header, c.layout.card.y, toolbar)
     };
     let glow_room = list_glow_room(scrolled_past_top(span.offset), lift);
     let side_room = list_side_room(paging_index(c).is_some());
