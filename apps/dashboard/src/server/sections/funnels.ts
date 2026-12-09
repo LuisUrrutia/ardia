@@ -2,7 +2,7 @@ import { DATA_START_MS, windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions, isNightly } from "../../lib/versions";
 import { num, query } from "../clickhouse";
 import { github } from "../github";
-import { ACTIVITY_EVENTS, OTEL_APP_SOURCE, OTEL_MAC, OTEL_PHONE, OTEL_SITE, at, compareStart, otelDateSpan } from "../sql";
+import { ACTIVITY_EVENTS, OTEL_APP_SOURCE, OTEL_MAC, OTEL_PHONE, OTEL_SITE, at, compareStart, otelDateSpan, otelLogs } from "../sql";
 import { floorDay } from "../series";
 import { checkRows } from "./users";
 
@@ -51,7 +51,7 @@ export async function funnelsSite(range: RangeKey, signal?: AbortSignal) {
          max(Event = 'demo_setup_code_shown') AND demoCustomize AS demoShown,
          max(Event = 'demo_setup_code_copied') AND demoCustomize AS demoCopied,
          max(Event = 'download_clicked') AND demoCustomize AS demoDownload
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(compareStart(w))}
        WHERE Event IN ('$pageview', 'download_clicked', 'send_to_mac_clicked', 'mac_link_visit', 'demo_customize', 'demo_setup_code_shown', 'demo_setup_code_copied')
          AND ${otelDateSpan(compareStart(w))} AND ${OTEL_SITE}
        GROUP BY DistinctId, period
@@ -91,7 +91,7 @@ export async function funnelsRetention(range: RangeKey, signal?: AbortSignal) {
     `SELECT d0, count(), countIf(has(days, d0 + 1)), countIf(has(days, d0 + 3)), countIf(has(days, d0 + 7)), countIf(length(days) > 1)
      FROM (
        SELECT DistinctId, min(toDate(Timestamp)) AS d0, groupUniqArray(toDate(Timestamp)) AS days
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(DATA_START_MS)}
        WHERE Event IN (${ACTIVITY_EVENTS}) AND ${otelDateSpan(DATA_START_MS)} AND ${OTEL_APP_SOURCE}
        GROUP BY DistinctId
      )

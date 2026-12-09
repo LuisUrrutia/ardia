@@ -1,6 +1,6 @@
 import { windowFor, type RangeKey } from "../../lib/range";
 import { num, query, str } from "../clickhouse";
-import { OTEL_APP_SOURCE, otelDateSpan } from "../sql";
+import { OTEL_APP_SOURCE, otelDateSpan, otelLogs } from "../sql";
 import { PROTECTED_VIDEO_COUNTS, protectedVideoRows } from "./protected-video-rows";
 
 const CDM = "setting_widevine_installed";
@@ -12,7 +12,7 @@ export async function healthProtectedVideo(range: RangeKey, signal?: AbortSignal
   const [usage, cdm] = await Promise.all([
     query(
       `SELECT if(AppVersion = '', 'unknown', toString(AppVersion)) AS v, uniq(DistinctId), ${sums}
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE Event = 'usage_counts' AND ${OTEL_APP_SOURCE} AND ${span}
        GROUP BY GROUPING SETS ((v), ())`,
       signal,
@@ -21,7 +21,7 @@ export async function healthProtectedVideo(range: RangeKey, signal?: AbortSignal
       `SELECT countIf(installed = 'true'), count()
        FROM (
          SELECT DistinctId, argMax(LogAttributes['${CDM}'], Timestamp) AS installed
-         FROM telemetry.otel_logs
+         FROM ${otelLogs(w.start)}
          WHERE Event = 'settings_snapshot' AND ${OTEL_APP_SOURCE} AND ${span} AND LogAttributes['${CDM}'] != ''
          GROUP BY DistinctId
        )`,

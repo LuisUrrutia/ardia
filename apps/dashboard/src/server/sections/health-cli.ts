@@ -1,9 +1,9 @@
 import { windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions } from "../../lib/versions";
 import { num, query, str } from "../clickhouse";
-import { otelDateSpan } from "../sql";
+import { otelDateSpan, otelLogs } from "../sql";
 
-const CLI = `ServiceName = 'ardia-cli'`;
+const CLI = `(ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest')`;
 const FAILED = `LogAttributes['exit_code'] NOT IN ('', '0')`;
 const TYPE = `coalesce(nullIf(JSONExtractString(LogAttributes['$exception_types'], 1), ''), nullIf(JSONExtractString(LogAttributes['$exception_list'], 1, 'type'), ''), 'Error')`;
 
@@ -15,7 +15,7 @@ export async function healthCli(range: RangeKey, signal?: AbortSignal) {
       `SELECT if(LogAttributes['cli_version'] = '', 'unknown', LogAttributes['cli_version']) AS v, uniq(DistinctId),
          countIf(Event = 'cli_command'), countIf(Event = 'cli_command' AND ${FAILED}), countIf(Event = '$exception'),
          quantilesIf(0.5, 0.95)(toFloat64OrZero(LogAttributes['total_ms']), Event = 'cli_command' AND LogAttributes['total_ms'] != '')
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE ${CLI} AND Event IN ('cli_command', '$exception') AND ${span}
        GROUP BY v`,
       signal,
@@ -24,7 +24,7 @@ export async function healthCli(range: RangeKey, signal?: AbortSignal) {
       `SELECT if(Event = 'cli_command', trimRight(concat(LogAttributes['command'], ' ', LogAttributes['subcommand'])), concat('exception: ', ${TYPE})) AS what,
          count(), countIf(Event = '$exception' OR ${FAILED}), uniq(DistinctId), groupUniqArrayIf(6)(DistinctId, Event = '$exception' OR ${FAILED}),
          max(toUnixTimestamp64Milli(Timestamp))
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE ${CLI} AND Event IN ('cli_command', '$exception') AND ${span}
        GROUP BY what
        ORDER BY 3 DESC, 2 DESC

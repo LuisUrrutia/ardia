@@ -1,11 +1,7 @@
 import { devAuthBypass, serverEnv } from "./env";
-import { mintSignedMcpToken, verifySignedMcpToken, type McpTokenPayload } from "./mcp-token";
+import { authorizeTokenHolder, mintSignedMcpToken, verifySignedMcpToken, type McpAuthResult, type McpTokenPayload } from "./mcp-token";
 
-export type { McpTokenPayload };
-
-export type McpAuthResult =
-  | { ok: true; email: string; method: "token" | "session" | "dev-bypass"; expiresAt?: number }
-  | { ok: false; status: 401 | 403; error: string };
+export type { McpAuthResult, McpTokenPayload };
 
 function configuredSecret(): string {
   const secret = serverEnv("MCP_SIGNING_SECRET") ?? serverEnv("HEXCLAVE_SECRET_SERVER_KEY");
@@ -14,10 +10,10 @@ function configuredSecret(): string {
   return "";
 }
 
-export function mintMcpToken(email: string, ttlSeconds: number, nowMs = Date.now()) {
+export function mintMcpToken(email: string, userId: string, ttlSeconds: number, nowMs = Date.now()) {
   const secret = configuredSecret();
   if (!secret) throw new Error("Server signing secret is not configured");
-  return mintSignedMcpToken(email, ttlSeconds, secret, nowMs);
+  return mintSignedMcpToken(email, userId, ttlSeconds, secret, nowMs);
 }
 
 export function verifyMcpToken(rawToken: string, nowMs = Date.now()): McpTokenPayload | null {
@@ -32,7 +28,8 @@ export async function authenticateMcpRequest(request: Request): Promise<McpAuthR
     const token = auth.slice(7).trim();
     const verified = verifyMcpToken(token);
     if (!verified) return { ok: false, status: 401, error: "Invalid or expired admin MCP token" };
-    return { ok: true, email: verified.sub, method: "token", expiresAt: verified.exp * 1000 };
+    const { viewerById } = await import("./auth");
+    return authorizeTokenHolder(verified, viewerById);
   }
   if (devAuthBypass()) {
     return { ok: true, email: "dev-bypass@localhost", method: "dev-bypass" };

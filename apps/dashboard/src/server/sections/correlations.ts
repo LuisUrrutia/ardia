@@ -2,6 +2,7 @@ import {
   COHORT_OUTCOMES,
   CORRELATION_METRICS,
   TIMESERIES_METRICS,
+  alignDailySeries,
   interpretCorrelation,
   metricDef,
   pearson,
@@ -13,8 +14,12 @@ import {
 } from "../../lib/correlations";
 import { windowFor, type RangeKey } from "../../lib/range";
 import { num, query, str } from "../clickhouse";
-import { dayBuckets, fill, floorDay } from "../series";
-import { OTEL_APP_SOURCE, OTEL_DAILY, OTEL_MAC, OTEL_SITE, otelDateSpan, otelDayBucket } from "../sql";
+import { dayBuckets, floorDay } from "../series";
+import { OTEL_APP_SOURCE, OTEL_DAILY, OTEL_MAC, OTEL_SITE, at, otelDateSpan, otelDayBucket, otelLogs } from "../sql";
+
+const MIN_SEGMENT_PAIRS = 10;
+const MIN_SERIES_DAYS = 14;
+const DAY_MS = 86_400_000;
 
 type MetricSql = {
   event: string;
@@ -69,6 +74,7 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
   const xSql = METRIC_SQL[xDef.id];
   const ySql = METRIC_SQL[yDef.id];
   const span = otelDateSpan(w.start);
+  const logs = otelLogs(w.start);
   const seg = segmentExpr(input.segment);
   const sameSample = xSql.event === ySql.event && xSql.agg === "median" && ySql.agg === "median";
 
@@ -77,7 +83,7 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
          ${xSql.expr} AS x,
          ${ySql.expr} AS y,
          ${seg} AS seg
-       FROM telemetry.otel_logs
+       FROM ${logs}
        WHERE Event = '${xSql.event}' AND ${OTEL_APP_SOURCE} AND ${span}
          AND (${xSql.filter}) AND (${ySql.filter})`
     : `SELECT x, y, seg
@@ -89,11 +95,11 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
            any(${seg}) AS seg,
            countIf(Event = '${xSql.event}' AND (${xSql.filter})) AS nx,
            countIf(Event = '${ySql.event}' AND (${ySql.filter})) AS ny
-         FROM telemetry.otel_logs
+         FROM ${logs}
          WHERE Event IN (${[...new Set([xSql.event, ySql.event])].map((e) => `'${e}'`).join(", ")})
            AND ${OTEL_APP_SOURCE} AND ${span} AND DistinctId != ''
          GROUP BY DistinctId
-         HAVING nx > 0 AND (${ySql.agg === "count" ? "1" : "ny > 0"})
+         HAVING (${xSql.agg === "count" ? "1" : "nx > 0"}) AND (${ySql.agg === "count" ? "1" : "ny > 0"}) AND (nx > 0 OR ny > 0)
        )
        WHERE isFinite(x) AND isFinite(y)`;
 
@@ -112,7 +118,7 @@ export async function correlateMetrics(input: { range: RangeKey; x: CorrelationM
     FROM pairs`;
 
   const segSql = `WITH pairs AS (${pairsCte})
-    SELECT seg, count() AS n, corr(x, y) AS r, quantile(0.5)(x) AS mx, quantile(0.5)(y) AS my, quantile(0.9)(y) AS p90y
+    SELECT seg, count() AS n, if(count() >= ${MIN_SEGMENT_PAIRS}, corr(x, y), nan) AS r, quantile(0.5)(x) AS mx, quantile(0.5)(y) AS my, quantile(0.9)(y) AS p90y
     FROM pairs
     GROUP BY seg
     ORDER BY n DESC
@@ -245,6 +251,10 @@ const OUTCOME_SQL: Record<CohortOutcomeId, string> = {
   had_crash: "max(Event = '$exception' AND LogAttributes['source'] = 'native_crash') = 1",
 };
 
+const OUTCOME_FEATURE: Partial<Record<CohortOutcomeId, string>> = { updated: "updated" };
+
+const RETENTION_DAYS: Partial<Record<CohortOutcomeId, number>> = { retained_2d: 2, retained_4d: 4 };
+
 const COHORT_EVENTS = [
   "app_launched",
   "perf_launch",
@@ -268,10 +278,27 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
   const w = windowFor(input.range);
   const outcomeDef = COHORT_OUTCOMES.find((o) => o.id === input.outcome) ?? COHORT_OUTCOMES[0]!;
   const span = otelDateSpan(w.start);
+  const logs = otelLogs(w.start);
   const eventList = COHORT_EVENTS.map((e) => `'${e}'`).join(", ");
 
-  const featureSelects = FEATURES.map((f) => `${f.sql} AS f_${f.key}`).join(",\n        ");
-  const aggSelects = FEATURES.map(
+  const features = FEATURES.filter((f) => f.key !== OUTCOME_FEATURE[outcomeDef.id]);
+  const retentionDays = RETENTION_DAYS[outcomeDef.id];
+  const windowDays = Math.floor((w.end - w.start) / DAY_MS);
+  if (retentionDays !== undefined && windowDays < retentionDays + 3) {
+    return {
+      range: input.range,
+      outcome: outcomeDef,
+      totalUsers: 0,
+      totalOutcome: 0,
+      baselineRate: 0,
+      factors: [],
+      note: `${outcomeDef.label} needs a range of at least ${retentionDays + 3} days so every user has time to come back. Pick 7d or longer.`,
+      sql: "",
+    };
+  }
+  const eligibleSince = retentionDays !== undefined ? ` AND min(Timestamp) <= ${at(w.end - retentionDays * DAY_MS)}` : "";
+  const featureSelects = features.map((f) => `${f.sql} AS f_${f.key}`).join(",\n        ");
+  const aggSelects = features.map(
     (f) => `countIf(f_${f.key} = 1), countIf(f_${f.key} = 1 AND outcome = 1), countIf(f_${f.key} = 0), countIf(f_${f.key} = 0 AND outcome = 1)`,
   ).join(",\n      ");
 
@@ -284,13 +311,13 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
         DistinctId,
         toUInt8(${OUTCOME_SQL[outcomeDef.id]}) AS outcome,
         ${featureSelects}
-      FROM telemetry.otel_logs
+      FROM ${logs}
       WHERE Event IN (${eventList})
         AND (${OTEL_APP_SOURCE} OR ServiceName = 'ardia-cli')
         AND ${span}
         AND DistinctId != ''
       GROUP BY DistinctId
-      HAVING countIf(${OTEL_APP_SOURCE}) > 0
+      HAVING countIf(${OTEL_APP_SOURCE}) > 0${eligibleSince}
     )`;
 
   const [row] = await query(sql, signal);
@@ -298,7 +325,7 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
   const totalOutcome = num(row?.[1]);
   const baselineRate = totalUsers > 0 ? totalOutcome / totalUsers : 0;
 
-  const factors = FEATURES.map((f, idx) => {
+  const factors = features.map((f, idx) => {
     const base = 2 + idx * 4;
     const withCount = num(row?.[base]);
     const withOutcome = num(row?.[base + 1]);
@@ -339,49 +366,51 @@ export async function correlateCohorts(input: { range: RangeKey; outcome: Cohort
     totalOutcome,
     baselineRate,
     factors,
+    note: retentionDays !== undefined ? `Only users first seen at least ${retentionDays} days before the end of the range are counted, so newcomers are not scored as churned.` : null,
     sql: sql.replace(/\s+\n/g, "\n").trim(),
   };
 }
 
 async function fetchTimeSeries(metric: TimeSeriesMetricId, startMs: number, signal?: AbortSignal): Promise<Map<number, number>> {
   const span = otelDateSpan(startMs);
+  const logs = otelLogs(startMs);
   let sql: string;
   switch (metric) {
     case "dau":
-      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
       break;
     case "new_installs":
-      sql = `SELECT ${otelDayBucket} AS d, countIf(LogAttributes['first'] = 'true') FROM telemetry.otel_logs WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, countIf(LogAttributes['first'] = 'true') FROM ${logs} WHERE ${OTEL_DAILY} AND ${span} GROUP BY d`;
       break;
     case "site_visitors":
-      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM telemetry.otel_logs WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM ${logs} WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${span} GROUP BY d`;
       break;
     case "site_mac_visitors":
-      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM telemetry.otel_logs WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${OTEL_MAC} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM ${logs} WHERE Event = '$pageview' AND ${OTEL_SITE} AND ${OTEL_MAC} AND ${span} GROUP BY d`;
       break;
     case "downloads":
-      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM telemetry.otel_logs WHERE Event = 'download_clicked' AND ${OTEL_SITE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, uniq(DistinctId) FROM ${logs} WHERE Event = 'download_clicked' AND ${OTEL_SITE} AND ${span} GROUP BY d`;
       break;
     case "crashes":
-      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE Event = '$exception' AND LogAttributes['source'] = 'native_crash' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = '$exception' AND LogAttributes['source'] = 'native_crash' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "freezes":
-      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE Event = 'app_freeze' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = 'app_freeze' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "unclean_exits":
-      sql = `SELECT ${otelDayBucket} AS d, count() FROM telemetry.otel_logs WHERE Event = 'app_launched' AND LogAttributes['previous_session'] = 'unclean' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = 'app_launched' AND LogAttributes['previous_session'] = 'unclean' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "warm_launch_p50":
-      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['usable_ms'])) FROM telemetry.otel_logs WHERE Event = 'perf_launch' AND LogAttributes['first_of_version'] = 'false' AND LogAttributes['cold'] != 'true' AND toFloat64OrZero(LogAttributes['usable_ms']) > 0 AND toFloat64OrZero(LogAttributes['usable_ms']) < 60000 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['usable_ms'])) FROM ${logs} WHERE Event = 'perf_launch' AND LogAttributes['first_of_version'] = 'false' AND LogAttributes['cold'] != 'true' AND toFloat64OrZero(LogAttributes['usable_ms']) > 0 AND toFloat64OrZero(LogAttributes['usable_ms']) < 60000 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "memory_p50":
-      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['total_mb'])) FROM telemetry.otel_logs WHERE Event = 'perf_memory' AND toFloat64OrZero(LogAttributes['total_mb']) > 0 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['total_mb'])) FROM ${logs} WHERE Event = 'perf_memory' AND toFloat64OrZero(LogAttributes['total_mb']) > 0 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "cpu_p50":
-      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['browser_cpu_pct'])) FROM telemetry.otel_logs WHERE Event = 'perf_memory' AND LogAttributes['browser_cpu_pct'] != '' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['browser_cpu_pct'])) FROM ${logs} WHERE Event = 'perf_memory' AND LogAttributes['browser_cpu_pct'] != '' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "tab_switch_p95":
-      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['j3_total_p95'])) FROM telemetry.otel_logs WHERE Event = 'perf_journeys' AND toFloat64OrZero(LogAttributes['j3_total_p95']) > 0 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, quantile(0.5)(toFloat64OrZero(LogAttributes['j3_total_p95'])) FROM ${logs} WHERE Event = 'perf_journeys' AND toFloat64OrZero(LogAttributes['j3_total_p95']) > 0 AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
   }
   const rows = await query(sql, signal);
@@ -390,40 +419,36 @@ async function fetchTimeSeries(metric: TimeSeriesMetricId, startMs: number, sign
 
 export async function correlateTimeSeries(input: { range: RangeKey; left: TimeSeriesMetricId; right: TimeSeriesMetricId }, signal?: AbortSignal) {
   const w = windowFor(input.range);
-  const start = floorDay(w.step === "hour" ? Math.min(w.start, w.end - 13 * 86_400_000) : w.start);
+  const start = floorDay(Math.min(w.start, w.end - (MIN_SERIES_DAYS - 1) * DAY_MS));
   const days = dayBuckets(start, w.end);
+  const leftDef = tsMetricDef(input.left);
+  const rightDef = tsMetricDef(input.right);
   const [leftMap, rightMap] = await Promise.all([fetchTimeSeries(input.left, start, signal), fetchTimeSeries(input.right, start, signal)]);
-  const leftValues = fill(
-    days,
-    [...leftMap.entries()].map(([d, v]) => [d, v]),
-    1,
-  );
-  const rightValues = fill(
-    days,
-    [...rightMap.entries()].map(([d, v]) => [d, v]),
-    1,
-  );
+  const leftValues = alignDailySeries(days, leftMap, leftDef.unit === "count");
+  const rightValues = alignDailySeries(days, rightMap, rightDef.unit === "count");
   const completeLen = Math.max(0, days.length - 1);
   const lx = leftValues.slice(0, completeLen);
   const rx = rightValues.slice(0, completeLen);
   const lag0 = pearson(lx, rx);
   const lagPlus1 = completeLen > 4 ? pearson(lx.slice(0, -1), rx.slice(1)) : null;
   const lagMinus1 = completeLen > 4 ? pearson(lx.slice(1), rx.slice(0, -1)) : null;
+  const pairedDays = lx.reduce<number>((n, v, i) => (v !== null && rx[i] !== null && rx[i] !== undefined ? n + 1 : n), 0);
 
   return {
     range: input.range,
-    left: tsMetricDef(input.left),
-    right: tsMetricDef(input.right),
+    left: leftDef,
+    right: rightDef,
     days,
+    extendedToDays: start < floorDay(w.start) ? days.length : null,
     leftValues,
     rightValues,
     r: lag0,
     lags: [
-      { lag: -1, label: `${tsMetricDef(input.right).label} leads by 1d`, r: lagMinus1 },
+      { lag: -1, label: `${rightDef.label} leads by 1d`, r: lagMinus1 },
       { lag: 0, label: "Same day", r: lag0 },
-      { lag: 1, label: `${tsMetricDef(input.left).label} leads by 1d`, r: lagPlus1 },
+      { lag: 1, label: `${leftDef.label} leads by 1d`, r: lagPlus1 },
     ],
-    interpretation: interpretCorrelation(lag0, completeLen),
+    interpretation: interpretCorrelation(lag0, pairedDays),
   };
 }
 

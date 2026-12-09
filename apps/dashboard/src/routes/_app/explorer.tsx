@@ -123,8 +123,9 @@ function ExplorerPage() {
     const res = runMutation.data;
     if (!res) return;
     const escape = (v: unknown) => {
-      const s = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      const raw = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+      const s = typeof v === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const header = res.columns.map((c) => escape(c.name)).join(",");
     const body = res.rows.map((r) => r.map(escape).join(",")).join("\n");
@@ -134,7 +135,7 @@ function ExplorerPage() {
     a.href = url;
     a.download = `ardia-query-${Date.now()}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -312,6 +313,12 @@ function ExplorerPage() {
             {runMutation.isError ? (
               <p role="alert" className="rounded-xl border border-[var(--orchid-danger-border)] bg-[var(--orchid-danger-subtle)] px-4 py-3 text-xs text-[var(--orchid-danger)]">
                 {runMutation.error instanceof Error ? runMutation.error.message : String(runMutation.error)}
+              </p>
+            ) : null}
+
+            {explainMutation.isError ? (
+              <p role="alert" className="rounded-xl border border-[var(--orchid-danger-border)] bg-[var(--orchid-danger-subtle)] px-4 py-3 text-xs text-[var(--orchid-danger)]">
+                EXPLAIN failed: {explainMutation.error instanceof Error ? explainMutation.error.message : String(explainMutation.error)}
               </p>
             ) : null}
 

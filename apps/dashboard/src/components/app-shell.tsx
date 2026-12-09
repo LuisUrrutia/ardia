@@ -21,7 +21,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { GithubMark } from "@/components/github-mark";
 import { OrchidKbd, OrchidThemeSwitcher } from "@/components/orchid/primitives";
 import {
@@ -185,11 +185,21 @@ function SignOutButton() {
 
 function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [queryText, setQueryText] = useState("");
+  const [active, setActive] = useState(0);
   const navigate = useNavigate();
   const range = useSearch({ from: "/_app" }).range;
+  const listId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) setQueryText("");
+    if (!open) {
+      setQueryText("");
+      setActive(0);
+      return;
+    }
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    inputRef.current?.focus();
+    return () => previous?.focus();
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -198,56 +208,100 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
     return ALL_NAV.filter((item) => item.label.toLowerCase().includes(q) || item.group.toLowerCase().includes(q) || item.to.toLowerCase().includes(q));
   }, [queryText]);
 
+  const activeIndex = filtered.length ? Math.min(active, filtered.length - 1) : -1;
+
+  useEffect(() => {
+    if (activeIndex < 0) return;
+    document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, listId]);
+
   if (!open) return null;
+
+  const go = (item: NavItem) => {
+    void navigate({ to: item.to, search: range ? { range } : {} });
+    onClose();
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-4 pt-[14vh]" onClick={onClose}>
       <div
         className="orchid-composer w-full max-w-md shadow-[var(--orchid-shadow-lg)]"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+            return;
+          }
+          if (e.key === "Tab") {
+            e.preventDefault();
+            inputRef.current?.focus();
+          }
+        }}
         role="dialog"
+        aria-modal="true"
         aria-label="Quick navigation"
       >
         <div className="orchid-composer-inner overflow-hidden">
           <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
-            <Search className="size-3.5 text-muted-foreground" />
+            <Search className="size-3.5 text-muted-foreground" aria-hidden />
             <input
-              autoFocus
+              ref={inputRef}
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+              aria-label="Jump to page"
               value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
+              onChange={(e) => {
+                setQueryText(e.target.value);
+                setActive(0);
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Escape") onClose();
-                if (e.key === "Enter" && filtered[0]) {
-                  void navigate({ to: filtered[0].to, search: range ? { range } : {} });
-                  onClose();
+                if (e.key === "ArrowDown" && filtered.length) {
+                  e.preventDefault();
+                  setActive((activeIndex + 1) % filtered.length);
+                } else if (e.key === "ArrowUp" && filtered.length) {
+                  e.preventDefault();
+                  setActive((activeIndex - 1 + filtered.length) % filtered.length);
+                } else if (e.key === "Enter" && activeIndex >= 0) {
+                  e.preventDefault();
+                  go(filtered[activeIndex]!);
                 }
               }}
               placeholder="Jump to page..."
               className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
-            <button type="button" onClick={onClose} className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground" aria-label="Close">
+            <button type="button" tabIndex={-1} onClick={onClose} className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground" aria-label="Close">
               <X className="size-3.5" />
             </button>
           </div>
-          <ul className="max-h-72 overflow-y-auto p-1">
-            {filtered.map((item) => (
-              <li key={item.to}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigate({ to: item.to, search: range ? { range } : {} });
-                    onClose();
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors duration-100 hover:bg-surface-subtle"
-                >
-                  <item.icon className="size-3.5 text-muted-foreground" />
-                  <span className="flex-1 text-foreground">{item.label}</span>
-                  <span className="text-[11px] text-muted-foreground">{item.group}</span>
-                </button>
+          <ul id={listId} role="listbox" aria-label="Pages" className="max-h-72 overflow-y-auto p-1">
+            {filtered.map((item, index) => (
+              <li
+                key={item.to}
+                id={`${listId}-${index}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => go(item)}
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors duration-100",
+                  index === activeIndex ? "bg-surface-subtle" : "",
+                )}
+              >
+                <item.icon className="size-3.5 text-muted-foreground" />
+                <span className="flex-1 text-foreground">{item.label}</span>
+                <span className="text-[11px] text-muted-foreground">{item.group}</span>
               </li>
             ))}
-            {!filtered.length ? <li className="px-3 py-6 text-center text-xs text-muted-foreground">No matching views</li> : null}
           </ul>
+          {!filtered.length ? (
+            <p role="status" className="px-3 pb-6 pt-5 text-center text-xs text-muted-foreground">
+              No matching views
+            </p>
+          ) : null}
         </div>
       </div>
     </div>

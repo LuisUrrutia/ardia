@@ -5,7 +5,7 @@ import { isDev, serverEnv } from "./env";
 import { feedbackFileBases } from "./feedback-files";
 import { fixStatus, type FixStatus, type InstallHistory, type Issue } from "./fix-status";
 import { gh, github } from "./github";
-import { OTEL_APP_SOURCE, otelDateSpan } from "./sql";
+import { OTEL_APP_SOURCE, OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
 
 const REPO = "ardia-browser/ardia";
 const ISSUE_TTL_MS = 10 * 60_000;
@@ -14,7 +14,7 @@ const REPORT_CACHE = { freshMs: 60_000, keepMs: 10 * 60_000 };
 
 export const REPORT_ID = /^(FB-[A-Z0-9]{3,16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const RID = `coalesce(nullIf(LogAttributes['feedback_id'], ''), nullIf(LogAttributes['reference'], ''), nullIf(LogAttributes['id'], ''), Uuid)`;
-const FEEDBACK = `Event IN ('feedback_submitted', 'cli_feedback')`;
+const FEEDBACK = `(Event IN ('feedback_submitted', 'cli_feedback') AND ${OTEL_VALID})`;
 
 export type Attachment = { name: string; bytes: number; type: string; url: string };
 
@@ -131,7 +131,7 @@ async function loadReports(where: string, params: QueryParams, full: boolean, si
   const rows = await query(
     `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), toString(Event), DistinctId, ${RID},
        ${full ? "CAST(LogAttributes, 'Map(String, String)')" : `mapApply((k, v) -> (k, if(k IN ('description', 'text'), substring(v, 1, 600), v)), mapFilter((k, v) -> k NOT IN ('diagnostics', '$exception_list'), CAST(LogAttributes, 'Map(String, String)')))`}
-     FROM telemetry.otel_logs FINAL
+     FROM ${otelLogs(0, { final: true })}
      WHERE ${FEEDBACK} AND ${where} AND toDate(Timestamp) <= today()
      ORDER BY Timestamp DESC
      LIMIT ${LIST_LIMIT}`,
@@ -172,7 +172,7 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
   const params = { ids: ids.join(",") };
   const [versions, exceptions] = await Promise.all([
     query(
-      `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM telemetry.otel_logs
+      `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM ${otelLogs(since)}
        WHERE ${OTEL_APP_SOURCE} AND DistinctId IN splitByChar(',', {ids:String}) AND ${otelDateSpan(since)} AND AppVersion != ''
        GROUP BY DistinctId`,
       signal,
@@ -181,8 +181,8 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
     ),
     query(
       `SELECT DistinctId, toUnixTimestamp64Milli(Timestamp), if(LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], toString(AppVersion)), ${EXCEPTION_TYPE}
-       FROM telemetry.otel_logs
-       WHERE Event = '$exception' AND DistinctId IN splitByChar(',', {ids:String}) AND ${otelDateSpan(since - 86_400_000)}
+       FROM ${otelLogs(since - 86_400_000)}
+       WHERE Event = '$exception' AND ${OTEL_VALID} AND DistinctId IN splitByChar(',', {ids:String}) AND ${otelDateSpan(since - 86_400_000)}
        ORDER BY Timestamp
        LIMIT 5000`,
       signal,

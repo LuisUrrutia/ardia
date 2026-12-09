@@ -2,7 +2,7 @@ import type { CohortOutcomeId, CorrelationMetricId, SegmentId } from "../../lib/
 import { windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions } from "../../lib/versions";
 import { num, query, recentQueryStats, str } from "../clickhouse";
-import { OTEL_APP_SOURCE, OTEL_MAC, OTEL_SITE, otelDateSpan } from "../sql";
+import { OTEL_APP_SOURCE, OTEL_MAC, OTEL_SITE, otelDateSpan, otelLogs } from "../sql";
 import { correlateCohorts } from "./correlations";
 import { freezesBySignature } from "./freezes";
 import { funnelsRetention, funnelsSite } from "./funnels";
@@ -50,24 +50,28 @@ async function referrerEfficiency(startMs: number, signal?: AbortSignal): Promis
          argMinIf(toString(ReferringDomain), Timestamp, Event = '$pageview') AS ref,
          max(Event = '$pageview' AND ${OTEL_MAC}) AS mac_view,
          max(Event = 'download_clicked' AND ${OTEL_MAC}) AS downloaded
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(startMs)}
        WHERE Event IN ('$pageview', 'download_clicked') AND ${OTEL_SITE} AND ${otelDateSpan(startMs)} AND DistinctId != ''
        GROUP BY DistinctId
        HAVING mac_view = 1
      )
-     GROUP BY label
+     GROUP BY GROUPING SETS ((label), ())
      HAVING mac_visitors >= 20
      ORDER BY mac_visitors DESC
-     LIMIT 12`,
+     LIMIT 13`,
     signal,
   );
-  const parsed = rows.map((r) => ({
-    referrer: str(r[0]) || "Direct",
-    macVisitors: num(r[1]),
-    downloads: num(r[2]),
-  }));
-  const totalVisitors = parsed.reduce((s, r) => s + r.macVisitors, 0);
-  const totalDownloads = parsed.reduce((s, r) => s + r.downloads, 0);
+  const overall = rows.find((r) => str(r[0]) === "");
+  const parsed = rows
+    .filter((r) => str(r[0]) !== "")
+    .slice(0, 12)
+    .map((r) => ({
+      referrer: str(r[0]),
+      macVisitors: num(r[1]),
+      downloads: num(r[2]),
+    }));
+  const totalVisitors = num(overall?.[1]);
+  const totalDownloads = num(overall?.[2]);
   const avgRate = totalVisitors > 0 ? totalDownloads / totalVisitors : 0;
   return parsed.map((r) => {
     const rate = r.macVisitors > 0 ? r.downloads / r.macVisitors : 0;
@@ -86,7 +90,7 @@ async function tabMemoryScaling(startMs: number, signal?: AbortSignal) {
        quantileIf(0.5)(toFloat64OrZero(LogAttributes['total_mb']), toUInt32OrZero(LogAttributes['tabs']) BETWEEN 1 AND 5),
        quantileIf(0.5)(toFloat64OrZero(LogAttributes['total_mb']), toUInt32OrZero(LogAttributes['tabs']) >= 21),
        count()
-     FROM telemetry.otel_logs
+     FROM ${otelLogs(startMs)}
      WHERE Event = 'perf_memory' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(startMs)}
        AND toFloat64OrZero(LogAttributes['total_mb']) > 0 AND toUInt32OrZero(LogAttributes['tabs']) > 0 AND toUInt32OrZero(LogAttributes['tabs']) <= 500`,
     signal,

@@ -153,7 +153,7 @@ export function interpretCorrelation(r: number | null, n: number): { strength: s
   return { strength: "Weak / independent", direction: "neutral", summary: `Little linear correlation across ${n.toLocaleString("en-US")} samples (r = ${r.toFixed(2)}).` };
 }
 
-export function pearson(xs: number[], ys: number[]): number | null {
+export function pearson(xs: readonly (number | null)[], ys: readonly (number | null)[]): number | null {
   const n = Math.min(xs.length, ys.length);
   if (n < 3) return null;
   let sx = 0;
@@ -165,7 +165,7 @@ export function pearson(xs: number[], ys: number[]): number | null {
   for (let i = 0; i < n; i++) {
     const x = xs[i];
     const y = ys[i];
-    if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x === undefined || y === undefined || x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
     sx += x;
     sy += y;
     sxx += x * x;
@@ -178,6 +178,27 @@ export function pearson(xs: number[], ys: number[]): number | null {
   const den = Math.sqrt((count * sxx - sx * sx) * (count * syy - sy * sy));
   if (!Number.isFinite(den) || den <= 0) return null;
   return Math.max(-1, Math.min(1, num / den));
+}
+
+export function alignDailySeries(days: readonly number[], values: ReadonlyMap<number, number>, missingDayIsZero: boolean): (number | null)[] {
+  let first = Infinity;
+  for (const day of values.keys()) first = Math.min(first, day);
+  return days.map((day) => {
+    const value = values.get(day);
+    if (value !== undefined) return value;
+    return missingDayIsZero && day >= first ? 0 : null;
+  });
+}
+
+const UNIT_SUFFIX: Record<MetricUnit, string> = { count: "", ms: " ms", mb: " MB", pct: "%", hours: " h", minutes: " m", per_s: "/s" };
+
+export function formatSlope(value: number | null | undefined, unit: MetricUnit): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "–";
+  const sign = value >= 0 ? "+" : "−";
+  const abs = Math.abs(value);
+  if (abs >= 10) return `${sign}${formatMetricValue(abs, unit)}`;
+  if (abs === 0) return `+0${UNIT_SUFFIX[unit]}`;
+  return `${sign}${Number(abs.toPrecision(2))}${UNIT_SUFFIX[unit]}`;
 }
 
 export function formatMetricValue(value: number | null | undefined, unit: MetricUnit): string {

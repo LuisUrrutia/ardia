@@ -30,13 +30,24 @@ const FORBIDDEN_KEYWORDS = [
 
 const FORBIDDEN_FUNCTIONS = [
   "url",
-  "remote",
-  "remotesecure",
-  "s3",
-  "s3cluster",
-  "gcs",
-  "azureblobstorage",
+  "urlcluster",
   "file",
+  "filecluster",
+  "input",
+  "dictionary",
+  "oss",
+  "cosn",
+  "timeseriesdata",
+  "timeseriestags",
+  "timeseriesmetrics",
+  "timeseriesselector",
+];
+
+const FORBIDDEN_FUNCTION_FAMILIES = [
+  "remote",
+  "s3",
+  "gcs",
+  "azure",
   "hdfs",
   "hive",
   "mysql",
@@ -46,15 +57,15 @@ const FORBIDDEN_FUNCTIONS = [
   "jdbc",
   "odbc",
   "sqlite",
-  "input",
   "executable",
-  "executablepool",
   "cluster",
-  "clusterallreplicas",
   "iceberg",
   "deltalake",
   "hudi",
-  "dictionary",
+  "paimon",
+  "ytsaurus",
+  "arrowflight",
+  "prometheus",
 ];
 
 export type ValidatedSql =
@@ -73,20 +84,27 @@ function stripCommentsAndStrings(input: string): { unquoted: string; clean: stri
     const next = input[i + 1];
 
     if (quote) {
+      const identifier = quote !== "'";
       clean += ch;
       if (ch === "\\" && next !== undefined) {
         clean += next;
+        if (identifier) unquoted += next;
         i += 2;
         continue;
       }
       if (ch === quote) {
         if (next === quote) {
           clean += next;
+          if (identifier) unquoted += next;
           i += 2;
           continue;
         }
         quote = null;
+        if (identifier) unquoted += " ";
+        i++;
+        continue;
       }
+      if (identifier) unquoted += ch;
       i++;
       continue;
     }
@@ -142,7 +160,7 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   }
 
   for (const kw of FORBIDDEN_KEYWORDS) {
-    const pattern = new RegExp(`\\b${kw}\\b`, "i");
+    const pattern = new RegExp(`\\b${kw}\\b(?!\\s*\\.)`, "i");
     if (pattern.test(unquoted)) {
       if (kw === "FORMAT") return { ok: false, error: "Omit FORMAT clauses; results are returned as structured JSON" };
       if (kw === "SETTINGS") return { ok: false, error: "Inline SETTINGS overrides are not allowed; use tool parameters" };
@@ -150,10 +168,10 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
     }
   }
 
-  for (const fn of FORBIDDEN_FUNCTIONS) {
-    const pattern = new RegExp(`\\b${fn}\\s*\\(`, "i");
-    if (pattern.test(unquoted)) {
-      return { ok: false, error: `Table function ${fn}() is not allowed` };
+  for (const call of unquoted.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    const fn = call[1]!.toLowerCase();
+    if (FORBIDDEN_FUNCTIONS.includes(fn) || FORBIDDEN_FUNCTION_FAMILIES.some((family) => fn.startsWith(family))) {
+      return { ok: false, error: `Table function ${call[1]}() is not allowed` };
     }
   }
 

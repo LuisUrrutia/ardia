@@ -148,7 +148,10 @@ export const mintAdminMcpToken = createServerFn({ method: "POST" })
   }))
   .handler(async ({ data, context }) => {
     const { mintMcpToken } = await import("../server/mcp-auth");
-    return mintMcpToken(context.email, data.ttlDays * 86_400);
+    const { currentUserId } = await import("../server/auth");
+    const userId = await currentUserId();
+    if (!userId) throw new Error("Sign in required");
+    return mintMcpToken(context.email, userId, data.ttlDays * 86_400);
   });
 
 export type ReplayListInput = {

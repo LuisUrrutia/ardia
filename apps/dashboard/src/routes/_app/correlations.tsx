@@ -29,6 +29,7 @@ import {
   CORRELATION_SEGMENTS,
   TIMESERIES_METRICS,
   formatMetricValue,
+  formatSlope,
   type CohortOutcomeId,
   type CorrelationMetricId,
   type CorrelationPreset,
@@ -66,6 +67,23 @@ export const Route = createFileRoute("/_app/correlations")({
 
 const SELECT_CLS =
   "h-8 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40";
+
+function tooltipNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function QueryError({ what, error, onRetry }: { what: string; error: unknown; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--orchid-danger-border)] bg-[var(--orchid-danger-subtle)] px-4 py-3 text-xs text-[var(--orchid-danger)]">
+      <span>
+        Failed to compute {what}: {error instanceof Error ? error.message : String(error)}
+      </span>
+      <OrchidButton tone="ghost" size="xs" onClick={onRetry}>
+        Retry
+      </OrchidButton>
+    </div>
+  );
+}
 
 function strengthColor(r: number | null): string {
   if (r === null) return "text-muted-foreground";
@@ -300,12 +318,8 @@ function ScatterLab({
       </div>
 
       {q.isError ? (
-        <p role="alert" className="rounded-xl border border-[var(--orchid-danger-border)] bg-[var(--orchid-danger-subtle)] px-4 py-3 text-xs text-[var(--orchid-danger)]">
-          Failed to compute correlation: {q.error instanceof Error ? q.error.message : String(q.error)}
-        </p>
-      ) : null}
-
-      {q.isLoading || !data ? (
+        <QueryError what="correlation" error={q.error} onRetry={() => void q.refetch()} />
+      ) : q.isLoading || !data ? (
         <Panel title="Computing correlation…">
           <ChartSkeleton height={320} />
         </Panel>
@@ -325,7 +339,7 @@ function ScatterLab({
             <div className="grid gap-0.5 px-4 py-3">
               <span className="text-[11px] text-muted-foreground">Slope</span>
               <span className="text-xl font-semibold tnum">
-                {data.slope !== null ? `${data.slope >= 0 ? "+" : ""}${formatMetricValue(data.slope, data.y.unit)}` : "–"}
+                {formatSlope(data.slope, data.y.unit)}
               </span>
               <span className="text-[11px] text-muted-foreground">per +1 {data.x.shortLabel.toLowerCase()}</span>
             </div>
@@ -535,10 +549,14 @@ function CohortsLab({
 
       <Panel
         title={data ? `Predictors of: ${data.outcome.label}` : "Computing cohort lift…"}
-        description={data?.outcome.description ?? "Evaluating 12 product behaviors against the target outcome."}
+        description={data ? [data.outcome.description, data.note].filter(Boolean).join(". ") : "Evaluating product behaviors against the target outcome."}
       >
-        {q.isLoading || !data ? (
+        {q.isError ? (
+          <QueryError what="cohort lift" error={q.error} onRetry={() => void q.refetch()} />
+        ) : q.isLoading || !data ? (
           <TableSkeleton rows={10} columns={6} />
+        ) : data.note && !data.factors.length ? (
+          <p className="text-xs text-muted-foreground">{data.note}</p>
         ) : (
           <div className="grid gap-4">
             <DataTable
@@ -634,8 +652,8 @@ function TimeSeriesLab({
     () =>
       (data?.days ?? []).map((t, i) => ({
         t,
-        left: data?.leftValues[i] ?? 0,
-        right: data?.rightValues[i] ?? 0,
+        left: data?.leftValues[i] ?? null,
+        right: data?.rightValues[i] ?? null,
       })),
     [data],
   );
@@ -668,7 +686,9 @@ function TimeSeriesLab({
         </label>
       </div>
 
-      {q.isLoading || !data ? (
+      {q.isError ? (
+        <QueryError what="cross-correlation" error={q.error} onRetry={() => void q.refetch()} />
+      ) : q.isLoading || !data ? (
         <Panel title="Computing cross-correlation…">
           <ChartSkeleton height={320} />
         </Panel>
@@ -683,7 +703,10 @@ function TimeSeriesLab({
             ))}
           </div>
 
-          <Panel title={`${data.left.label} vs ${data.right.label}`} description={data.interpretation.summary}>
+          <Panel
+            title={`${data.left.label} vs ${data.right.label}`}
+            description={data.extendedToDays ? `${data.interpretation.summary} Widened to the last ${data.extendedToDays} days so there are enough daily points.` : data.interpretation.summary}
+          >
             <div className="h-[340px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={rows} margin={{ top: 12, right: 16, bottom: 8, left: 8 }}>
@@ -699,11 +722,11 @@ function TimeSeriesLab({
                           <div className="text-[11px] text-muted-foreground">{formatBucket(Number(label), "day")}</div>
                           <div className="flex items-center justify-between gap-4">
                             <span className="text-[var(--chart-1)]">{data.left.label}</span>
-                            <span className="font-semibold text-foreground">{formatMetricValue(Number(payload[0]?.value ?? 0), data.left.unit)}</span>
+                            <span className="font-semibold text-foreground">{formatMetricValue(tooltipNumber(payload[0]?.value), data.left.unit)}</span>
                           </div>
                           <div className="flex items-center justify-between gap-4">
                             <span className="text-[var(--chart-2)]">{data.right.label}</span>
-                            <span className="font-semibold text-foreground">{formatMetricValue(Number(payload[1]?.value ?? 0), data.right.unit)}</span>
+                            <span className="font-semibold text-foreground">{formatMetricValue(tooltipNumber(payload[1]?.value), data.right.unit)}</span>
                           </div>
                         </div>
                       );

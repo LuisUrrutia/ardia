@@ -1,7 +1,7 @@
 import { windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions, isNightly } from "../../lib/versions";
 import { num, query, str } from "../clickhouse";
-import { OTEL_APP_SOURCE, otelDateSpan } from "../sql";
+import { OTEL_APP_SOURCE, otelDateSpan, otelLogs } from "../sql";
 
 export const LAUNCH_KIND = `multiIf(LogAttributes['first_of_version'] = 'true' AND LogAttributes['cold'] = 'true', 'first-cold', LogAttributes['first_of_version'] = 'true', 'first', LogAttributes['cold'] = 'true', 'cold', 'warm')`;
 export const PROFILES = `multiIf(toUInt32OrZero(LogAttributes['profiles']) <= 3, LogAttributes['profiles'], toUInt32OrZero(LogAttributes['profiles']) <= 5, '4–5', toUInt32OrZero(LogAttributes['profiles']) <= 9, '6–9', '10+')`;
@@ -26,7 +26,7 @@ export async function performanceAll(range: RangeKey, signal?: AbortSignal) {
            [('memory', ${TABS}, toFloat64OrZero(LogAttributes['total_mb'])), ('memory', 'all', toFloat64OrZero(LogAttributes['total_mb']))]
          )) AS t,
          t.1 AS metric, t.2 AS grp, t.3 AS x
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE Event IN ('perf_launch', 'perf_omnibox', 'profile_switched', 'perf_memory') AND ${otelDateSpan(w.start)} AND ${OTEL_APP_SOURCE}
          AND (Event != 'perf_launch' OR (LogAttributes['first_of_version'] IN ('true', 'false') AND ${launchMs} > 0 AND ${launchMs} < 600000))
          AND (Event != 'perf_memory' OR toFloat64OrZero(LogAttributes['total_mb']) > 0)

@@ -1,9 +1,12 @@
 import { serverEnv } from "./env";
 import { paramSearch } from "./query-params";
+import { createSlots } from "./query-slots";
 
 const FRESH_MS = 5 * 60_000;
 const KEEP_MS = 6 * 60 * 60_000;
-const MAX_IN_FLIGHT = 6;
+const MAX_IN_FLIGHT = 2;
+const MAX_ADMIN_IN_FLIGHT = 1;
+const MAX_ADMIN_QUEUED = 8;
 const MAX_CACHE_ENTRIES = 400;
 const MAX_CACHE_BYTES = 96 * 1024 * 1024;
 const MAX_RECENT_QUERIES = 60;
@@ -72,6 +75,7 @@ const inFlight = new Map<string, Job>();
 const queue: Job[] = [];
 const recentLog: QueryTelemetryRecord[] = [];
 let running = 0;
+const adminSlots = createSlots(MAX_ADMIN_IN_FLIGHT, MAX_ADMIN_QUEUED, "Too many admin queries are waiting on ClickHouse; try again in a moment.");
 
 function recordTelemetry(entry: QueryTelemetryRecord) {
   recentLog.unshift(entry);
@@ -86,6 +90,8 @@ export function recentQueryStats() {
     cacheMisses,
     inFlight: running,
     queued: queue.length,
+    adminInFlight: adminSlots.running(),
+    adminQueued: adminSlots.waiting(),
     recent: [...recentLog],
   };
 }
@@ -186,16 +192,21 @@ export async function queryWithMeta(
 ): Promise<QueryMetaResult> {
   const timeoutSec = Math.min(30, Math.max(2, Math.floor(options.timeoutSeconds ?? 20)));
   const maxRows = Math.min(10_000, Math.max(1, Math.floor(options.maxResultRows ?? 5_000)));
-  return executeRaw(sql, options.params ?? {}, options.signal, {
-    timeoutMs: (timeoutSec + 5) * 1000,
-    settings: {
-      readonly: "2",
-      max_execution_time: String(timeoutSec),
-      max_result_rows: String(maxRows),
-      result_overflow_mode: "break",
-    },
-    source: options.source ?? "workbench",
-  });
+  const release = await adminSlots.acquire(options.signal);
+  try {
+    return await executeRaw(sql, options.params ?? {}, options.signal, {
+      timeoutMs: (timeoutSec + 5) * 1000,
+      settings: {
+        readonly: "2",
+        max_execution_time: String(timeoutSec),
+        max_result_rows: String(maxRows),
+        result_overflow_mode: "break",
+      },
+      source: options.source ?? "workbench",
+    });
+  } finally {
+    release();
+  }
 }
 
 async function execute(job: Job): Promise<Rows> {

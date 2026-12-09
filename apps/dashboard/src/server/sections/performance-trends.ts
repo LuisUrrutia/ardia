@@ -2,7 +2,7 @@ import type { PerformanceTrend, TrendFamily, TrendSeries } from "../../lib/perfo
 import { windowFor, type RangeKey } from "../../lib/range";
 import { UTC } from "../../lib/zone";
 import { num, query, str } from "../clickhouse";
-import { OTEL_APP_SOURCE, otelBucket, otelDateSpan } from "../sql";
+import { OTEL_APP_SOURCE, otelBucket, otelDateSpan, otelLogs } from "../sql";
 import { LAUNCH_KIND, PROFILES, TABS } from "./performance";
 
 const LAUNCH_MS = "toFloat64OrZero(LogAttributes['usable_ms'])";
@@ -39,7 +39,7 @@ export async function performanceTrend(range: RangeKey, family: TrendFamily, sig
     `SELECT b, t.1 AS grp, count(), quantiles(0.5, 0.9, 0.99)(t.2)
      FROM (
        SELECT ${otelBucket(w)} AS b, arrayJoin(${f.pairs}) AS t
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE Event = '${f.event}' AND ${otelDateSpan(w.start)} AND ${OTEL_APP_SOURCE} AND ${f.where}
      )
      GROUP BY b, grp`,

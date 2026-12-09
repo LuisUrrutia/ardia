@@ -12,6 +12,7 @@ import {
   otelDateSpan,
   otelIsCurrent,
   otelIsPrevious,
+  otelLogs,
 } from "../sql";
 import { fill, windowInfo } from "../series";
 
@@ -60,7 +61,7 @@ export async function siteTraffic(range: RangeKey, signal?: AbortSignal, zone = 
        uniqIf(DistinctId, ${cur}), countIf(${cur}), uniqIf(DistinctId, ${OTEL_MAC} AND ${cur}),
        uniqIf(DistinctId, ${cur}), countIf(${cur}), uniqIf(SessionId, ${cur}), uniqIf(DistinctId, ${OTEL_MAC} AND ${cur}), uniqIf(DistinctId, ${OTEL_PHONE} AND ${cur}),
        uniqIf(DistinctId, ${prev}), countIf(${prev}), uniqIf(SessionId, ${prev}), uniqIf(DistinctId, ${OTEL_MAC} AND ${prev}), uniqIf(DistinctId, ${OTEL_PHONE} AND ${prev})
-     FROM telemetry.otel_logs
+     FROM ${otelLogs(compareStart(w))}
      WHERE Event = '$pageview' AND ${otelDateSpan(compareStart(w))} AND ${OTEL_SITE}
      GROUP BY GROUPING SETS ((b), ())`,
     signal,
@@ -97,7 +98,7 @@ export async function siteBreakdowns(range: RangeKey, signal?: AbortSignal, zone
            ('language', LogAttributes['$browser_language_prefix'])
          ]) AS pair,
          pair.1 AS dim, pair.2 AS key
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE Event = '$pageview' AND ${otelDateSpan(w.start)} AND ${OTEL_SITE}
      )
      GROUP BY dim, key
@@ -150,15 +151,15 @@ export async function siteClicks(range: RangeKey, signal?: AbortSignal, zone = U
     `SELECT kind, key, countIf(${cur}) AS n, uniqIf(DistinctId, ${cur}) AS people, countIf(${prev}), uniqIf(DistinctId, ${prev})
      FROM (
        SELECT DistinctId, Timestamp, 'event' AS kind, toString(Event) AS key
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(compareStart(w))}
        WHERE Event IN (${events}) AND ${span} AND ${OTEL_SITE}
        UNION ALL
        SELECT DistinctId, Timestamp, 'location' AS kind, LogAttributes['location'] AS key
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(compareStart(w))}
        WHERE Event = 'download_clicked' AND ${span} AND ${OTEL_SITE}
        UNION ALL
        SELECT DistinctId, Timestamp, 'platform' AS kind, concat(if(LogAttributes['platform'] = '', 'mac', LogAttributes['platform']), if(LogAttributes['arch'] = '', '', concat(' ', LogAttributes['arch']))) AS key
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(compareStart(w))}
        WHERE Event = 'download_clicked' AND ${span} AND ${OTEL_SITE}
      )
      GROUP BY kind, key
@@ -198,7 +199,7 @@ export async function siteFriction(range: RangeKey, signal?: AbortSignal, zone =
     query(
       `WITH tracked AS (
          SELECT SessionId AS session_id, groupArray(toUnixTimestamp64Milli(Timestamp)) AS ts
-         FROM telemetry.otel_logs
+         FROM ${otelLogs(compareStart(w))}
          WHERE Event IN (${CLICK_SITE_EVENTS}) AND ${from} AND ${OTEL_SITE} AND SessionId != ''
          GROUP BY SessionId
        )
@@ -207,7 +208,7 @@ export async function siteFriction(range: RangeKey, signal?: AbortSignal, zone =
          countIf(${explained} AND ${cur}),
          countIf(${real} AND ${prev}), uniqIf(DistinctId, ${real} AND ${prev}),
          max(${ms}), argMaxIf(f.SessionId, Timestamp, ${real} AND f.SessionId != '')
-       FROM telemetry.otel_logs AS f
+       FROM ${otelLogs(compareStart(w))} AS f
        LEFT JOIN tracked AS t ON t.session_id = f.SessionId
        WHERE Event IN ('$rageclick', '$dead_click', '$dead_swipe') AND ${from} AND ${OTEL_SITE}
        GROUP BY GROUPING SETS ((kind, text, path), (b), ())`,
@@ -215,7 +216,7 @@ export async function siteFriction(range: RangeKey, signal?: AbortSignal, zone =
     ),
     query(
       `SELECT toString(Pathname) AS path, ${otelBucket(w)} AS b, uniqIf(DistinctId, ${cur}), uniqIf(DistinctId, ${prev})
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(compareStart(w))}
        WHERE Event = '$pageview' AND ${from} AND ${OTEL_SITE}
        GROUP BY GROUPING SETS ((path), (b), ())`,
       signal,
@@ -310,7 +311,7 @@ async function flagExperiment(spec: ExperimentSpec, range: RangeKey, signal?: Ab
          minIf(Timestamp, ${exposure}) AS exposed_at,
          countIf(${spec.goal}) > 0 AND maxIf(Timestamp, ${spec.goal}) >= exposed_at AS reached_goal,
          countIf(${spec.secondary}) > 0 AND maxIf(Timestamp, ${spec.secondary}) >= exposed_at AS reached_secondary
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE (${exposure} OR ${spec.goal}) AND ${otelDateSpan(w.start)} AND ${OTEL_SITE}
        GROUP BY DistinctId
        HAVING countIf(${exposure}) > 0
@@ -339,7 +340,7 @@ export async function siteVitals(range: RangeKey, signal?: AbortSignal, zone = U
     `quantileIf(0.75)(toFloat64OrZero(LogAttributes['$web_vitals_${m}_value']), LogAttributes['$web_vitals_${m}_value'] != ''), countIf(LogAttributes['$web_vitals_${m}_value'] != '')`;
   const rows = await query(
     `SELECT ${["LCP", "INP", "CLS", "FCP"].map(metric).join(", ")}
-     FROM telemetry.otel_logs WHERE Event = '$web_vitals' AND ${otelDateSpan(w.start)} AND ${OTEL_SITE}`,
+     FROM ${otelLogs(w.start)} WHERE Event = '$web_vitals' AND ${otelDateSpan(w.start)} AND ${OTEL_SITE}`,
     signal,
   );
   const v = (rows[0] ?? []).map(num);

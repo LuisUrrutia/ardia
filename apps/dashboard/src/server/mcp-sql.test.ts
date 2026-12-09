@@ -31,6 +31,7 @@ test("blocks multi-statement smuggling, mutations, comments hiding DDL, and exte
     "INSERT INTO sandbox.x VALUES (1)",
     "ALTER TABLE telemetry.otel_logs DELETE WHERE 1",
     "SYSTEM RELOAD DICTIONARIES",
+    "SELECT 1 FROM telemetry.otel_logs UNION ALL SYSTEM FLUSH LOGS",
     "SELECT * FROM url('http://169.254.169.254/latest/meta-data/', 'RawBLOB')",
     "SELECT * FROM remote('internal:9000', telemetry.otel_logs)",
     "SELECT * FROM file('/etc/passwd', 'LineAsString')",
@@ -49,4 +50,37 @@ test("blocks multi-statement smuggling, mutations, comments hiding DDL, and exte
 test("allows semicolons and keywords inside string literals", () => {
   const res = validateReadOnlySql("SELECT count() FROM telemetry.otel_logs WHERE Event = 'drop;delete' AND toDate(Timestamp) = today()");
   assert.equal(res.ok, true);
+});
+
+test("blocks external table functions hidden behind quoted identifiers or cluster and engine variants", () => {
+  const blocked = [
+    `SELECT * FROM "url"('http://169.254.169.254/', 'RawBLOB')`,
+    "SELECT * FROM `remote`('internal:9000', telemetry.otel_logs)",
+    "SELECT * FROM remoteSecure('internal:9440', telemetry.otel_logs)",
+    "SELECT * FROM urlCluster('default', 'http://example.com/x')",
+    "SELECT * FROM s3Cluster('default', 'https://example.com/a.parquet')",
+    "SELECT * FROM icebergS3('https://example.com/t')",
+    "SELECT * FROM azureBlobStorageCluster('default', 'c', 'p')",
+    "SELECT * FROM fileCluster('default', '/etc/passwd')",
+    "SELECT * FROM clusterAllReplicas('default', telemetry.otel_logs)",
+    "SELECT * FROM postgresql('db:5432', 'x', 'y', 'u', 'p')",
+    "SELECT `format` FROM telemetry.otel_logs",
+  ];
+  for (const sql of blocked) {
+    assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);
+  }
+});
+
+test("keeps everyday analysis functions and quoted column names usable", () => {
+  const allowed = [
+    "SELECT URLHostName(LogAttributes['url']) AS host, count() FROM telemetry.otel_logs WHERE toDate(Timestamp) = today() GROUP BY host",
+    "SELECT formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active",
+    'SELECT "Event", count() FROM telemetry.otel_logs WHERE toDate(Timestamp) = today() GROUP BY "Event"',
+    "SELECT replaceAll(ServiceName, '-', '_') FROM telemetry.otel_logs WHERE toDate(Timestamp) = today() LIMIT 1",
+    "SELECT * FROM numbers(10)",
+    "SELECT name, type FROM system.columns WHERE database = 'telemetry'",
+  ];
+  for (const sql of allowed) {
+    assert.equal(validateReadOnlySql(sql).ok, true, `Expected allowed: ${sql}`);
+  }
 });

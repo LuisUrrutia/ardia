@@ -3,7 +3,7 @@ import { NULL_VALUE, OTHER_VALUE, SETTINGS_SINCE, TINT_KEY, TINT_SWITCH_KEY } fr
 import { compareVersions, isNightly } from "../../lib/versions";
 import { num, query, str } from "../clickhouse";
 import { dayBuckets } from "../series";
-import { OTEL_APP_SOURCE, otelDateSpan, otelDayBucket } from "../sql";
+import { OTEL_APP_SOURCE, otelDateSpan, otelDayBucket, otelLogs } from "../sql";
 
 const TOP_VALUES = 5;
 const DAY = 86_400_000;
@@ -14,6 +14,7 @@ const VERSION = `if(AppVersion = '', 'unknown', toString(AppVersion))`;
 const SETTING_NAME = "match(name, '^(setting|default)_.')";
 const encoded = (prefix: "setting" | "default") => `if(anyIf(value, startsWith(name, '${prefix}_')) AS raw_${prefix} IN ('', '${NULL_VALUE}'), '${NULL_VALUE}', raw_${prefix})`;
 const ENTRY = `replaceRegexpOne(name, '^(setting|default)_', '') AS k, ${encoded("setting")} AS val, ${encoded("default")} AS dflt`;
+const SPILL = "max_bytes_before_external_group_by = 100000000, max_threads = 2";
 const WEEK_BUCKET = "toUnixTimestamp(toDateTime(toMonday(Timestamp), 'UTC')) * 1000";
 const TINT = `argMax((LogAttributes['setting_${TINT_KEY}'], LogAttributes['setting_${TINT_SWITCH_KEY}']), Timestamp)`;
 const AMOUNT = "toFloat64OrNull(tint.1)";
@@ -22,44 +23,52 @@ const TINT_ON = "tint.2 = 'true'";
 export function settingsSql(start: number) {
   const scope = `${SNAPSHOT} AND ${otelDateSpan(start)}`;
   return {
-    latest: `SELECT k, v, val, dflt, count(), countIf(latest)
+    latest: `WITH newest_per_version AS (
+         SELECT DistinctId AS id, ${VERSION} AS v, max(Timestamp) AS t
+         FROM ${otelLogs(start)}
+         WHERE ${scope}
+         GROUP BY id, v
+       ),
+       newest AS (SELECT id, max(t) AS t FROM newest_per_version GROUP BY id)
+       SELECT k, v, val, dflt, count(), countIf(latest)
        FROM (
          SELECT id, v, latest, ${ENTRY}
          FROM (
-           SELECT id, v, t = max(t) OVER (PARTITION BY id) AS latest, mapKeys(p) AS names, mapValues(p) AS values
-           FROM (
-             SELECT DistinctId AS id, ${VERSION} AS v, argMax(LogAttributes, Timestamp) AS p, max(Timestamp) AS t
-             FROM telemetry.otel_logs
-             WHERE ${scope}
-             GROUP BY id, v
-           )
+           SELECT DistinctId AS id, ${VERSION} AS v, (DistinctId, Timestamp) IN (SELECT id, t FROM newest) AS latest,
+             mapKeys(LogAttributes) AS names, mapValues(LogAttributes) AS values
+           FROM ${otelLogs(start)}
+           WHERE ${scope} AND (DistinctId, ${VERSION}, Timestamp) IN (SELECT id, v, t FROM newest_per_version)
          )
          ARRAY JOIN names AS name, values AS value
          WHERE ${SETTING_NAME}
          GROUP BY id, v, latest, k
        )
-       GROUP BY k, v, val, dflt`,
-    daily: `SELECT day, k, val, val = dflt AS on_default, count()
+       GROUP BY k, v, val, dflt
+       SETTINGS ${SPILL}`,
+    daily: `WITH newest_per_day AS (
+         SELECT ${otelDayBucket} AS day, DistinctId AS id, max(Timestamp) AS t
+         FROM ${otelLogs(start)}
+         WHERE ${scope}
+         GROUP BY day, id
+       )
+       SELECT day, k, val, val = dflt AS on_default, count()
        FROM (
          SELECT day, id, ${ENTRY}
          FROM (
-           SELECT day, id, mapKeys(p) AS names, mapValues(p) AS values
-           FROM (
-             SELECT ${otelDayBucket} AS day, DistinctId AS id, argMax(LogAttributes, Timestamp) AS p
-             FROM telemetry.otel_logs
-             WHERE ${scope}
-             GROUP BY day, id
-           )
+           SELECT ${otelDayBucket} AS day, DistinctId AS id, mapKeys(LogAttributes) AS names, mapValues(LogAttributes) AS values
+           FROM ${otelLogs(start)}
+           WHERE ${scope} AND (${otelDayBucket}, DistinctId, Timestamp) IN (SELECT day, id, t FROM newest_per_day)
          )
          ARRAY JOIN names AS name, values AS value
          WHERE ${SETTING_NAME}
          GROUP BY day, id, k
        )
-       GROUP BY day, k, val, on_default`,
+       GROUP BY day, k, val, on_default
+       SETTINGS ${SPILL}`,
     tint: `SELECT toUInt64(0) AS week, ${AMOUNT} AS amount, count()
        FROM (
          SELECT DistinctId AS id, ${TINT} AS tint
-         FROM telemetry.otel_logs
+         FROM ${otelLogs(start)}
          WHERE ${scope}
          GROUP BY id
        )
@@ -69,7 +78,7 @@ export function settingsSql(start: number) {
        SELECT week, ${AMOUNT} AS amount, count()
        FROM (
          SELECT toUInt64(${WEEK_BUCKET}) AS week, DistinctId AS id, ${TINT} AS tint
-         FROM telemetry.otel_logs
+         FROM ${otelLogs(start)}
          WHERE ${scope}
          GROUP BY week, id
        )

@@ -2,7 +2,7 @@ import { identityOf } from "../lib/identity";
 import { THRESHOLDS } from "../lib/thresholds";
 import { compareVersions, isNightly } from "../lib/versions";
 import { num, query, str } from "./clickhouse";
-import { OTEL_APP_SOURCE, otelRecentDays } from "./sql";
+import { OTEL_APP_SOURCE, otelLogs, otelRecentDays } from "./sql";
 
 export type Channel = "stable" | "nightly";
 
@@ -51,7 +51,7 @@ const FIRST_COLD_LAUNCH = "(LogAttributes['first_of_version'] = 'false' AND LogA
 const STORE_WRITE = "toFloat64OrZero(if(LogAttributes['write_p95_ms'] != '', LogAttributes['write_p95_ms'], LogAttributes['write_ms_p95']))";
 const VERSION = `if(Event = '$exception' AND LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], toString(AppVersion))`;
 
-const SAMPLES = `
+const samples = () => `
   SELECT v, DistinctId AS distinct_id, t.1 AS metric, t.2 AS x
   FROM (
     SELECT ${VERSION} AS v, DistinctId,
@@ -66,7 +66,7 @@ const SAMPLES = `
         Event = 'page_process_gone', [('gone', 1.)],
         [('none', 0.)]
       )) AS t
-    FROM telemetry.otel_logs
+    FROM ${otelLogs(Date.now() - LOOKBACK_DAYS * 86_400_000)}
     WHERE ${OTEL_APP_SOURCE} AND ${otelRecentDays(LOOKBACK_DAYS)}
       AND Event IN ('perf_journeys', 'perf_launch', 'perf_memory', 'telemetry_local_store', 'app_launched', '$exception', 'page_process_gone')
       AND (AppVersion IN ({latest:String}, {previous:String}) OR (Event = '$exception' AND LogAttributes['crashed_version'] IN ({latest:String}, {previous:String})))
@@ -94,7 +94,7 @@ export type RegressionRow = {
 export async function versionsOn(channel: Channel, signal?: AbortSignal) {
   const rows = await query(
     `SELECT toString(AppVersion) AS v, uniq(DistinctId), countIf(Event = 'app_launched'), max(toUnixTimestamp64Milli(Timestamp))
-     FROM telemetry.otel_logs
+     FROM ${otelLogs(Date.now() - LOOKBACK_DAYS * 86_400_000)}
      WHERE ${OTEL_APP_SOURCE} AND ${otelRecentDays(LOOKBACK_DAYS)} AND AppVersion != ''
        AND Event IN ('app_launched', 'perf_memory', 'perf_launch', 'usage_counts')
      GROUP BY v`,
@@ -116,8 +116,8 @@ export async function getRegressions(input: { channel: Channel; latest?: string;
 
   const params = { latest, previous };
   const [byVersion, byPerson] = await Promise.all([
-    query(`SELECT v, metric, count(), quantiles(0.5, 0.95)(x), uniq(distinct_id) FROM (${SAMPLES}) GROUP BY v, metric`, signal, undefined, params),
-    query(`SELECT metric, distinct_id, count(), quantiles(0.5, 0.95)(x) FROM (${SAMPLES}) WHERE v = {latest:String} GROUP BY metric, distinct_id`, signal, undefined, params),
+    query(`SELECT v, metric, count(), quantiles(0.5, 0.95)(x), uniq(distinct_id) FROM (${samples()}) GROUP BY v, metric`, signal, undefined, params),
+    query(`SELECT metric, distinct_id, count(), quantiles(0.5, 0.95)(x) FROM (${samples()}) WHERE v = {latest:String} GROUP BY metric, distinct_id`, signal, undefined, params),
   ]);
 
   const cell = (v: string, metric: string) => {

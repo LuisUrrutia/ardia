@@ -1,7 +1,7 @@
 import { DATA_START_MS, windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions } from "../../lib/versions";
 import { num, query, str } from "../clickhouse";
-import { APP_EVENTS_SQL, OTEL_APP_SOURCE, at, otelDateSpan } from "../sql";
+import { APP_EVENTS_SQL, OTEL_APP_SOURCE, at, otelDateSpan, otelLogs } from "../sql";
 import { healthVersionRows } from "./health-rows";
 
 const FRAMES = `arrayReverse(JSONExtractArrayRaw(LogAttributes['$exception_list'], 1, 'stacktrace', 'frames'))`;
@@ -20,11 +20,11 @@ export async function healthVersions(range: RangeKey, signal?: AbortSignal) {
       `SELECT v, uniq(DistinctId), countIf(launched), countIf(unclean), uniqIf(DistinctId, unclean)
        FROM (
          SELECT ${version}, DistinctId, false AS launched, false AS unclean
-         FROM telemetry.otel_logs
+         FROM ${otelLogs(w.start)}
          WHERE Event IN (${APP_EVENTS_SQL}) AND Event != 'app_launched' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(w.start)}
          UNION ALL
          SELECT ${version}, DistinctId, LogAttributes['previous_session'] IN ('clean', 'unclean') AS launched, LogAttributes['previous_session'] = 'unclean' AS unclean
-         FROM telemetry.otel_logs
+         FROM ${otelLogs(w.start)}
          WHERE Event = 'app_launched' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(w.start)}
        )
        GROUP BY GROUPING SETS ((v), ())`,
@@ -38,7 +38,7 @@ export async function healthVersions(range: RangeKey, signal?: AbortSignal) {
          any(LogAttributes['crash_signal']), any(${VALUE}),
          any(arraySlice(arrayMap(${FRAME_FULL}, ${FRAMES}), 1, 6)), any(arraySlice(arrayMap(${FRAME_FULL}, ${OWN_FRAMES}), 1, 6)),
          groupUniqArrayIf(12)(DistinctId, Timestamp >= ${at(w.start)})
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(DATA_START_MS)}
        WHERE Event = '$exception' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(DATA_START_MS)} AND ${MECHANISM} != 'helper_crash'
        GROUP BY v, native, type, signature`,
       signal,

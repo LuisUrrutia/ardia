@@ -11,6 +11,7 @@ import {
   OTEL_ARDIA_VERSION,
   OTEL_DAILY,
   OTEL_FIRST,
+  OTEL_VALID,
   POSTHOG_CUTOFF_MS,
   bucket,
   compareStart,
@@ -23,6 +24,7 @@ import {
   otelIsPrevious,
   prop,
   since,
+  otelLogs,
 } from "../sql";
 import { dayBuckets, fill, floorDay, windowInfo } from "../series";
 
@@ -36,7 +38,7 @@ export type CheckRow = { day: number; version: string; checks: number; first: nu
 export async function dailyRows(signal?: AbortSignal): Promise<DailyRow[]> {
   const rows = await query(
     `SELECT ${otelDayBucket} AS d, pair.1 AS dim, pair.2 AS key, count(), countIf(LogAttributes['first'] = 'true'), countIf(LogAttributes['weekly'] = 'true'), countIf(LogAttributes['monthly'] = 'true')
-     FROM telemetry.otel_logs
+     FROM telemetry.otel_logs FINAL
      ARRAY JOIN [('all', ''), ('version', AppVersion), ('channel', LogAttributes['channel']), ('os', LogAttributes['os_major']), ('arch', LogAttributes['arch'])] AS pair
      WHERE ${OTEL_DAILY} AND ${otelDateSpan(DAILY_COUNT_START_MS)}
      GROUP BY d, dim, key`,
@@ -48,8 +50,8 @@ export async function dailyRows(signal?: AbortSignal): Promise<DailyRow[]> {
 export async function checkRows(signal?: AbortSignal): Promise<CheckRow[]> {
   const rows = await query(
     `SELECT ${otelDayBucket} AS d, Version AS v, count(), countIf(${OTEL_FIRST})
-     FROM telemetry.otel_logs
-     WHERE Event = 'update_check' AND ${otelDateSpan(DATA_START_MS)} AND ${OTEL_ARDIA_VERSION}
+     FROM ${otelLogs(DATA_START_MS)}
+     WHERE Event = 'update_check' AND ${OTEL_VALID} AND ${otelDateSpan(DATA_START_MS)} AND ${OTEL_ARDIA_VERSION}
      GROUP BY d, v`,
     signal,
   );

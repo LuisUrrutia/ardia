@@ -1,6 +1,6 @@
 import { num, query, str } from "../clickhouse";
 import { frameNames } from "../frame-symbols";
-import { OTEL_APP_SOURCE, otelRecentDays } from "../sql";
+import { OTEL_APP_SOURCE, otelRecentDays, otelLogs } from "../sql";
 import { topOwnFrames } from "../../lib/freeze-frames";
 import { frameLabel, frameName } from "../../lib/native-frames";
 
@@ -28,7 +28,7 @@ export async function freezesBySignature(signal?: AbortSignal) {
        max(toString(AppVersion)) AS latest_version,
        argMax(LogAttributes['freeze_frames'], Timestamp) AS frames,
        argMax(LogAttributes['freeze_images'], Timestamp) AS images
-     FROM telemetry.otel_logs
+     FROM ${otelLogs(Date.now() - 7 * 86_400_000)}
      WHERE Event = 'app_freeze' AND ${otelRecentDays(7)} AND ${OTEL_APP_SOURCE} AND LogAttributes['signature'] != ''
      GROUP BY signature
      ORDER BY people DESC, frozen_ms DESC

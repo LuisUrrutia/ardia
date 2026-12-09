@@ -5,10 +5,10 @@ import { frameNames } from "../frame-symbols";
 import { frameName } from "../../lib/native-frames";
 import { frameLines, framesOf } from "./error-frames";
 import { classifyNoise } from "../noise";
-import { OTEL_APP_SOURCE, OTEL_SITE, otelDateSpan } from "../sql";
+import { OTEL_APP_SOURCE, OTEL_SITE, otelDateSpan, otelLogs } from "../sql";
 import { windowInfo } from "../series";
 
-const CLI = `ServiceName = 'ardia-cli'`;
+const CLI = `(ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest')`;
 const CLI_FAILED = `(Event = 'cli_command' AND ${CLI} AND LogAttributes['exit_code'] NOT IN ('', '0'))`;
 const WHERE = `multiIf(${OTEL_SITE}, 'site', ${CLI}, 'cli', 'app')`;
 const TYPE = `if(Event = 'cli_command', concat('exit ', LogAttributes['exit_code']), coalesce(nullIf(JSONExtractString(LogAttributes['$exception_types'], 1), ''), nullIf(JSONExtractString(LogAttributes['$exception_list'], 1, 'type'), ''), 'Error'))`;
@@ -42,7 +42,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
          if(LogAttributes['crash_images'] != '', LogAttributes['$exception_list'], substring(LogAttributes['$exception_list'], 1, 12000)), LogAttributes['$raw_user_agent'], LogAttributes['$current_url'],
          if(${OTEL_SITE}, concat(toString(Browser), ' ', LogAttributes['$browser_version'], ' · ', toString(Os)), concat('macOS ', LogAttributes['$os_version'], ' · ', LogAttributes['arch'])),
          LogAttributes['$exception_level'], LogAttributes['crash_signal'], LogAttributes['crash_images']
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(w.start)}
        WHERE ${FILTER} AND ${otelDateSpan(w.start)}
        ORDER BY Timestamp DESC
        LIMIT 3000`,
@@ -50,7 +50,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
     ),
     query(
       `SELECT ${WHERE} AS place, ${TYPE} AS type, ${MESSAGE} AS message, count(), min(toUnixTimestamp64Milli(Timestamp)), max(toUnixTimestamp64Milli(Timestamp))
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(DATA_START_MS)}
        WHERE ${FILTER} AND ${otelDateSpan(DATA_START_MS)}
        GROUP BY place, type, message`,
       signal,

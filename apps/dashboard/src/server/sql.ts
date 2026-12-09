@@ -48,8 +48,8 @@ const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(
 export const SITE = `(source IN (${sqlList([...SITE_SOURCES, HISTORY_SOURCE])}) AND ${prop("$lib")} IN (${sqlList(SITE_LIBS)}) AND ${prop("$host")} IN (${sqlList(PRODUCTION_HOSTS)}))`;
 export const APP_SOURCE = `(source IN (${sqlList([...APP_SOURCES, HISTORY_SOURCE])}) AND ${prop("$lib")} IN (${sqlList(APP_LIBS)}))`;
 export const OTEL_VALID = `(Event != '' AND ServiceName NOT IN ('ardia-selftest', 'netnyahoo-selftest') AND ServiceVersion != '0.0.0-selftest')`;
-export const OTEL_SITE = `(ServiceName IN (${sqlList(SITE_SOURCES)}) AND Lib IN (${sqlList(SITE_LIBS)}) AND Host IN (${sqlList(PRODUCTION_HOSTS)}) AND ServiceVersion != '0.0.0-selftest')`;
-export const OTEL_APP_SOURCE = `(ServiceName IN (${sqlList(APP_SOURCES)}) AND Lib IN (${sqlList(APP_LIBS)}) AND ServiceVersion != '0.0.0-selftest')`;
+export const OTEL_SITE = `(ServiceName IN (${sqlList([...SITE_SOURCES, HISTORY_SOURCE])}) AND Lib IN (${sqlList(SITE_LIBS)}) AND Host IN (${sqlList(PRODUCTION_HOSTS)}) AND ServiceVersion != '0.0.0-selftest')`;
+export const OTEL_APP_SOURCE = `(ServiceName IN (${sqlList([...APP_SOURCES, HISTORY_SOURCE])}) AND Lib IN (${sqlList(APP_LIBS)}) AND ServiceVersion != '0.0.0-selftest')`;
 export const OTEL_MAC = `(${visitorOnSql("mac", otelProp)})`;
 export const OTEL_PHONE = `(${visitorOnSql("phone", otelProp)})`;
 
@@ -95,6 +95,17 @@ export const at = (ms: number) => `toDateTime64(${(ms / 1000).toFixed(3)}, 3, 'U
 
 export const since = (ms: number) => `(timestamp >= ${at(ms)} AND timestamp <= now() + INTERVAL 5 MINUTE)`;
 
+const OTEL_LOG_COLUMNS =
+  "Timestamp, Event, Uuid, DistinctId, SessionId, ServiceName, ServiceVersion, LogAttributes, Lib, Host, Os, DeviceType, Browser, AppVersion, Version, Pathname, ReferringDomain, Country";
+
+const POSTHOG_AS_OTEL_LOGS = `CAST(timestamp, 'DateTime64(9)') AS Timestamp, event AS Event, uuid AS Uuid, distinct_id AS DistinctId, session_id AS SessionId, CAST('${HISTORY_SOURCE}', 'LowCardinality(String)') AS ServiceName, CAST('', 'LowCardinality(String)') AS ServiceVersion, CAST(properties, 'Map(LowCardinality(String), String)') AS LogAttributes, lib AS Lib, host AS Host, os AS Os, device_type AS DeviceType, browser AS Browser, app_version AS AppVersion, version AS Version, pathname AS Pathname, referring_domain AS ReferringDomain, country AS Country`;
+
+export const otelLogs = (startMs: number, options: { final?: boolean } = {}) => {
+  const table = options.final ? "telemetry.otel_logs FINAL" : "telemetry.otel_logs";
+  if (startMs >= POSTHOG_CUTOFF_MS) return table;
+  return `(SELECT ${OTEL_LOG_COLUMNS} FROM ${table} UNION ALL SELECT ${POSTHOG_AS_OTEL_LOGS} FROM telemetry.posthog_events)`;
+};
+
 export const otelDateSpan = (startMs: number) => {
   const isoDay = new Date(startMs).toISOString().slice(0, 10);
   return `(toDate(Timestamp) >= toDate('${isoDay}') AND toDate(Timestamp) <= today() AND Timestamp >= ${at(startMs)} AND Timestamp <= now() + INTERVAL 5 MINUTE)`;
@@ -124,7 +135,7 @@ export const otelBucket = (w: Pick<Window, "step" | "zone">) =>
   `toUnixTimestamp(${w.step === "hour" ? "toStartOfHour" : "toStartOfDay"}(Timestamp, '${w.zone}')) * 1000`;
 
 export const dayBucket = "toUnixTimestamp(toStartOfDay(timestamp)) * 1000";
-export const otelDayBucket = "toUnixTimestamp(toStartOfDay(Timestamp)) * 1000";
+export const otelDayBucket = "toUnixTimestamp(toStartOfDay(Timestamp, 'UTC')) * 1000";
 
 export const DAILY = `(event = 'daily_active' AND source = '${APP_SOURCES[0]}' AND ${prop("$lib")} = '${DAILY_LIB}' AND properties['$environment'] = 'production')`;
 export const OTEL_DAILY = `(Event = 'daily_active' AND ServiceName = '${APP_SOURCES[0]}' AND Lib = '${DAILY_LIB}' AND LogAttributes['$environment'] = 'production' AND ServiceVersion != '0.0.0-selftest')`;

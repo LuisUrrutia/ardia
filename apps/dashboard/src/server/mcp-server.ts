@@ -11,19 +11,22 @@ import {
 import { parseRange } from "../lib/range";
 import { clickhouseConnectionInfo, num, queryWithMeta, recentQueryStats, str } from "./clickhouse";
 import { authenticateMcpRequest } from "./mcp-auth";
+import { serverEnv } from "./env";
 import { validateReadOnlySql } from "./mcp-sql";
+import {
+  LATEST_PROTOCOL_VERSION,
+  MAX_BATCH_MESSAGES,
+  classifyMessage,
+  negotiateProtocolVersion,
+  originAllowed,
+  unsupportedProtocolHeader,
+  wantsEventStream,
+  type JsonRpcRequest,
+} from "./mcp-transport";
 import { correlateCohorts, correlateMetrics, correlateTimeSeries } from "./sections/correlations";
 import { executiveInsights } from "./sections/insights";
 
-const PROTOCOL_VERSION = "2025-03-26";
 const SERVER_INFO = { name: "ardia-clickhouse-mcp", version: "1.0.0" };
-
-type JsonRpcRequest = {
-  jsonrpc?: string;
-  id?: string | number | null;
-  method?: string;
-  params?: Record<string, unknown>;
-};
 
 const QUERY_GUIDE = `# Ardia ClickHouse Query Guide
 
@@ -387,13 +390,9 @@ function getPrompt(name: string, args: Record<string, unknown>) {
 }
 
 async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
-  const id = req.id ?? null;
-  const method = req.method ?? "";
-  const params = req.params ?? {};
-
-  if (method === "notifications/initialized" || method === "notifications/cancelled") {
-    return null;
-  }
+  const id = req.id;
+  const method = req.method;
+  const params = req.params;
 
   try {
     if (method === "initialize") {
@@ -401,7 +400,7 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: PROTOCOL_VERSION,
+          protocolVersion: negotiateProtocolVersion(params.protocolVersion),
           capabilities: { tools: { listChanged: false }, resources: { listChanged: false }, prompts: { listChanged: false } },
           serverInfo: SERVER_INFO,
           instructions: "Admin read-only MCP server for Ardia's internal ClickHouse telemetry cluster. Prefer telemetry.otel_logs with toDate(Timestamp) bounds.",
@@ -466,58 +465,79 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "private, no-store",
-  "MCP-Protocol-Version": PROTOCOL_VERSION,
 };
 
+const EMPTY_HEADERS = { "Cache-Control": "private, no-store" };
+
+function jsonResponse(payload: unknown, status = 200, extra: Record<string, string> = {}) {
+  return new Response(JSON.stringify(payload), { status, headers: { ...JSON_HEADERS, ...extra } });
+}
+
+function rpcError(id: string | number | null, code: number, message: string) {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+async function handleMessage(raw: unknown, signal: AbortSignal) {
+  const message = classifyMessage(raw);
+  if (message.kind === "notification" || message.kind === "response") return null;
+  if (message.kind === "invalid") return rpcError(message.id, -32600, message.message);
+  return dispatchRpc(message.request, signal);
+}
+
+function allowedOrigins(): string[] {
+  return (serverEnv("MCP_ALLOWED_ORIGINS") ?? "").split(",").filter((value) => value.trim());
+}
+
 export async function handleMcpRequest(request: Request): Promise<Response> {
-  const auth = await authenticateMcpRequest(request);
-  if (!auth.ok) {
-    return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: auth.error } }), {
-      status: auth.status,
-      headers: { ...JSON_HEADERS, "WWW-Authenticate": 'Bearer realm="ardia-dashboard-mcp"' },
-    });
+  if (!originAllowed(request, allowedOrigins())) {
+    return jsonResponse(rpcError(null, -32001, "Cross-origin MCP requests are not allowed"), 403);
   }
 
-  if (request.method === "DELETE") {
-    return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+  const auth = await authenticateMcpRequest(request);
+  if (!auth.ok) {
+    return jsonResponse(rpcError(null, -32001, auth.error), auth.status, { "WWW-Authenticate": 'Bearer realm="ardia-dashboard-mcp"' });
   }
 
   if (request.method === "GET") {
-    return new Response(
-      JSON.stringify({
-        server: SERVER_INFO,
-        protocolVersion: PROTOCOL_VERSION,
-        transport: "streamable-http",
-        admin: auth.email,
-        authMethod: auth.method,
-        clickhouse: clickhouseConnectionInfo(),
-        tools: MCP_TOOLS.map((t) => t.name),
-      }),
-      { status: 200, headers: JSON_HEADERS },
-    );
+    if (wantsEventStream(request)) {
+      return new Response(null, { status: 405, headers: { ...EMPTY_HEADERS, Allow: "POST" } });
+    }
+    return jsonResponse({
+      server: SERVER_INFO,
+      protocolVersion: LATEST_PROTOCOL_VERSION,
+      transport: "streamable-http",
+      admin: auth.email,
+      authMethod: auth.method,
+      clickhouse: clickhouseConnectionInfo(),
+      tools: MCP_TOOLS.map((t) => t.name),
+    });
   }
 
   if (request.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), { status: 405, headers: JSON_HEADERS });
+    return new Response(null, { status: 405, headers: { ...EMPTY_HEADERS, Allow: "GET, POST" } });
   }
+
+  const unsupported = unsupportedProtocolHeader(request);
+  if (unsupported) return jsonResponse(rpcError(null, -32600, unsupported), 400);
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }), {
-      status: 400,
-      headers: JSON_HEADERS,
-    });
+    return jsonResponse(rpcError(null, -32700, "Parse error"), 400);
   }
 
   if (Array.isArray(body)) {
-    const responses = (await Promise.all(body.map((item) => dispatchRpc((item ?? {}) as JsonRpcRequest, request.signal)))).filter(Boolean);
-    if (!responses.length) return new Response(null, { status: 202, headers: { "Cache-Control": "private, no-store" } });
-    return new Response(JSON.stringify(responses), { status: 200, headers: JSON_HEADERS });
+    if (!body.length) return jsonResponse(rpcError(null, -32600, "Invalid Request: empty batch"), 400);
+    if (body.length > MAX_BATCH_MESSAGES) {
+      return jsonResponse(rpcError(null, -32600, `Invalid Request: batches are limited to ${MAX_BATCH_MESSAGES} messages`), 400);
+    }
+    const responses = (await Promise.all(body.map((item) => handleMessage(item, request.signal)))).filter(Boolean);
+    if (!responses.length) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
+    return jsonResponse(responses);
   }
 
-  const response = await dispatchRpc((body ?? {}) as JsonRpcRequest, request.signal);
-  if (!response) return new Response(null, { status: 202, headers: { "Cache-Control": "private, no-store" } });
-  return new Response(JSON.stringify(response), { status: 200, headers: JSON_HEADERS });
+  const response = await handleMessage(body, request.signal);
+  if (!response) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
+  return jsonResponse(response);
 }

@@ -4,12 +4,12 @@ import { num, query, str } from "./clickhouse";
 import { reportsFor, withStatus, type ReportWithStatus } from "./feedback-reports";
 import { describeEvent, groupSessions, markReports, SLOW_JOURNEYS, type TimelineEvent, type TimelineSession } from "./people-timeline";
 import { DATA_START_MS } from "../lib/range";
-import { OTEL_APP_SOURCE, otelDateSpan } from "./sql";
+import { OTEL_APP_SOURCE, OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
 
 export const PEOPLE_PAGE_SIZE = 50;
-export const CLI_SOURCE = `(ServiceName = 'ardia-cli')`;
+export const CLI_SOURCE = `(ServiceName = 'ardia-cli' AND ServiceVersion != '0.0.0-selftest')`;
 export const FEEDBACK_EVENTS = `Event IN ('feedback_submitted', 'cli_feedback')`;
-export const PERSON_EVENTS = `(${OTEL_APP_SOURCE} OR ${CLI_SOURCE} OR Event = 'feedback_submitted') AND Event != '' AND Event != 'daily_active' AND DistinctId != ''`;
+export const PERSON_EVENTS = `(${OTEL_APP_SOURCE} OR ${CLI_SOURCE} OR Event = 'feedback_submitted') AND ${OTEL_VALID} AND Event != 'daily_active' AND DistinctId != ''`;
 export const CRASH = `(Event = '$exception' AND LogAttributes['source'] IN ('native_crash', 'helper_crash'))`;
 export const CHANNEL = `if(LogAttributes['channel'] != '', LogAttributes['channel'], if(position(toString(AppVersion), '-nightly') > 0, 'nightly', 'stable'))`;
 const TIMELINE_LIMIT = 400;
@@ -102,7 +102,7 @@ function personRow(r: unknown[]): PersonRow {
 export async function allPeople(signal?: AbortSignal): Promise<PersonRow[]> {
   const rows = await query(
     `SELECT ${PEOPLE_COLUMNS}
-     FROM telemetry.otel_logs
+     FROM ${otelLogs(DATA_START_MS)}
      WHERE ${PERSON_EVENTS} AND ${otelDateSpan(DATA_START_MS)}
      GROUP BY DistinctId`,
     signal,
@@ -176,18 +176,18 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
   const who = `DistinctId = {id:String}`;
   const span = otelDateSpan(DATA_START_MS);
   const [[head], extra, versions, timeline, reports, activity] = await Promise.all([
-    query(`SELECT ${PEOPLE_COLUMNS} FROM telemetry.otel_logs WHERE ${PERSON_EVENTS} AND ${span} AND ${who} GROUP BY DistinctId`, signal, undefined, { id }),
+    query(`SELECT ${PEOPLE_COLUMNS} FROM ${otelLogs(DATA_START_MS)} WHERE ${PERSON_EVENTS} AND ${span} AND ${who} GROUP BY DistinctId`, signal, undefined, { id }),
     query(
       `SELECT argMaxIf(LogAttributes['$os_version'], Timestamp, LogAttributes['$os_version'] != ''), argMaxIf(LogAttributes['arch'], Timestamp, LogAttributes['arch'] != ''),
          argMaxIf(LogAttributes['gpu'], Timestamp, Event = 'app_launched' AND LogAttributes['gpu'] != ''), argMaxIf(LogAttributes['engine_version'], Timestamp, LogAttributes['engine_version'] != '')
-       FROM telemetry.otel_logs WHERE ${PERSON_EVENTS} AND ${span} AND ${who}`,
+       FROM ${otelLogs(DATA_START_MS)} WHERE ${PERSON_EVENTS} AND ${span} AND ${who}`,
       signal,
       undefined,
       { id },
     ),
     query(
       `SELECT toString(AppVersion) AS v, min(toUnixTimestamp64Milli(Timestamp)), max(toUnixTimestamp64Milli(Timestamp))
-       FROM telemetry.otel_logs WHERE ${OTEL_APP_SOURCE} AND ${span} AND ${who} AND AppVersion != '' GROUP BY v`,
+       FROM ${otelLogs(DATA_START_MS)} WHERE ${OTEL_APP_SOURCE} AND ${span} AND ${who} AND AppVersion != '' GROUP BY v`,
       signal,
       undefined,
       { id },
@@ -196,7 +196,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
       `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), toString(Event), SessionId, if(${CLI_SOURCE}, LogAttributes['cli_version'], toString(AppVersion)),
          mapApply((k, v) -> (k, substring(v, 1, ${VALUE_CAP})), mapFilter((k, v) -> k NOT IN ('$exception_list', 'distinct_id', 'event', 'uuid') AND v != '', CAST(LogAttributes, 'Map(String, String)'))),
          if(Event = '$exception', substring(LogAttributes['$exception_list'], 1, 6000), '')
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(DATA_START_MS)}
        WHERE ${PERSON_EVENTS} AND ${span} AND ${who} AND Event IN (${TIMELINE_EVENTS.map((e) => `'${e}'`).join(", ")})
          AND (Event != 'perf_journeys' OR ${SLOW})
          ${before ? `AND Timestamp < toDateTime64({before:Float64} / 1000, 3, 'UTC')` : ""}
@@ -209,7 +209,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
     reportsFor(id, signal).then((list) => withStatus(list, signal)),
     query(
       `SELECT DISTINCT toUnixTimestamp(toStartOfFiveMinutes(Timestamp)) * 1000
-       FROM telemetry.otel_logs
+       FROM ${otelLogs(DATA_START_MS)}
        WHERE ${OTEL_APP_SOURCE} AND ${span} AND ${who} AND SessionId = '' ${before ? `AND Timestamp < toDateTime64({before:Float64} / 1000, 3, 'UTC')` : ""}
        ORDER BY 1 DESC
        LIMIT 20000`,

@@ -1,12 +1,13 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { AttentionBoard } from "@/components/attention-board";
-import { Delta, PageHeader, Panel } from "@/components/blocks";
-import { ListSkeleton, Loaded, useRange, useSection } from "@/components/section";
+import { Delta, PageHeader, Panel, Stat } from "@/components/blocks";
+import { ListSkeleton, Loaded, StatsSkeleton, useRange, useSection } from "@/components/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { compareLabel, rangeSentence } from "@/lib/compare";
 import { formatExact, formatMs, formatPercent } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import type { SectionData } from "@/server/sections";
 import type { InsightCardData } from "@/server/sections/insights";
 
 export const Route = createFileRoute("/_app/")({
@@ -294,7 +295,67 @@ function OverviewPage() {
         <Loaded query={attentionQuery} skeleton={<ListSkeleton rows={4} />}>
           {(d) => <AttentionBoard items={d.items} />}
         </Loaded>
+        <details className="rounded-xl border border-border bg-card px-4 py-3">
+          <summary className="cursor-pointer text-sm text-muted-foreground">Key numbers</summary>
+          <div className="mt-4">
+            <KeyNumbers data={attentionQuery.data} loading={attentionQuery.isLoading} />
+          </div>
+        </details>
       </Panel>
     </>
+  );
+}
+
+function KeyNumbers({ data, loading }: { data: SectionData<"attention"> | undefined; loading: boolean }) {
+  const range = useRange();
+  const compare = compareLabel(range);
+  const k = data?.kpis;
+  return (
+    <div className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 xl:grid-cols-6">
+      {loading || !k ? (
+        <StatsSkeleton count={6} />
+      ) : (
+        <>
+          <Stat
+            source="daily"
+            label="Daily active, counted"
+            value={k.daily ? formatExact(k.daily.dau) : "–"}
+            sub={k.daily ? `yesterday · of about ${formatExact(k.daily.totalLow)}–${formatExact(k.daily.totalHigh)} running` : "no complete day yet"}
+          />
+          <Stat
+            source="daily"
+            label="Daily count covers"
+            value={k.daily ? `${Math.round(k.daily.coverageLow * 100)}–${Math.round(k.daily.coverageHigh * 100)}%` : "–"}
+            sub={k.dailySince ? `only ${k.dailySince}+ sends it` : undefined}
+          />
+          <Stat
+            source={["daily", "feed"]}
+            label="New installs"
+            value={k.installs ? formatExact(k.installs.newInstalls.value) : "–"}
+            sub={k.installs ? `${formatExact(k.installs.firstLaunches.value)} first launches (update checks)` : undefined}
+          />
+          <Stat
+            source="site"
+            label="Mac download rate"
+            value={formatPercent(k.macRate?.value)}
+            delta={k.macRate ? <Delta value={k.macRate.value} previous={k.macRate.previous} format="percent" /> : null}
+            sub={k.macRate?.previous != null ? `vs ${formatPercent(k.macRate.previous)} ${compare}` : undefined}
+          />
+          <Stat
+            source="app"
+            label="D1 retention, opted-in"
+            value={formatPercent(k.d1?.value, 0)}
+            sub={k.d1 ? `${k.d1.cohorts} cohorts, ${formatExact(k.d1.people)} people` : undefined}
+          />
+          <Stat
+            source="app"
+            label={k.unclean ? `Unclean exits, ${k.unclean.version}` : "Unclean exits"}
+            value={formatPercent(k.unclean?.value)}
+            delta={k.unclean ? <Delta value={k.unclean.value} previous={k.unclean.previous} format="percent" goodWhenUp={false} /> : null}
+            sub={k.unclean?.previousVersion ? `vs ${formatPercent(k.unclean.previous)} on ${k.unclean.previousVersion}` : undefined}
+          />
+        </>
+      )}
+    </div>
   );
 }
