@@ -164,7 +164,7 @@ function ExplorerPage() {
           <div className="grid min-w-0 content-start gap-5 xl:col-span-7">
             <Panel
               title="Admin MCP connection"
-              description="Signed HMAC-SHA256 Bearer tokens tied to your admin account. Read-only ClickHouse guardrails and readonly=2 are enforced on every request."
+              description="Signed HMAC-SHA256 Bearer tokens tied to your admin account. A token works until it expires or your admin access is removed; minting another does not revoke earlier ones. Read-only ClickHouse guardrails and readonly=2 are enforced on every request."
             >
               <div className="grid gap-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
@@ -188,7 +188,7 @@ function ExplorerPage() {
                     <option value={90}>90 days</option>
                   </select>
                   <OrchidButton tone="solid" size="md" disabled={tokenMutation.isPending} onClick={() => tokenMutation.mutate(ttlDays)}>
-                    {tokenMutation.isPending ? "Minting…" : minted ? "Rotate token" : "Mint admin token"}
+                    {tokenMutation.isPending ? "Minting…" : minted ? "Mint another token" : "Mint admin token"}
                   </OrchidButton>
                   {minted ? <span className="text-xs text-muted-foreground">Expires {formatDate(minted.expiresAt)}</span> : null}
                 </div>

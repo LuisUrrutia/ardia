@@ -149,8 +149,8 @@ function OverviewPage() {
                 <PulseCell
                   label={p.latestVersion ? `Crash-free · ${p.latestVersion}` : "Crash-free"}
                   value={p.crashFree !== null ? `${(p.crashFree * 100).toFixed(2)}%` : "–"}
-                  delta={<Delta value={p.uncleanRate} previous={p.prevUncleanRate} format="percent" goodWhenUp={false} />}
-                  sub={p.uncleanRate !== null ? `${formatPercent(p.uncleanRate)} unclean` : undefined}
+                  delta={<Delta value={p.crashFree} previous={p.prevCrashFree} format="percent" />}
+                  sub={p.uncleanRate !== null ? `${formatPercent(p.uncleanRate)} unclean${p.prevStableVersion ? ` · vs ${p.prevStableVersion}` : ""}` : undefined}
                   to="/health"
                 />
                 <PulseCell

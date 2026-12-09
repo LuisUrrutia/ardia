@@ -67,7 +67,7 @@ export function DataTable<T>({
                   <TableHead
                     key={column.key}
                     aria-sort={active ? (sort!.desc ? "descending" : "ascending") : undefined}
-                    className={cn("h-8 whitespace-nowrap px-2.5 text-[11px] font-medium text-muted-foreground first:pl-0 last:pr-0", column.align === "right" && "text-right", column.className)}
+                    className={cn("h-8 whitespace-nowrap px-2.5 text-[11px] font-medium text-muted-foreground", column.align === "right" && "text-right", column.className)}
                   >
                     {column.sort ? (
                       <button
@@ -119,7 +119,7 @@ export function DataTable<T>({
                     aria-selected={onSelect ? selected === key : undefined}
                   >
                     {columns.map((column) => (
-                      <TableCell key={column.key} className={cn("px-2.5 first:pl-0 last:pr-0", dense ? "py-2" : "py-2.5", column.align === "right" && "text-right", column.className)}>
+                      <TableCell key={column.key} className={cn("px-2.5", dense ? "py-2" : "py-2.5", column.align === "right" && "text-right", column.className)}>
                         {column.cell(row)}
                       </TableCell>
                     ))}

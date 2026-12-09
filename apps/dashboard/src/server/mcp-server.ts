@@ -47,6 +47,14 @@ const QUERY_GUIDE = `# Ardia ClickHouse Query Guide
    - Feedback: \`Event = 'feedback_submitted' AND ServiceName = 'ardia-feedback'\`
 `;
 
+class RpcError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export const MCP_TOOLS = [
   {
     name: "clickhouse_query",
@@ -253,16 +261,16 @@ export async function runAdminQuery(sql: string, options: { maxRows?: number; ti
   const maxRows = Math.max(1, Math.min(2000, Math.floor(options.maxRows ?? 200)));
   const timeoutSeconds = Math.max(2, Math.min(30, Math.floor(options.timeoutSeconds ?? 20)));
   const result = await queryWithMeta(checked.sql, {
-    maxResultRows: maxRows,
+    maxResultRows: maxRows + 1,
     timeoutSeconds,
     source: options.source ?? "mcp",
     signal: options.signal,
   });
   return {
     columns: result.columns,
-    rows: result.rows.map((row) => row.map(serializeCell)),
-    rowCount: result.rowCount,
-    truncated: result.rowCount >= maxRows,
+    rows: result.rows.slice(0, maxRows).map((row) => row.map(serializeCell)),
+    rowCount: Math.min(result.rowCount, maxRows),
+    truncated: result.rowCount > maxRows,
     elapsedMs: result.elapsedMs,
     serverMs: result.serverMs,
     rowsRead: result.rowsRead,
@@ -322,7 +330,7 @@ async function callTool(name: string, args: Record<string, unknown>, signal?: Ab
   if (name === "ardia_insights") {
     return executiveInsights(parseRange(args.range), signal);
   }
-  throw new Error(`Unknown tool: ${name}`);
+  throw new RpcError(-32602, `Unknown tool: ${name}`);
 }
 
 async function readResource(uri: string, signal?: AbortSignal) {
@@ -337,7 +345,7 @@ async function readResource(uri: string, signal?: AbortSignal) {
     const data = await runEventsInspection(undefined, 7, 50, signal);
     return [{ uri, mimeType: "application/json", text: JSON.stringify(data, null, 2) }];
   }
-  throw new Error(`Unknown resource: ${uri}`);
+  throw new RpcError(-32002, `Resource not found: ${uri}`);
 }
 
 function getPrompt(name: string, args: Record<string, unknown>) {
@@ -386,7 +394,7 @@ function getPrompt(name: string, args: Record<string, unknown>) {
       ],
     };
   }
-  throw new Error(`Unknown prompt: ${name}`);
+  throw new RpcError(-32602, `Unknown prompt: ${name}`);
 }
 
 async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
@@ -416,6 +424,7 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
     if (method === "tools/call") {
       const toolName = String(params.name ?? "");
       const toolArgs = (typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {}) as Record<string, unknown>;
+      if (!MCP_TOOLS.some((tool) => tool.name === toolName)) throw new RpcError(-32602, `Unknown tool: ${toolName}`);
       try {
         const payload = await callTool(toolName, toolArgs, signal);
         return {
@@ -457,7 +466,7 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
     return {
       jsonrpc: "2.0",
       id,
-      error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+      error: { code: err instanceof RpcError ? err.code : -32603, message: err instanceof Error ? err.message : String(err) },
     };
   }
 }

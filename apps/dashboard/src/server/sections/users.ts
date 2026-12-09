@@ -1,3 +1,4 @@
+import { lastWeekStickiness } from "../../lib/stickiness";
 import { DATA_START_MS, windowFor, type RangeKey } from "../../lib/range";
 import { compareVersions, DAILY_COUNT_SINCE, DAILY_COUNT_START_MS, isNightly, sendsDailyCount } from "../../lib/versions";
 import { num, query, str } from "../clickhouse";
@@ -135,6 +136,7 @@ export function activeSummary(byDay: DayCount[], end: number) {
     today: current ? { dau: current.dau, newInstalls: current.newInstalls } : null,
     wau: { value: sum(week, end + 1, (d) => d.weekly), previous: sum(week - 7 * DAY, week, (d) => d.weekly), since: week },
     mau: { value: sum(month, end + 1, (d) => d.monthly), since: month },
+    stickiness: lastWeekStickiness(byDay, week),
     nightlyShare: yesterday && yesterday.dau ? yesterday.nightly / yesterday.dau : null,
   };
 }

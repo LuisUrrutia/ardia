@@ -216,20 +216,18 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     });
   }
 
-  if (users && users.yesterday) {
-    const stickiness = users.wau.value > 0 ? users.yesterday.dau / users.wau.value : null;
-    if (stickiness !== null) {
-      insights.push({
-        id: "dau-wau-stickiness",
-        category: "Growth",
-        tone: stickiness >= 0.45 ? "positive" : "discovery",
-        headline: `DAU / WAU stickiness is ${Math.round(stickiness * 100)}%`,
-        metric: `${users.yesterday.dau.toLocaleString("en-US")} / ${users.wau.value.toLocaleString("en-US")}`,
-        detail: `${users.yesterday.dau.toLocaleString("en-US")} counted yesterday (est. ${users.yesterday.totalLow.toLocaleString("en-US")}–${users.yesterday.totalHigh.toLocaleString("en-US")} total copies running) with ${users.nightlyShare != null ? `${Math.round(users.nightlyShare * 100)}% on Nightly` : "stable majority"}.`,
-        evidence: `Daily count coverage: ${Math.round(users.yesterday.coverageLow * 100)}–${Math.round(users.yesterday.coverageHigh * 100)}%`,
-        to: "/users",
-      });
-    }
+  if (users && users.yesterday && users.stickiness) {
+    const sticky = users.stickiness;
+    insights.push({
+      id: "dau-wau-stickiness",
+      category: "Growth",
+      tone: sticky.value >= 0.45 ? "positive" : "discovery",
+      headline: `DAU / WAU stickiness was ${Math.round(sticky.value * 100)}% last week`,
+      metric: `${Math.round(sticky.averageDau).toLocaleString("en-US")} / ${sticky.wau.toLocaleString("en-US")}`,
+      detail: `Average daily actives over the last complete week against that week's weekly actives. ${users.yesterday.dau.toLocaleString("en-US")} counted yesterday (est. ${users.yesterday.totalLow.toLocaleString("en-US")}–${users.yesterday.totalHigh.toLocaleString("en-US")} total copies running) with ${users.nightlyShare != null ? `${Math.round(users.nightlyShare * 100)}% on Nightly` : "stable majority"}.`,
+      evidence: `Daily count coverage: ${Math.round(users.yesterday.coverageLow * 100)}–${Math.round(users.yesterday.coverageHigh * 100)}%`,
+      to: "/users",
+    });
   }
 
   const warm = perf?.launch.find((g) => g.group === "warm") ?? null;
@@ -258,7 +256,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       estHigh: users?.yesterday?.totalHigh ?? null,
       wau: users?.wau.value ?? null,
       mau: users?.mau.value ?? null,
-      stickiness: users?.yesterday && users.wau.value ? users.yesterday.dau / users.wau.value : null,
+      stickiness: users?.stickiness?.value ?? null,
       dauSpark: (users?.measured ?? []).slice(-14).map((v) => v ?? 0),
       daysSpark: (users?.days ?? []).slice(-14),
       newInstalls: users?.installs.newInstalls.value ?? null,
@@ -280,6 +278,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       crashFree,
       prevCrashFree,
       latestVersion: latestStable?.version ?? null,
+      prevStableVersion: prevStable?.version ?? null,
       uncleanRate: latestStable?.uncleanRate ?? null,
       prevUncleanRate: prevStable?.uncleanRate ?? null,
       freezes7d: freezes?.freezes ?? null,

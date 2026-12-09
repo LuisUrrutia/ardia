@@ -16,6 +16,7 @@ const SETTINGS = {
   max_memory_usage: "500000000",
   do_not_merge_across_partitions_select_final: "1",
   output_format_json_quote_64bit_integers: "0",
+  session_timezone: "UTC",
 };
 
 type Rows = unknown[][];
