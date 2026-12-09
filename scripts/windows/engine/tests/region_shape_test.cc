@@ -16,6 +16,9 @@ struct FakeGdi {
   std::set<int> live;
   int window_region = 0;
   int creates = 0;
+  int empties = 0;
+  int from_rows = 0;
+  std::vector<Row> rows_seen;
   int subtracts = 0;
   int sets = 0;
   int clears = 0;
@@ -24,12 +27,23 @@ struct FakeGdi {
   bool fail_set = false;
   bool fail_clear = false;
 
-  Region Rounded(int, int, int, int, int) {
+  Region Make() {
     if (++creates == fail_create_at) {
       return 0;
     }
     live.insert(next);
     return next++;
+  }
+
+  Region Empty() {
+    ++empties;
+    return Make();
+  }
+
+  Region FromRows(int, int, int, int, const std::vector<Row>& rows) {
+    ++from_rows;
+    rows_seen = rows;
+    return Make();
   }
 
   bool Subtract(Region region, Region cut) {
@@ -199,6 +213,7 @@ void TestAFailedCutNeverReachesTheWindowHalfMade() {
     FakeGdi gdi;
     gdi.fail_create_at = failing;
     assert(!Apply(gdi, 800, 600, 12, Cuts(3)));
+    assert(gdi.creates == failing);
     assert(gdi.live.empty());
     assert(gdi.window_region == 0);
     assert(gdi.sets == 0);
@@ -214,6 +229,30 @@ void TestAFailedCombineNeverReachesTheWindowHalfCut() {
     assert(gdi.window_region == 0);
     assert(gdi.sets == 0);
   }
+}
+
+void TestARoundedRegionIsHandedToGdiRowByRow() {
+  FakeGdi gdi;
+  const int region = RoundedRegion(gdi, 10, 20, 110, 80, 12);
+  assert(region != 0);
+  assert(gdi.from_rows == 1);
+  assert(gdi.empties == 0);
+  assert(gdi.rows_seen == RoundedRows(10, 20, 110, 80, 12));
+}
+
+void TestAnEmptyRectangleIsAnEmptyRegion() {
+  FakeGdi gdi;
+  assert(RoundedRegion(gdi, 5, 5, 5, 9, 4) != 0);
+  assert(gdi.empties == 1);
+  assert(gdi.from_rows == 0);
+}
+
+void TestARoundedRegionGdiRefusesIsNotReplacedByASquareOne() {
+  FakeGdi gdi;
+  gdi.fail_create_at = 1;
+  assert(RoundedRegion(gdi, 0, 0, 100, 80, 12) == 0);
+  assert(gdi.creates == 1);
+  assert(gdi.live.empty());
 }
 
 }
@@ -233,6 +272,9 @@ int main() {
   TestAFailedBaseRegionIsReportedAndTheStaleShapeDropped();
   TestAFailedCutNeverReachesTheWindowHalfMade();
   TestAFailedCombineNeverReachesTheWindowHalfCut();
+  TestARoundedRegionIsHandedToGdiRowByRow();
+  TestAnEmptyRectangleIsAnEmptyRegion();
+  TestARoundedRegionGdiRefusesIsNotReplacedByASquareOne();
   std::cout << "region_shape_test: all assertions passed\n";
   return 0;
 }

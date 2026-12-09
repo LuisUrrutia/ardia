@@ -217,36 +217,31 @@ int Scaled(double value, double scale) {
   return static_cast<int>(std::lround(value * scale));
 }
 
-HRGN RoundedRegion(int left, int top, int right, int bottom, int radius) {
-  const std::vector<region_shape::Row> rows =
-      region_shape::RoundedRows(left, top, right, bottom, radius);
-  if (rows.empty()) {
-    return ::CreateRectRgn(0, 0, 0, 0);
-  }
-  std::vector<char> data(sizeof(RGNDATAHEADER) + rows.size() * sizeof(RECT));
-  RGNDATA* region = reinterpret_cast<RGNDATA*>(data.data());
-  region->rdh.dwSize = sizeof(RGNDATAHEADER);
-  region->rdh.iType = RDH_RECTANGLES;
-  region->rdh.nCount = static_cast<DWORD>(rows.size());
-  region->rdh.nRgnSize = static_cast<DWORD>(rows.size() * sizeof(RECT));
-  region->rdh.rcBound = {left, top, right, bottom};
-  RECT* rects = reinterpret_cast<RECT*>(region->Buffer);
-  for (size_t index = 0; index < rows.size(); ++index) {
-    const region_shape::Row& row = rows[index];
-    rects[index] = {row.left, row.top, row.right, row.bottom};
-  }
-  HRGN made =
-      ::ExtCreateRegion(nullptr, static_cast<DWORD>(data.size()), region);
-  return made ? made : ::CreateRectRgn(left, top, right, bottom);
-}
-
 struct PageRegions {
   using Region = HRGN;
 
   HWND window;
 
-  HRGN Rounded(int left, int top, int right, int bottom, int radius) {
-    return RoundedRegion(left, top, right, bottom, radius);
+  HRGN Empty() { return ::CreateRectRgn(0, 0, 0, 0); }
+
+  HRGN FromRows(int left,
+                int top,
+                int right,
+                int bottom,
+                const std::vector<region_shape::Row>& rows) {
+    std::vector<char> data(sizeof(RGNDATAHEADER) + rows.size() * sizeof(RECT));
+    RGNDATA* region = reinterpret_cast<RGNDATA*>(data.data());
+    region->rdh.dwSize = sizeof(RGNDATAHEADER);
+    region->rdh.iType = RDH_RECTANGLES;
+    region->rdh.nCount = static_cast<DWORD>(rows.size());
+    region->rdh.nRgnSize = static_cast<DWORD>(rows.size() * sizeof(RECT));
+    region->rdh.rcBound = {left, top, right, bottom};
+    RECT* rects = reinterpret_cast<RECT*>(region->Buffer);
+    for (size_t index = 0; index < rows.size(); ++index) {
+      const region_shape::Row& row = rows[index];
+      rects[index] = {row.left, row.top, row.right, row.bottom};
+    }
+    return ::ExtCreateRegion(nullptr, static_cast<DWORD>(data.size()), region);
   }
 
   bool Subtract(HRGN region, HRGN cut) {
