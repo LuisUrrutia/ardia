@@ -641,9 +641,9 @@ fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
         .flex_none()
         .opacity(frame.presence)
         .scale(frame.scale())
-        .map(|this| {
+        .active(|s| {
             crate::primitives::hover_fill::press_scaled(
-                this,
+                s,
                 crate::primitives::tokens::press_scale::ICON,
             )
         })
@@ -1636,9 +1636,9 @@ fn pane_speaker(
         .flex_none()
         .opacity(frame.presence)
         .scale(frame.scale())
-        .map(|this| {
+        .active(|s| {
             crate::primitives::hover_fill::press_scaled(
-                this,
+                s,
                 crate::primitives::tokens::press_scale::ICON,
             )
         })

@@ -282,7 +282,7 @@ pub fn primary_button(
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .hover(move |s| s.bg(ink.primary_hover))
-                .map(|this| press_scaled(this, PRESS_SCALE))
+                .active(|s| press_scaled(s, PRESS_SCALE))
                 .on_click(on_click)
         })
         .text_size(px(crate::primitives::tokens::type_size::body()))
@@ -337,7 +337,7 @@ pub fn secondary_button(
         } else {
             ink.no_thanks_text
         })
-        .map(|this| press_scaled(this, PRESS_SCALE))
+        .active(|s| press_scaled(s, PRESS_SCALE))
         .on_click(on_click)
         .child(title)
         .into_any_element()
@@ -375,7 +375,7 @@ pub fn circle_button(
         })
         .cursor_pointer()
         .hover(move |s| s.bg(ink.outlined_hover))
-        .map(|this| press_scaled(this, CIRCLE_PRESS_SCALE))
+        .active(|s| press_scaled(s, CIRCLE_PRESS_SCALE))
         .on_click(on_click)
         .child(icon(glyph, glyph_size, ink.no_thanks_text))
         .into_any_element()

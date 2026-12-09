@@ -7,7 +7,7 @@ use ardia_state::settings::PressMotion;
 use ardia_theme::motion::Spring;
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
-    MouseButton, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    MouseButton, Pixels, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window,
     canvas,
 };
 
@@ -79,23 +79,11 @@ pub fn release_delay(held: Duration) -> Duration {
     press_motion::SHORTEST_PRESS.saturating_sub(held)
 }
 
-pub fn press_scaled<E: InteractiveElement>(element: E, scale: f32) -> E {
+pub fn press_scaled(style: StyleRefinement, scale: f32) -> StyleRefinement {
     if crate::sidebar::motion_clock::still() {
-        element
+        style
     } else {
-        element.active(move |style| style.scale(scale))
-    }
-}
-
-pub fn group_press_scaled<E: InteractiveElement>(
-    element: E,
-    group: impl Into<SharedString>,
-    scale: f32,
-) -> E {
-    if crate::sidebar::motion_clock::still() {
-        element
-    } else {
-        element.group_active(group, move |style| style.scale(scale))
+        style.scale(scale)
     }
 }
 
@@ -696,10 +684,12 @@ mod tests {
         raw.sort();
         assert!(
             raw.is_empty(),
-            "{raw:?} scale on press with .active()/.group_active() directly; use hover_fill::press_scaled or group_press_scaled so Reduce Motion keeps the element still"
+            "{raw:?} scale on press with .active()/.group_active() directly; wrap the style in hover_fill::press_scaled so Reduce Motion keeps the element still"
         );
         assert_eq!(
-            raw_press_scales(".active(|s| s.scale(0.96))\n.group_active(\"g\", |s| {\n    s.scale(0.98)\n})\n.active(|s| s.bg(red()))\n.scale(1.0)\n"),
+            raw_press_scales(
+                ".active(|s| s.scale(0.96))\n.group_active(\"g\", |s| {\n    s.scale(0.98)\n})\n.active(|s| s.bg(red()))\n.scale(1.0)\n"
+            ),
             2
         );
     }

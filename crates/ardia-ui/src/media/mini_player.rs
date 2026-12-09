@@ -473,8 +473,10 @@ fn transport(
         .opacity(0.6)
         .hover(|s| s.opacity(1.0))
         .active(|s| {
-            s.opacity(0.82)
-                .scale(crate::primitives::tokens::press_scale::ICON)
+            crate::primitives::hover_fill::press_scaled(
+                s.opacity(0.82),
+                crate::primitives::tokens::press_scale::ICON,
+            )
         })
         .tooltip(tooltip(tip.into(), c.p))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -718,9 +720,9 @@ fn album_art(
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .map(|this| {
+                .active(|s| {
                     crate::primitives::hover_fill::press_scaled(
-                        this,
+                        s,
                         crate::primitives::tokens::press_scale::CONTROL,
                     )
                 })
@@ -782,9 +784,9 @@ fn album_art(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .map(|this| {
+                    .active(|s| {
                         crate::primitives::hover_fill::press_scaled(
-                            this,
+                            s,
                             crate::primitives::tokens::press_scale::ICON,
                         )
                     })
