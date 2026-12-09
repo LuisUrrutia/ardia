@@ -396,6 +396,7 @@ impl CachedPluginImages {
 
 fn close_image_pass(cx: &mut App) {
     let open_windows = cx.windows();
+    let now = cx.background_executor().now();
     let images = cx.default_global::<CachedPluginImages>();
     let pass = images.pass;
     images.pass += 1;
@@ -405,7 +406,6 @@ fn close_image_pass(cx: &mut App) {
         .map(|handle| handle.window_id().as_u64())
         .filter(|window| !drew.contains(window))
         .collect();
-    let now = Instant::now();
     let retries: Vec<_> = images
         .by_owner
         .iter_mut()
@@ -637,9 +637,10 @@ fn net_host_matches(host: &str, declared: &str) -> bool {
 fn custom_source(owner: String, source: PluginImageSource) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
         let window_id = window.window_handle().window_id().as_u64();
+        let now = cx.background_executor().now();
         let images = cx.default_global::<CachedPluginImages>();
         let opens_pass = images.pass_windows.is_empty();
-        let outcome = images.register(&owner, &source, Instant::now(), window_id);
+        let outcome = images.register(&owner, &source, now, window_id);
         if opens_pass {
             cx.defer(close_image_pass);
         }
