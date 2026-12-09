@@ -618,6 +618,50 @@ fn a_pointer_that_returns_to_the_menu_bar_reach_while_the_strip_is_closing_keeps
 }
 
 #[gpui::test]
+fn a_close_is_committed_only_after_the_pointer_is_read_again(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+
+    let browser = auto_hidden_top_strip_with_open_peek(cx);
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-60.0))));
+    exit_through_the_top(&browser, cx);
+    assert!(peek_is(&browser, true, true));
+
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        peek.leave_at =
+            Some(std::time::Instant::now() - crate::sidebar::tab_strip::PEEK_CLOSE_DELAY);
+    });
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-10.0))));
+    browser.redraw(cx);
+    assert!(
+        peek_is(&browser, true, true),
+        "a frame drawn between two reads of the pointer does not close the strip it has just returned to"
+    );
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, true, false),
+        "the next read of the pointer finds it back in the reach and cancels the close"
+    );
+
+    browser
+        .host
+        .set_pointer_in_window(Some(point(px(200.0), px(-60.0))));
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        peek.leave_at =
+            Some(std::time::Instant::now() - crate::sidebar::tab_strip::PEEK_CLOSE_DELAY);
+    });
+    elapse(cx, crate::sidebar::tab_strip::PEEK_REACH_POLL * 2);
+    assert!(
+        peek_is(&browser, false, false),
+        "a pointer still past the reach when the delay ends closes the strip"
+    );
+}
+
+#[gpui::test]
 fn the_menu_bar_reach_follows_the_window_when_it_is_resized_under_the_pointer(
     cx: &mut TestAppContext,
 ) {

@@ -4354,12 +4354,11 @@ fn watch_reach_step(
     let above = !dragging && pointer.is_some_and(|at| above_peek(at, window_width, reach));
     let on_strip = pointer.is_some_and(|at| over_peek(at, window_width));
     let (changed, closing) = with_known_peek(window_id, |p| {
-        let changed = p.pointer_moved(
-            above || on_strip,
-            dragging,
-            crate::sidebar::motion_clock::now(),
-        );
-        (changed, p.out && p.leave_at.is_some())
+        let now = crate::sidebar::motion_clock::now();
+        let was_out = p.out;
+        let moved = p.pointer_moved(above || on_strip, dragging, now);
+        p.tick(now);
+        (moved || p.out != was_out, p.out && p.leave_at.is_some())
     })
     .unwrap_or((false, false));
     if changed {
@@ -4434,7 +4433,9 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
     let controls_room = peek_controls_room(controls.len());
     let now = crate::sidebar::motion_clock::now();
     let (slide, running, sliding) = with_peek(&c.window.id, |p| {
-        p.tick(now);
+        if !p.reach_watch {
+            p.tick(now);
+        }
         (p.value(now), p.running(now), p.sliding(now))
     });
     let enter_window = c.window.id.clone();
