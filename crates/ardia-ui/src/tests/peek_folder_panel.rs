@@ -186,10 +186,12 @@ impl PeekedFolder {
     }
 }
 
-fn onto_the_panel_keeps_both_open(cx: &mut TestAppContext, side: &str) {
-    let folder = PeekedFolder::open(cx, side);
-    let mut visual = folder.peek_with_pointer(cx);
-    let header = folder.hover_row(&mut visual, "group-header", "group-panel");
+fn rest_on_the_panel(
+    folder: &PeekedFolder,
+    visual: &mut VisualTestContext,
+    side: &str,
+) -> Point<Pixels> {
+    let header = folder.hover_row(visual, "group-header", "group-panel");
     let panel = visual.debug_bounds("group-panel").expect("the panel");
     let sidebar = visual.debug_bounds("peek-sidebar").expect("the sidebar");
     let far = folder.far_side(panel);
@@ -197,8 +199,8 @@ fn onto_the_panel_keeps_both_open(cx: &mut TestAppContext, side: &str) {
         !sidebar.contains(&far),
         "{side}: the far side of the panel lies outside the floating sidebar"
     );
-    glide(&mut visual, header, far);
-    frames(&mut visual, 60);
+    glide(visual, header, far);
+    frames(visual, 60);
     assert!(
         peeking(&folder.browser),
         "{side}: the floating sidebar stays out while the pointer rests on its folder's panel"
@@ -209,7 +211,38 @@ fn onto_the_panel_keeps_both_open(cx: &mut TestAppContext, side: &str) {
     );
     assert!(visual.debug_bounds("peek-sidebar").is_some());
     assert!(visual.debug_bounds("group-panel").is_some());
+    far
+}
 
+fn onto_the_panel_keeps_both_open(cx: &mut TestAppContext, side: &str) {
+    let folder = PeekedFolder::open(cx, side);
+    let mut visual = folder.peek_with_pointer(cx);
+    let far = rest_on_the_panel(&folder, &mut visual, side);
+
+    let page = folder.browser.bounds(cx, "page").expect("the page");
+    glide(&mut visual, far, page.center());
+    frames(&mut visual, 60);
+    assert!(
+        !peeking(&folder.browser),
+        "{side}: the floating sidebar closes once the pointer leaves it and its open folder panel"
+    );
+    assert!(
+        !folder.panel_shown(),
+        "{side}: the open folder panel closes once the pointer leaves it"
+    );
+    let mut visual = folder.visual(cx);
+    frames(&mut visual, 4);
+    assert!(
+        visual.debug_bounds("peek-sidebar").is_none(),
+        "{side}: the floating sidebar slid away"
+    );
+    assert!(
+        visual.debug_bounds("group-panel").is_none(),
+        "{side}: the folder's panel closed with it"
+    );
+
+    let mut visual = folder.peek_with_pointer(cx);
+    rest_on_the_panel(&folder, &mut visual, side);
     visual.simulate_input("be");
     frames(&mut visual, 10);
     let (window, key) = (
@@ -219,43 +252,25 @@ fn onto_the_panel_keeps_both_open(cx: &mut TestAppContext, side: &str) {
     assert_eq!(
         visual.update(|_, cx| group_panel_query(&window, &key, cx)),
         Some("be".to_owned()),
-        "{side}: typing over the panel reaches its search field"
+        "{side}: typing over the reopened panel reaches its search field"
     );
     assert!(
         peeking(&folder.browser),
         "{side}: typing keeps the peek out"
     );
     let beta: &'static str = format!("group-panel-row:{}", folder.tabs[1]).leak();
-    let first_row = visual
+    let beta_row = visual
         .debug_bounds(beta)
         .expect("the matching tab's row in the panel")
         .center();
-    visual.simulate_mouse_move(first_row, None, Modifiers::none());
+    visual.simulate_mouse_move(beta_row, None, Modifiers::none());
     frames(&mut visual, 4);
-    visual.simulate_click(first_row, Modifiers::none());
+    visual.simulate_click(beta_row, Modifiers::none());
     frames(&mut visual, 4);
     assert_eq!(
         folder.browser.active(),
         folder.tabs[1],
         "{side}: a click on a tab in the panel opens it"
-    );
-
-    let page = folder.browser.bounds(cx, "page").expect("the page");
-    let away = point(page.center().x, page.center().y);
-    let mut visual = folder.visual(cx);
-    glide(&mut visual, first_row, away);
-    frames(&mut visual, 60);
-    assert!(
-        !peeking(&folder.browser),
-        "{side}: the floating sidebar closes once the pointer leaves it and its folder's panel"
-    );
-    assert!(
-        visual.debug_bounds("peek-sidebar").is_none(),
-        "{side}: the floating sidebar slid away"
-    );
-    assert!(
-        visual.debug_bounds("group-panel").is_none(),
-        "{side}: the folder's panel closed with it"
     );
 }
 
