@@ -22,6 +22,7 @@ import {
   TESTFLIGHT,
   VERSION,
   WINDOWS_SETUP,
+  WINDOWS_VERSION,
 } from "../data/release";
 import { aboutArdiaPage, breadcrumbs, howToJsonLd } from "../data/jsonLd";
 
@@ -42,7 +43,7 @@ const jsonLd = [
       },
       {
         name: "Windows (10 & 11)",
-        text: "Download Ardia-Setup-x64.exe or Ardia-Setup-arm64.exe and run the self-updating per-user installer.",
+        text: `Download Ardia-${WINDOWS_VERSION}-windows-x64-setup.exe or Ardia-${WINDOWS_VERSION}-windows-arm64-setup.exe and run the self-updating per-user installer.`,
       },
       {
         name: "Linux (x86-64)",
