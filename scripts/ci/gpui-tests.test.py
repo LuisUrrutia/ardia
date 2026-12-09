@@ -386,6 +386,12 @@ class RunnerTest(unittest.TestCase):
         races = sorted(n for job in jobs if job.race for n in job.names)
         self.assertEqual(races, ["race_lab::a", "race_lab::b"])
         self.assertTrue(all(job.exe == app for job in jobs if job.race))
+        with patch.object(gpui, "list_libtests", side_effect=listing):
+            reordered, _, _ = gpui.windows_libtest_jobs(standard[::-1], ["ardia-app", "ardia-ui"])
+        self.assertEqual(
+            [(job.exe, job.names, job.race) for job in reordered],
+            [(job.exe, job.names, job.race) for job in jobs],
+        )
 
     def test_libtest_jobs_hold_race_lab_to_two_and_keep_every_worker_busy(self):
         jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, [f"race_lab::{i}"], race=True)
