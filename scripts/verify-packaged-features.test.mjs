@@ -15,6 +15,7 @@ import {
   EXTENSIONS_PROBE,
   UBO_ID,
   spawnPlan,
+  attempt,
   checkExtensionsPage,
   classify,
   gapOf,
@@ -776,6 +777,35 @@ test("a malformed /json/list fails extensions.listed even when the control socke
 });
 
 const liveTimers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+
+test("attempt keeps an earlier verdict over a run the deadline cut short or left no room for", async () => {
+  const tail = async (deadline, lastRun = () => {
+    throw new Error("timed out within 0.001 s");
+  }) => {
+    let at = 0;
+    const runs = [];
+    const verdict = await attempt(deadline, 1000, async () => {
+      runs.push(at);
+      if (runs.length === 1) throw new Error("DevTools refused the connection");
+      at = deadline;
+      return lastRun();
+    }, { now: () => at, wait: async (ms) => { at += ms - 1; } });
+    return { verdict, runs };
+  };
+  const early = await tail(1001);
+  assert.equal(early.verdict.detail, "DevTools refused the connection");
+  assert.deepEqual(early.runs, [0], "no run starts with less than its retry gap left");
+  const hung = await tail(5000);
+  assert.equal(hung.verdict.detail, "DevTools refused the connection");
+  assert.deepEqual(hung.runs, [0, 999]);
+  for (const seen of [
+    { ok: false, symptom: "not-blocked", detail: "the ad request wasn't blocked", screenshot: "features-adblock.blocks.png" },
+    { ok: false, symptom: null, detail: "the ad request wasn't blocked (first-party loaded, ad failed, network failures: net::ERR_NAME_NOT_RESOLVED)", screenshot: null },
+  ]) {
+    const observed = await tail(5000, () => seen);
+    assert.equal(observed.verdict, seen, "a failure the run saw before the deadline still wins");
+  }
+});
 
 test("uboReady and DevTools sends leave no timer holding Node open until their deadline once they answer", async () => {
   const devtools = await silentDevtools({

@@ -188,7 +188,12 @@ export function updatesExpectation({ platform, app, expect = "auto", exists = ex
   return { expect: "off", why: "a portable Windows copy (no unins000.exe) doesn't update itself; installer-check verifies the installed copy" };
 }
 
-const unanswered = (detail) => ({ ok: false, symptom: null, detail });
+const inconclusive = new WeakSet();
+const unanswered = (detail) => {
+  const verdict = { ok: false, symptom: null, detail };
+  inconclusive.add(verdict);
+  return verdict;
+};
 
 export function judgeUpdates(row, { expect, why }, expectedVersion = "") {
   if (!row || typeof row !== "object") return unanswered("features.status answered no updates row");
@@ -502,18 +507,22 @@ async function screenshot(session, file, deadline) {
   }
 }
 
-async function attempt(deadline, everyMs, run) {
+export async function attempt(deadline, everyMs, run, { now = Date.now, wait = sleep } = {}) {
   let last = null;
+  const roomForAnotherRun = () => deadline - now() >= 2 * everyMs;
+  const cutShortByDeadline = (verdict) => now() >= deadline && inconclusive.has(verdict);
   for (;;) {
+    let verdict;
     try {
-      const verdict = await run();
-      if (verdict.ok || verdict.final || Date.now() + everyMs >= deadline) return verdict;
-      last = verdict;
+      verdict = await run();
     } catch (error) {
-      last = unanswered(error.message);
-      if (Date.now() + everyMs >= deadline) return last;
+      verdict = unanswered(error.message);
     }
-    await sleep(everyMs);
+    if (verdict.ok || verdict.final) return verdict;
+    if (last && cutShortByDeadline(verdict)) return last;
+    last = verdict;
+    if (!roomForAnotherRun()) return last;
+    await wait(everyMs);
   }
 }
 
