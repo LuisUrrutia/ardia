@@ -225,7 +225,7 @@ def layout_problem(plugin, key, path):
                     manifest = archive.extractfile(member).read(1 << 20)
     except (OSError, tarfile.TarError) as error:
         return f"isn't a gzipped tar ({error})"
-    outside = next((n for n in names if n.rstrip("/") != top and not n.startswith(top + "/")), None)
+    outside = next((n for n in names if n.startswith("/") or ".." in n.split("/") or (n.rstrip("/") != top and not n.startswith(top + "/"))), None)
     if outside is not None:
         return f"has {outside!r} outside {top}/"
     if key not in PLUGIN_FOLDERS:
@@ -236,7 +236,11 @@ def layout_problem(plugin, key, path):
         declared = json.loads(manifest)
     except ValueError:
         return f"has a {top}/plugin.json that isn't JSON"
-    if not isinstance(declared, dict) or declared.get("id", declared.get("name")) != plugin["name"] or declared.get("version") != plugin["version"]:
+    if not isinstance(declared, dict):
+        return f"has a {top}/plugin.json that isn't an object"
+    if plugin.get("manifest") == 3 and (declared.get("manifest") != 3 or "id" not in declared):
+        return f"has a {top}/plugin.json that isn't manifest 3 with an id, as the pin says"
+    if declared.get("id", declared.get("name")) != plugin["name"] or declared.get("version") != plugin["version"]:
         return f"has a {top}/plugin.json that isn't {plugin['name']} {plugin['version']}"
     return None
 
