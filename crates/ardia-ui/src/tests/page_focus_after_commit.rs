@@ -657,6 +657,50 @@ fn a_window_closed_with_deferred_commit_focus_counts_it_left_to_chrome_once(
 }
 
 #[gpui::test]
+fn a_window_closed_while_a_menu_retry_waits_for_frames_counts_it_left_to_chrome_once(
+    cx: &mut TestAppContext,
+) {
+    let sharing = super::page_chrome_counts::sharing_on("commit-focus-menu-retry-closed-window");
+    let (browser, tab) = shown_page(cx);
+    send(
+        &browser,
+        cx,
+        Msg::Menu(Some((
+            MenuTarget::Tab(tab.clone()),
+            point(px(60.), px(80.)),
+        ))),
+    );
+    browser.redraw(cx);
+    let _ = super::page_chrome_counts::taken(&sharing);
+    let asks = asks_after_commit(&browser, cx, &tab);
+    assert!(asks.is_empty());
+
+    let before = browser.host.page_focus_asks().len();
+    send(&browser, cx, Msg::CloseOverlays);
+    browser.redraw(cx);
+    assert!(browser.view(cx, |view| view.ui().menu.is_none()));
+    assert!(
+        browser.host.page_focus_asks().split_off(before).is_empty(),
+        "the retried commit focus still waits out its two frames"
+    );
+
+    browser.act(
+        cx,
+        Action::CloseWindow {
+            window: browser.window.clone(),
+        },
+    );
+    assert!(browser.handle.read_with(cx, |_, _| ()).is_err());
+    let counted = super::page_chrome_counts::taken(&sharing);
+    assert_eq!(
+        counted("page_focus_after_commit_left_to_chrome"),
+        1,
+        "closing the window mid-retry counts the retried tab as left to chrome once"
+    );
+    assert_eq!(counted("page_focus_restored_after_commit"), 0);
+}
+
+#[gpui::test]
 fn peek_keeps_its_source_page_out_and_refocuses_its_own_page(cx: &mut TestAppContext) {
     let (browser, source) = shown_page(cx);
     browser.act(
