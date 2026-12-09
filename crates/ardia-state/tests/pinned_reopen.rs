@@ -551,3 +551,36 @@ fn parking_a_pin_sent_home_from_another_host_drops_that_hosts_icon() {
     assert_eq!(w.state.tabs[&back].url, HOME);
     assert_eq!(w.state.tabs[&back].favicon, None);
 }
+
+#[test]
+fn returning_a_pin_home_from_another_host_drops_that_hosts_icon_at_once() {
+    let mut w = World::new();
+    let (_, p) = pinned_at(&mut w, HOME, HOME);
+    sign_in_with_its_icon(&mut w, &p);
+    w.act(Action::ReturnToPinnedUrl { tab: p.clone() });
+    let tile = &w.state.tabs[&p];
+    assert_eq!(tile.url, HOME);
+    assert_eq!(
+        tile.favicon, None,
+        "the tile is home before the engine reports, so the sign-in icon must already be gone"
+    );
+}
+
+#[test]
+fn returning_a_pin_home_on_its_own_host_keeps_its_icon() {
+    let mut w = World::new();
+    let (_, p) = pinned_at(&mut w, HOME, HOME);
+    w.act(Action::UpdatePage {
+        tab: p.clone(),
+        update: PageUpdate {
+            url: Some(AWAY.to_owned()),
+            favicon: Some(Some("https://app.example.com/favicon.ico".to_owned())),
+            ..PageUpdate::default()
+        },
+    });
+    w.act(Action::ReturnToPinnedUrl { tab: p.clone() });
+    assert_eq!(
+        w.state.tabs[&p].favicon.as_deref(),
+        Some("https://app.example.com/favicon.ico")
+    );
+}
