@@ -2690,7 +2690,7 @@ enum Bindings {
     Live(Arc<SharedFolders>),
     Saved {
         data_dir: PathBuf,
-        keys: std::cell::OnceCell<HashSet<(String, String)>>,
+        keys: std::cell::OnceCell<HashSet<Ref>>,
     },
 }
 
