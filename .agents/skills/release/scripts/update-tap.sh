@@ -71,7 +71,7 @@ stanzas="$work/stanzas.rb"
 if [ -n "$intel_sum" ]; then
   arm_only=0
   cat > "$stanzas" <<EOF
-  arch arm: "", intel: "-x86_64"
+  arch intel: "-x86_64"
 
   version "$version"
   sha256 arm:   "$arm_sum",
