@@ -1173,13 +1173,15 @@ pub fn build_suggestions(
         let (text, url) = inline_target(&q, i.c);
         let saved = segment_cut
             .then(|| {
-                segment_folder.or_else(|| {
-                    let page = &index.pages[*index.by_key.get(&page_key(&url))?];
-                    (page.url.trim_end_matches('/') == url.trim_end_matches('/')).then_some(page)
+                segment_folder.map(|c| c.url.clone()).or_else(|| {
+                    let folder = url.strip_suffix('/')?;
+                    let row = index.visits_at.get(folder);
+                    row.or_else(|| index.marks_at.get(folder))
+                        .map(|saved| saved.url.clone())
                 })
             })
             .flatten();
-        (text, saved.map_or(url, |c| c.url.clone()))
+        (text, saved.unwrap_or(url))
     });
     let completion: String = target
         .as_ref()
@@ -2006,6 +2008,42 @@ mod tests {
         );
         assert_eq!(result.completion, "/");
         assert_eq!(first_url(&result), Some("https://www.example.com/a"));
+    }
+
+    #[test]
+    fn a_folder_bookmarked_behind_a_fragment_page_opens_as_saved() {
+        let result = suggest_from(
+            "example.com/do",
+            vec![
+                saved("https://example.com/docs#overview", "Overview", None),
+                saved("https://example.com/docs/intro", "Intro", None),
+            ],
+            vec![saved("https://example.com/docs", "Docs", None)],
+        );
+        assert_eq!(result.completion, "cs/");
+        assert_eq!(
+            page(&result.items[0]),
+            ("https://example.com/docs", "Docs", None, true, false)
+        );
+        assert_eq!(via_of(&result), Some(SuggestionVia::PathSegment));
+    }
+
+    #[test]
+    fn a_folder_visited_behind_a_fragment_page_opens_as_saved() {
+        let result = suggest_from(
+            "example.com/do",
+            vec![
+                saved("https://example.com/docs#overview", "Overview", None),
+                saved("https://example.com/docs", "Docs", None),
+                saved("https://example.com/docs/intro", "Intro", None),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(result.completion, "cs/");
+        assert_eq!(
+            page(&result.items[0]),
+            ("https://example.com/docs", "Docs", None, false, true)
+        );
     }
 
     #[test]
