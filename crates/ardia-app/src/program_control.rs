@@ -72,6 +72,7 @@ pub struct ProgramControlBook {
     drags_ended: DragsEnded,
     statuses_applied: u64,
     last_status: Option<StatusShown>,
+    sent_active: Option<(ardia_engine::EngineTabId, i32)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -507,6 +508,18 @@ impl ProgramControlBook {
         }
     }
 
+    pub fn active_to_send(
+        &mut self,
+        shown: Option<(ardia_engine::EngineTabId, i32)>,
+    ) -> Option<i32> {
+        let serving = matches!(self.server_state.as_deref(), Some("on" | "starting"));
+        if !serving || self.sent_active == shown {
+            return None;
+        }
+        self.sent_active = shown;
+        Some(shown.map_or(-1, |(_, chrome_tab)| chrome_tab))
+    }
+
     pub fn stopping_for_failure(&mut self) {
         self.stop_reason = self.reason.clone();
         self.stop_reason_kept = false;
@@ -681,6 +694,7 @@ impl AppCoordinator {
         if applied.kept_stop_reason {
             ardia_telemetry::counts::count("cli_control_failure_notes_kept");
         }
+        self.sync_cli_active_tab();
         if let Some(stop) = applied.stop
             && self.program_control_on()
         {
@@ -737,6 +751,26 @@ impl AppCoordinator {
                 break;
             };
             self.send_control(&engine, send);
+        }
+    }
+
+    pub(crate) fn sync_cli_active_tab(&self) {
+        if !self.on_main_thread() {
+            self.post(|coordinator| coordinator.sync_cli_active_tab());
+            return;
+        }
+        let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
+            return;
+        };
+        let state = self.store().snapshot();
+        let shown = crate::menu_bridge::focused_window(&state)
+            .and_then(|window| state.active_tab(window.as_str()))
+            .and_then(|tab| self.engine_tab(&tab.id))
+            .and_then(|live| Some((live, engine.tab_info(live).ok()?.tab_id)));
+        let active = self.bridge.lock().program_control.active_to_send(shown);
+        if let Some(active) = active {
+            let args = json!({ "active": active });
+            drop(engine.call_service("ac_cli_control", "", &args.to_string()));
         }
     }
 
@@ -803,6 +837,57 @@ mod recovery;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_learns_the_shown_web_tab_while_control_is_on() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        world.engine.set_service_handler("ac_cli_control", |_, _| {
+            Ok(json!({ "state": "on", "connections": 0, "generation": 1 }))
+        });
+        let actives = || -> Vec<Value> {
+            world
+                .engine
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    ardia_engine::mock::MockCall::Service { name, args, .. }
+                        if name == "ac_cli_control" =>
+                    {
+                        args.get("active").cloned()
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let chrome_tab = |tab: &ardia_state::TabId| {
+            use ardia_engine::BrowserEngine;
+            world
+                .engine
+                .tab_info(world.engine_tab(tab))
+                .expect("tab info")
+                .tab_id
+        };
+        assert!(actives().is_empty(), "nothing is sent while control is off");
+        world.app.set_control_by_user(true);
+        world.app.sync_control_server();
+        world.pump();
+        assert_eq!(actives(), vec![json!(chrome_tab(&world.front))]);
+        world
+            .app
+            .dispatch_quietly(ardia_state::Action::ActivateTab {
+                tab: world.hidden[0].clone(),
+            });
+        world.pump();
+        world.pump();
+        assert_eq!(
+            actives(),
+            vec![
+                json!(chrome_tab(&world.front)),
+                json!(chrome_tab(&world.hidden[0]))
+            ]
+        );
+    }
 
     #[test]
     fn drags_the_engine_ended_count_once_from_its_running_totals_like_the_old_app() {
