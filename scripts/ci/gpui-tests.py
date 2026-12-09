@@ -74,6 +74,7 @@ WINDOWS_RACE_LAB_THREADS = 2
 LIBTEST_CHUNK_TESTS = 24
 LIBTEST_RACE_CHUNK_TESTS = 4
 LIBTEST_CHUNK_CHARS = 12000
+LIBTEST_SLOW_SECONDS = 60
 LIBTEST_STARTED = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. ", re.MULTILINE)
 LIBTEST_OUTCOME = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
 UTF8_OUTPUT = {"encoding": "utf-8", "errors": "replace"}
@@ -776,9 +777,11 @@ def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
                 with ready:
                     running_races[0] -= job.race
                     done[0] += 1
+                    elapsed = time.monotonic() - started
+                    slow = f": {' '.join(job.names)}" if elapsed >= LIBTEST_SLOW_SECONDS else ""
                     print(
                         f"[{done[0]}/{total}] {outcome} {job.package}/{job.target} "
-                        f"{len(job.names)} test(s) in {time.monotonic() - started:.1f}s",
+                        f"{len(job.names)} test(s) in {elapsed:.1f}s{slow}",
                         flush=True,
                     )
                     ready.notify_all()
@@ -815,19 +818,42 @@ def run_linux(packages, output, *, run_harnesses=False):
     finish_portable("linux", output, harnesses, expected, ignored, passed, doctests, ignored_doctests)
 
 
-def run_windows(packages, output, *, run_harnesses=False):
+def parse_shard(text):
+    index, slash, count = text.partition("/")
+    if not (slash and index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+        raise argparse.ArgumentTypeError(f"'{text}' is not a shard such as 1/2")
+    return int(index), int(count)
+
+
+def run_windows(packages, output, *, run_harnesses=False, shard=(1, 1)):
+    index, count = shard
+    first, last = index == 1, index == count
     harnesses = list(WINDOWS_HARNESSES) if run_harnesses else []
     pkg_flags = package_flags(packages, harnesses)
     executables, standard = build_all_tests(pkg_flags, harnesses)
-    jobs, expected, ignored = windows_libtest_jobs(standard, packages)
+    every_job, every_test, ignored = windows_libtest_jobs(standard, packages)
+    jobs = every_job[index - 1::count]
+    expected = {job.identity(name) for job in jobs for name in job.names}
     workers = os.cpu_count() or 4
-    print(f"==> windows: {len(expected)} tests in {len(jobs)} libtest chunks on {workers} workers", flush=True)
+    print(
+        f"==> windows shard {index}/{count}: {len(expected)} of {len(every_test)} tests "
+        f"in {len(jobs)} of {len(every_job)} libtest chunks on {workers} workers",
+        flush=True,
+    )
     passed = run_libtest_jobs(jobs, workers=workers, race_limit=WINDOWS_RACE_LAB_THREADS)
     if passed != expected:
         raise ValueError(f"windows: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
-    lanes = [[harness_job(executables, pair) for pair in harnesses]]
-    doctests, ignored_doctests = run_lanes(lanes, beside=lambda: run_doctests(pkg_flags))
-    finish_portable("windows", output, harnesses, expected, ignored, passed, doctests, ignored_doctests)
+    run_here = harnesses if last else []
+    lanes = [[harness_job(executables, pair) for pair in run_here]]
+    doctests, ignored_doctests = 0, 0
+    if first:
+        doctests, ignored_doctests = run_lanes(lanes, beside=lambda: run_doctests(pkg_flags))
+    else:
+        run_lanes(lanes)
+    finish_portable(
+        f"windows {index}/{count}", output, run_here, expected, ignored if first else set(),
+        passed, doctests, ignored_doctests,
+    )
 
 
 def start_clippy(packages, target_dir):
@@ -1015,6 +1041,7 @@ def main():
     windows_cmd.add_argument("report", type=Path)
     windows_cmd.add_argument("--crates", required=True)
     windows_cmd.add_argument("--harnesses", action="store_true")
+    windows_cmd.add_argument("--shard", type=parse_shard, default=(1, 1))
 
     macos_cmd = subparsers.add_parser("macos")
     macos_cmd.add_argument("report", type=Path)
@@ -1041,6 +1068,7 @@ def main():
             [c for c in args.crates.split(",") if c],
             args.report.resolve(),
             run_harnesses=args.harnesses,
+            shard=args.shard,
         )
     elif args.command == "macos":
         run_macos(
