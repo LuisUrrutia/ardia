@@ -375,7 +375,16 @@ impl AppCoordinator {
         available
     }
 
-    fn request_still_open(&self, tab: &TabId, request: &Pending) -> bool {
+    fn committed_documents(&self, tab: &TabId) -> Option<i32> {
+        let engine_tab = self.engine_tab(tab)?;
+        let info = self.engine()?.tab_info(engine_tab).ok()?;
+        Some(info.committed_document_count)
+    }
+
+    fn request_still_open(&self, tab: &TabId, request: &Pending, documents: Option<i32>) -> bool {
+        if self.committed_documents(tab) != documents {
+            return false;
+        }
         let on_request_page = self
             .store
             .snapshot()
@@ -406,6 +415,7 @@ impl AppCoordinator {
             return;
         };
         let consent = crate::counted::token();
+        let documents = self.committed_documents(&tab);
         let reply = engine.pick_native_display_source(window);
         self.signal.emit(HostTopics::PAGE);
         let me = self.weak();
@@ -417,7 +427,7 @@ impl AppCoordinator {
                 }
                 return;
             };
-            if !me.request_still_open(&tab, &request) {
+            if !me.request_still_open(&tab, &request, documents) {
                 if let Some(source_id) = picked {
                     let _ = engine.global(GlobalCommand::CloseNativeDisplaySource { source_id });
                 }
@@ -805,6 +815,54 @@ mod tests {
             call,
             ardia_engine::mock::MockCall::Global(GlobalCommand::CloseNativeDisplaySource { source_id })
                 if source_id == "screen:3:0:s"
+        )));
+        assert!(!calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::AllowDesktopCapture { .. })
+        )));
+    }
+
+    #[test]
+    fn native_pick_closes_session_without_grant_when_tab_navigates_away_and_back() {
+        let (app, engine, tab) = share_test_app();
+        let engine_tab = app.engine_tab(&tab).expect("engine tab");
+        let load = |url: &str| {
+            ardia_engine::BrowserEngine::tab_command(
+                engine.as_ref(),
+                engine_tab,
+                TabCommand::LoadUrl {
+                    url: url.into(),
+                    user_initiated: true,
+                },
+            )
+            .expect("load");
+            pump_share(&app);
+        };
+        load("https://meet.example/call");
+        engine.set_native_display_picker(true);
+        engine.hold_native_display_picks(true);
+        send_display_request(&app, &tab, 9);
+        app.answer_display_request(
+            &tab,
+            Some(ardia_ui::media::share::NATIVE_WINDOW_PICK.into()),
+            false,
+        );
+        load("https://other.example/next");
+        load("https://meet.example/call");
+        assert_eq!(
+            app.store
+                .snapshot()
+                .tab(tab.as_str())
+                .map(|t| t.url.clone()),
+            Some("https://meet.example/call".into())
+        );
+        assert!(engine.finish_native_display_pick(Some("window:77:0:s".into())));
+        pump_share(&app);
+        let calls = engine.calls();
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Global(GlobalCommand::CloseNativeDisplaySource { source_id })
+                if source_id == "window:77:0:s"
         )));
         assert!(!calls.iter().any(|call| matches!(
             call,
