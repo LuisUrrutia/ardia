@@ -55,6 +55,7 @@ use std::time::Instant;
 
 use crate::scale::px;
 use ardia_state::ProfileId;
+use ardia_state::model::EffectiveLayout;
 use ardia_state::windows::WindowKind;
 use ardia_theme::layout::sidebar;
 use gpui::{
@@ -1072,7 +1073,7 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let key = format!("{}:{profile}", c.window.id);
     let handle = scroll_edge::handle(&key);
     let span = span_of(&handle);
-    let arc = c.layout.sidebar_field;
+    let arc = c.layout.layout == EffectiveLayout::ArcSidebar;
     let inner = sidebar_inner_width(c);
     let top_gap = sidebar_top_gap(c);
     let was_docked = docked_for(&key);
