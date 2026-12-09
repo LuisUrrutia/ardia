@@ -283,6 +283,10 @@ void WatchSight() {
     [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *) {
       ReconsiderAll();
     }];
+  [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+                                                              object:nil
+                                                               queue:nil
+                                                          usingBlock:^(NSNotification *) { ReconsiderAll(); }];
 }
 
 }

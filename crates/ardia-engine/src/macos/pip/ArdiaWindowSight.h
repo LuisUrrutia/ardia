@@ -13,7 +13,8 @@ struct Facts {
 
 inline bool Seen(const Facts &facts) {
   if (!facts.visible || facts.miniaturized) return false;
-  return facts.background || facts.occlusionVisible;
+  if (facts.background || facts.occlusionVisible) return true;
+  return facts.nativeFullScreen && facts.onActiveSpace;
 }
 
 }

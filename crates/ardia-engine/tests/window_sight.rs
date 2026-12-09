@@ -1,6 +1,6 @@
 #[cfg(unix)]
 #[test]
-fn a_full_screen_window_on_the_active_space_stays_seen_while_mission_control_clears_its_occlusion() {
+fn a_full_screen_window_on_the_active_space_stays_seen_under_mission_control() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = std::env::temp_dir().join(format!("ardia-window-sight-{}", std::process::id()));
     let built = std::process::Command::new("c++")
