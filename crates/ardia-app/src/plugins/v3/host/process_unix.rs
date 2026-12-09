@@ -728,9 +728,10 @@ mod tests {
             .unwrap();
         let mut writer = Some(writer);
         let mut busy = 0;
-        let found = ask_shell_pausing(&shell, Duration::from_secs(10), |_| {
+        let found = ask_shell_pausing(&shell, Duration::from_secs(10), |wait| {
             busy += 1;
             drop(writer.take());
+            std::thread::sleep(wait);
         });
         assert!(busy >= 1, "the first start hit a busy executable");
         assert!(found.is_some_and(|path| !path.is_empty()));
