@@ -739,11 +739,7 @@ fn dots_band(c: &Chrome) -> f32 {
 pub const PLUGIN_FOOTER_BAND: f32 = sidebar::FOOTER_HEIGHT;
 
 fn plugin_band(c: &Chrome) -> f32 {
-    let window = c.window.id.as_str();
-    if crate::chrome_slots::contributed_in(
-        SlotId::SidebarFooter,
-        crate::chrome_slots::private_window(window),
-    ) {
+    if crate::chrome_slots::shown_in(SlotId::SidebarFooter, c.window.id.as_str()) {
         PLUGIN_FOOTER_BAND
     } else {
         0.0
@@ -766,7 +762,6 @@ pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
     let stock = stock_footer(c, position);
     Some(
         div()
-            .id("sidebar-footer-slot")
             .debug_selector(|| "sidebar-footer-slot".into())
             .flex_none()
             .flex()

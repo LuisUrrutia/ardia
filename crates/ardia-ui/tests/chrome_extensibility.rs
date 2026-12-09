@@ -2709,12 +2709,20 @@ fn sidebar_rect(opened: &Opened, cx: &mut TestAppContext) -> ardia_ui::window::l
 fn a_sidebar_footer_view_mounts_in_the_sidebar_footer_updates_and_unmounts(
     cx: &mut TestAppContext,
 ) {
-    let opened = Opened::open(cx, |_| {});
+    let opened = Opened::open(cx, |host| {
+        host.dispatch(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        });
+    });
     let first = opened.active();
     opened.settle(cx);
     let icon = format!("tab-icon:{first}");
     let row = opened.bounds(cx, &icon).expect("a stock tab row");
-    let stock_footer = opened.bounds(cx, "sidebar-footer");
+    let stock_footer = opened
+        .bounds(cx, "sidebar-footer")
+        .expect("two profiles show the switcher");
     assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
     let note = cx.new(|_| FooterNote { height: 24.0 });
     let mount = cx.update(|cx| {
@@ -2755,11 +2763,23 @@ fn a_sidebar_footer_view_mounts_in_the_sidebar_footer_updates_and_unmounts(
         Some(row),
         "the tab list does not move"
     );
+    let switcher = opened
+        .bounds(cx, "sidebar-footer")
+        .expect("the switcher stays");
     assert_eq!(
-        opened.bounds(cx, "sidebar-footer").map(|b| b.size),
-        stock_footer.map(|b| b.size),
+        switcher.size, stock_footer.size,
         "the stock footer keeps its size"
     );
+    assert_eq!(
+        switcher.top(),
+        slot.top(),
+        "the stock footer leads the slot"
+    );
+    assert!(
+        shown.top() >= switcher.bottom(),
+        "the appended view sits below it"
+    );
+    assert_eq!(slot.bottom(), stock_footer.bottom());
     note.update(cx, |note, cx| {
         note.height = 30.0;
         cx.notify();
@@ -2788,7 +2808,46 @@ fn a_sidebar_footer_view_mounts_in_the_sidebar_footer_updates_and_unmounts(
     assert!(opened.bounds(cx, "plugin-footer-note").is_none());
     assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
     assert_eq!(opened.bounds(cx, &icon), Some(row));
-    assert_eq!(opened.bounds(cx, "sidebar-footer"), stock_footer);
+    assert_eq!(opened.bounds(cx, "sidebar-footer"), Some(stock_footer));
+}
+
+#[gpui::test]
+fn a_sidebar_footer_view_shows_in_a_private_window_only_once_its_owner_is_allowed(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open_kind(cx, WindowKind::Incognito, |_| {});
+    let first = opened.active();
+    opened.settle(cx);
+    let icon = format!("tab-icon:{first}");
+    let row = opened.bounds(cx, &icon).expect("a stock tab row");
+    let mount = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "footer-note",
+                SlotId::SidebarFooter,
+                Composition::Append,
+                cx.new(|_| FooterNote { height: 24.0 }).into(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
+    assert!(opened.bounds(cx, "plugin-footer-note").is_none());
+    assert_eq!(opened.bounds(cx, &icon), Some(row));
+    cx.update(|cx| assert!(chrome_slots::allow_private_windows("footer-note", true, cx)));
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "plugin-footer-note").is_some());
+    cx.update(|cx| {
+        assert!(chrome_slots::allow_private_windows(
+            "footer-note",
+            false,
+            cx
+        ));
+        assert!(mount.dispose(cx));
+    });
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "sidebar-footer-slot").is_none());
 }
 
 #[gpui::test]
