@@ -2623,7 +2623,7 @@ impl AppCoordinator {
                 );
             }
             self.tag_for_restore(tab, engine_tab, &listed.engine_profile_id(), &engine);
-            if reopening && internal.is_none() && plugin_page.is_none() {
+            if reopening && internal.is_none() {
                 self.bridge
                     .lock()
                     .lifecycle
