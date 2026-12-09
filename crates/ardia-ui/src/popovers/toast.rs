@@ -48,6 +48,7 @@ pub const BUSY_TAB_ACTION: &str = "busyTab:";
 pub const CAPTURE_SAVE_ACTION: &str = "captureSave:";
 pub const SHORTCUT_HINT_ACTION: &str = "shortcutHint:";
 pub const COPY_URL_HINT: &str = "Copy links faster by pressing";
+pub const SHORTCUT_HINT_ICON: &str = "lightbulb.fill";
 
 pub fn open_settings_action(section: &str) -> String {
     format!("{OPEN_SETTINGS_ACTION}:{section}")
@@ -262,12 +263,14 @@ pub fn copied(message: impl Into<String>, now: i64) -> Toast {
 }
 
 pub fn shortcut_hint(message: impl Into<String>, keys: &str, now: i64) -> Toast {
-    toast(
+    let mut shown = toast(
         message,
         ToastKind::Info,
         Some(&format!("{SHORTCUT_HINT_ACTION}{keys}")),
         now,
-    )
+    );
+    shown.icon = Some(SHORTCUT_HINT_ICON.to_owned());
+    shown
 }
 
 pub fn hinted_keys(toast: &Toast) -> Option<&str> {
@@ -286,6 +289,8 @@ pub fn copy_url_hint(state: &BrowserState, now: i64) -> Option<Toast> {
 pub fn icon_motion(toast: &Toast) -> Option<IconMotion> {
     if opened_tab(toast).is_some() {
         Some(IconMotion::NewTab)
+    } else if hinted_keys(toast).is_some() {
+        Some(IconMotion::Idea)
     } else if toast.icon.as_deref() == Some(COPIED_ICON) {
         Some(IconMotion::Copied)
     } else {
@@ -819,6 +824,7 @@ pub fn toast_icon_frame(
     let layers = match motion {
         IconMotion::Copied => copied_layers(symbol, fallback, color, age),
         IconMotion::NewTab => new_tab_layers(symbol, fallback, color, age),
+        IconMotion::Idea => idea_layers(symbol, fallback, color, age),
     };
     div()
         .relative()
@@ -870,6 +876,18 @@ fn copied_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) ->
     vec![
         layer(glyph),
         burst(move |window, drawn| toast_motion::paint_copied_dots(window, drawn, age, color)),
+    ]
+}
+
+fn idea_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) -> Vec<AnyElement> {
+    let frame = toast_motion::idea_frame(age);
+    let glyph =
+        symbol_icon(symbol, fallback, TOAST_ICON, color).in_pieces(Rc::new(move |placed| {
+            toast_motion::idea_pieces(placed, frame)
+        }));
+    vec![
+        layer(glyph),
+        burst(move |window, drawn| toast_motion::paint_idea_rays(window, drawn, age, color)),
     ]
 }
 
@@ -1975,6 +1993,9 @@ mod tests {
     fn a_shortcut_hint_is_a_capsule_until_its_keycap_runs_out_of_room() {
         let hint = shortcut_hint(COPY_URL_HINT, "⇧⌘C", 0);
         assert_eq!(hinted_keys(&hint), Some("⇧⌘C"));
+        assert_eq!(hint.icon.as_deref(), Some(SHORTCUT_HINT_ICON));
+        assert!(Icon::from_symbol(SHORTCUT_HINT_ICON).is_some());
+        assert_eq!(icon_motion(&hint), Some(IconMotion::Idea));
         assert_eq!(hint.kind, ToastKind::Info);
         assert!(toast_buttons(hint.action.as_deref().expect("keys")).is_empty());
         assert!(fits_capsule(&hint, None));
