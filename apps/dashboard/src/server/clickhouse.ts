@@ -113,6 +113,14 @@ export function recentQueryStats() {
   };
 }
 
+function safeHost(url: string): string | null {
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
 export function clickhouseConnectionInfo() {
   const host = serverEnv("CLICKHOUSE_HOST");
   const url = serverEnv("CLICKHOUSE_URL");
@@ -120,7 +128,7 @@ export function clickhouseConnectionInfo() {
   return {
     configured: Boolean(url || host) && Boolean(serverEnv("CLICKHOUSE_USER") && serverEnv("CLICKHOUSE_PASSWORD")),
     mode,
-    target: host ? `${host}:8123` : url ? new URL(url).host : null,
+    target: host ? `${host}:8123` : url ? safeHost(url) : null,
     user: serverEnv("CLICKHOUSE_USER") ?? null,
   };
 }
@@ -129,6 +137,8 @@ function endpoint(params: QueryParams, extraSettings?: Record<string, string>) {
   const base = serverEnv("CLICKHOUSE_URL") ?? (serverEnv("CLICKHOUSE_HOST") ? `http://${serverEnv("CLICKHOUSE_HOST")}:8123/` : null);
   if (!base) throw new Error("ClickHouse is not configured: set CLICKHOUSE_URL or CLICKHOUSE_HOST");
   const url = new URL(base);
+  url.username = "";
+  url.password = "";
   for (const [key, value] of Object.entries({ ...SETTINGS, ...extraSettings })) url.searchParams.set(key, value);
   for (const [name, value] of paramSearch(params)) url.searchParams.set(name, value);
   return url;
@@ -228,26 +238,35 @@ export async function queryWithMeta(
 ): Promise<QueryMetaResult> {
   const timeoutSec = Math.min(30, Math.max(2, Math.floor(options.timeoutSeconds ?? 20)));
   const maxRows = Math.min(10_000, Math.max(1, Math.floor(options.maxResultRows ?? 5_000)));
-  const release = await adminSlots.acquire(options.signal);
-  try {
-    return await executeRaw(sql, options.params ?? {}, options.signal, {
-      timeoutMs: (timeoutSec + 5) * 1000,
-      settings: {
-        readonly: "2",
-        max_execution_time: String(timeoutSec),
-        max_result_rows: String(maxRows),
-        max_result_bytes: String(MAX_ADMIN_RESULT_BYTES),
-        result_overflow_mode: "break",
-        output_format_json_quote_64bit_integers: "1",
-        limit: String(maxRows),
-      },
-      source: options.source ?? "workbench",
-      maxResponseBytes: MAX_ADMIN_RESULT_BYTES,
-      label: options.label,
-    });
-  } finally {
-    release();
+  const lane = adminLane.getStore();
+  const signal = lane ? (options.signal ? AbortSignal.any([options.signal, lane.signal]) : lane.signal) : options.signal;
+  const task = (async () => {
+    const release = await (lane ? lane.slots : adminSlots).acquire(signal);
+    try {
+      return await executeRaw(sql, options.params ?? {}, signal, {
+        timeoutMs: (timeoutSec + 5) * 1000,
+        settings: {
+          readonly: "2",
+          max_execution_time: String(timeoutSec),
+          max_result_rows: String(maxRows),
+          max_result_bytes: String(MAX_ADMIN_RESULT_BYTES),
+          result_overflow_mode: "break",
+          output_format_json_quote_64bit_integers: "1",
+          limit: String(maxRows),
+        },
+        source: options.source ?? "workbench",
+        maxResponseBytes: MAX_ADMIN_RESULT_BYTES,
+        label: options.label,
+      });
+    } finally {
+      release();
+    }
+  })();
+  if (lane) {
+    lane.pending.add(task);
+    task.finally(() => lane.pending.delete(task)).catch(() => undefined);
   }
+  return task;
 }
 
 async function execute(job: Job): Promise<Rows> {

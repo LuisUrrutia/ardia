@@ -23,7 +23,7 @@ const MIN_SEGMENT_PAIRS = 10;
 const MIN_SERIES_DAYS = 14;
 const DAY_MS = 86_400_000;
 
-const APP_ACTIVITY_EVENTS = ["app_launched", "perf_launch", "app_session_ended", "perf_memory", "usage_counts"] as const;
+const APP_ACTIVITY_EVENTS = ["app_launched", "perf_launch", "app_session_ended", "perf_memory"] as const;
 const APP_ACTIVITY_IN = APP_ACTIVITY_EVENTS.map((e) => `'${e}'`).join(", ");
 
 type MetricSql = {

@@ -55,7 +55,8 @@ function PulseCell({
 }
 
 function InsightRow({ item }: { item: InsightCardData }) {
-  const range = useRange();
+  const pageRange = useRange();
+  const range = item.correlate?.range ?? pageRange;
   const correlateSearch = item.correlate
     ? {
         ...(range === "7d" ? {} : { range }),
@@ -83,6 +84,7 @@ function InsightRow({ item }: { item: InsightCardData }) {
             <span className="text-[11px] text-muted-foreground">{item.category}</span>
           </div>
           <p className="text-xs text-pretty text-muted-foreground">{item.detail}</p>
+          {item.evidence ? <p className="text-[11px] text-pretty text-muted-foreground/80">{item.evidence}</p> : null}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-3 pl-4 sm:pl-0">
@@ -134,9 +136,9 @@ function OverviewPage() {
                 />
                 <PulseCell
                   label="New installs"
-                  value={p.newInstalls !== null ? formatExact(p.newInstalls) : "–"}
-                  delta={<Delta value={p.newInstalls} previous={p.prevNewInstalls} format="count" />}
-                  sub={p.firstLaunches !== null ? `${formatExact(p.firstLaunches)} first` : undefined}
+                  value={p.newInstallsCompleteDays !== null ? formatExact(p.newInstallsCompleteDays) : p.newInstalls !== null ? formatExact(p.newInstalls) : "–"}
+                  delta={<Delta value={p.newInstallsCompleteDays} previous={p.prevNewInstallsCompleteDays} format="count" />}
+                  sub={p.newInstalls !== null && p.newInstallsCompleteDays !== null ? `full days · +${formatExact(Math.max(0, p.newInstalls - p.newInstallsCompleteDays))} today` : undefined}
                   to="/users"
                 />
                 <PulseCell
@@ -151,7 +153,7 @@ function OverviewPage() {
                   value={formatPercent(p.d1Retention, 0)}
                   sub={
                     p.d7Retention !== null
-                      ? `D1 · ${formatPercent(p.d7Retention, 0)} D7${p.d7Historical ? " (14d hist)" : ""}`
+                      ? `${p.d1Retention !== null ? "D1 · " : "D1 pending · "}${formatPercent(p.d7Retention, 0)} D7${p.d7Historical ? " (14d hist)" : ""}`
                       : `${formatExact(p.d1People)} people`
                   }
                   to="/funnels"
@@ -162,7 +164,7 @@ function OverviewPage() {
                   delta={<Delta value={p.cleanExitRate} previous={p.prevCleanExitRate} format="percent" />}
                   sub={
                     p.crashesPer100Launches !== null
-                      ? `${p.crashesPer100Launches.toFixed(2)} crashes/100${p.prevStableVersion ? ` · vs ${p.prevStableVersion}` : ""}`
+                      ? `${p.crashesPer100Launches.toFixed(2)} crashes/100 launches${p.prevStableVersion ? ` · vs ${p.prevStableVersion}` : ""}`
                       : undefined
                   }
                   to="/health"

@@ -443,7 +443,16 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
       try {
         const payload = await callTool(toolName, toolArgs, signal);
         const text = JSON.stringify(payload);
-        if (Buffer.byteLength(text, "utf8") * 2 > MAX_MCP_RESPONSE_BYTES) {
+        const response = {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text }],
+            structuredContent: payload,
+            isError: false,
+          },
+        };
+        if (Buffer.byteLength(JSON.stringify(response), "utf8") > MAX_MCP_RESPONSE_BYTES) {
           return {
             jsonrpc: "2.0",
             id,
@@ -453,15 +462,7 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
             },
           };
         }
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text }],
-            structuredContent: payload,
-            isError: false,
-          },
-        };
+        return response;
       } catch (err) {
         return {
           jsonrpc: "2.0",
@@ -472,6 +473,9 @@ async function dispatchRpc(req: JsonRpcRequest, signal?: AbortSignal) {
           },
         };
       }
+    }
+    if (method === "resources/templates/list") {
+      return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
     }
     if (method === "resources/list") {
       return { jsonrpc: "2.0", id, result: { resources: MCP_RESOURCES } };
@@ -584,20 +588,26 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
       return jsonResponse(rpcError(null, -32600, `Invalid Request: batches are limited to ${MAX_BATCH_MESSAGES} messages`), 400);
     }
     const serializedParts: string[] = [];
+    const overflowMessage = `Batch response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; split the batch or narrow your queries.`;
     let totalBytes = 2;
+    let overflowed = false;
     for (const item of body) {
+      if (overflowed) {
+        const skipped = classifyMessage(item);
+        if (skipped.kind === "request") serializedParts.push(JSON.stringify(rpcError(skipped.request.id, -32000, overflowMessage)));
+        else if (skipped.kind === "invalid") serializedParts.push(JSON.stringify(rpcError(skipped.id, -32600, skipped.message)));
+        continue;
+      }
       const response = await handleMessage(item, request.signal);
       if (!response) continue;
-      const serialized = JSON.stringify(response);
-      const nextBytes = totalBytes + Buffer.byteLength(serialized, "utf8") + (serializedParts.length ? 1 : 0);
-      if (nextBytes > MAX_MCP_RESPONSE_BYTES) {
-        return jsonResponse(
-          rpcError(null, -32000, `Batch response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; split the batch or narrow your queries.`),
-          413,
-        );
+      const separator = serializedParts.length ? 1 : 0;
+      let serialized = JSON.stringify(response);
+      if (totalBytes + Buffer.byteLength(serialized, "utf8") + separator > MAX_MCP_RESPONSE_BYTES) {
+        overflowed = true;
+        serialized = JSON.stringify(rpcError(response.id ?? null, -32000, overflowMessage));
       }
       serializedParts.push(serialized);
-      totalBytes = nextBytes;
+      totalBytes += Buffer.byteLength(serialized, "utf8") + separator;
     }
     if (!serializedParts.length) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
     return rawJsonResponse(`[${serializedParts.join(",")}]`);
@@ -607,10 +617,7 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
   if (!response) return new Response(null, { status: 202, headers: EMPTY_HEADERS });
   const serialized = JSON.stringify(response);
   if (Buffer.byteLength(serialized, "utf8") > MAX_MCP_RESPONSE_BYTES) {
-    return jsonResponse(
-      rpcError(response.id ?? null, -32000, `Response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; narrow your query.`),
-      413,
-    );
+    return jsonResponse(rpcError(response.id ?? null, -32000, `Response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; narrow your query.`));
   }
   return rawJsonResponse(serialized);
 }

@@ -10,6 +10,10 @@ import { healthVersions } from "./health";
 import { performanceAll } from "./performance";
 import { usersActive } from "./users";
 
+const MIN_GROUP_SAMPLES = 30;
+const MIN_GROUP_PEOPLE = 10;
+const MIN_FREEZE_PEOPLE = 3;
+
 export type InsightTone = "positive" | "warning" | "critical" | "discovery";
 
 export type InsightCardData = {
@@ -27,6 +31,7 @@ export type InsightCardData = {
     y?: CorrelationMetricId;
     segment?: SegmentId;
     outcome?: CohortOutcomeId;
+    range?: RangeKey;
   };
 };
 
@@ -89,7 +94,11 @@ async function tabMemoryScaling(startMs: number, signal?: AbortSignal) {
        corr(toFloat64OrZero(LogAttributes['tabs']), toFloat64OrZero(LogAttributes['total_mb'])),
        quantileIf(0.5)(toFloat64OrZero(LogAttributes['total_mb']), toUInt32OrZero(LogAttributes['tabs']) BETWEEN 1 AND 5),
        quantileIf(0.5)(toFloat64OrZero(LogAttributes['total_mb']), toUInt32OrZero(LogAttributes['tabs']) >= 21),
-       count()
+       count(),
+       countIf(toUInt32OrZero(LogAttributes['tabs']) BETWEEN 1 AND 5),
+       countIf(toUInt32OrZero(LogAttributes['tabs']) >= 21),
+       uniqIf(DistinctId, toUInt32OrZero(LogAttributes['tabs']) BETWEEN 1 AND 5),
+       uniqIf(DistinctId, toUInt32OrZero(LogAttributes['tabs']) >= 21)
      FROM ${otelLogs(startMs)}
      WHERE Event = 'perf_memory' AND ${OTEL_APP_SOURCE} AND ${otelDateSpan(startMs)}
        AND toFloat64OrZero(LogAttributes['total_mb']) > 0 AND toUInt32OrZero(LogAttributes['tabs']) > 0 AND toUInt32OrZero(LogAttributes['tabs']) <= 500`,
@@ -101,6 +110,10 @@ async function tabMemoryScaling(startMs: number, signal?: AbortSignal) {
     lowTabsMb: num(row?.[1]),
     highTabsMb: num(row?.[2]),
     samples: num(row?.[3]),
+    lowSamples: num(row?.[4]),
+    highSamples: num(row?.[5]),
+    lowPeople: num(row?.[6]),
+    highPeople: num(row?.[7]),
   };
 }
 
@@ -145,7 +158,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
         id: `retention-driver-${topRetention.key}`,
         category: "Retention",
         tone: "positive",
-        headline: `${topRetention.label} on the first active day predicts ${topRetention.lift.toFixed(1)}× higher return rate`,
+        headline: `${topRetention.label} on the first active day goes with ${topRetention.lift.toFixed(1)}× the return rate`,
         metric: `${Math.round(topRetention.withRate * 100)}% vs ${Math.round(topRetention.withoutRate * 100)}%`,
         detail: `${Math.round(topRetention.adoption * 100)}% of opted-in users did this on their first active day in the range and came back on a later day more often than those who didn't.`,
         evidence: `${topRetention.withCount.toLocaleString("en-US")} users · adj p = ${topRetention.adjustedP < 0.001 ? "<0.001" : topRetention.adjustedP.toFixed(3)}`,
@@ -156,7 +169,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
   }
 
   if (referrers.length >= 2) {
-    const best = [...referrers].filter((r) => r.macVisitors >= 40).sort((a, b) => b.conversionRate - a.conversionRate)[0];
+    const best = [...referrers].filter((r) => r.macVisitors >= 40 && r.downloads >= 10).sort((a, b) => b.conversionRate - a.conversionRate)[0];
     if (best && best.liftVsAverage >= 1.2) {
       insights.push({
         id: `referrer-winner-${best.referrer}`,
@@ -171,7 +184,16 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     }
   }
 
-  if (scaling && scaling.r !== null && scaling.samples >= 50 && scaling.lowTabsMb > 0 && scaling.highTabsMb > 0) {
+  if (
+    scaling &&
+    scaling.r !== null &&
+    scaling.lowSamples >= MIN_GROUP_SAMPLES &&
+    scaling.highSamples >= MIN_GROUP_SAMPLES &&
+    scaling.lowPeople >= MIN_GROUP_PEOPLE &&
+    scaling.highPeople >= MIN_GROUP_PEOPLE &&
+    scaling.lowTabsMb > 0 &&
+    scaling.highTabsMb > 0
+  ) {
     const ratio = scaling.highTabsMb / scaling.lowTabsMb;
     insights.push({
       id: "tabs-memory-scaling",
@@ -180,7 +202,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       headline: `21+ open tabs use ${ratio.toFixed(1)}× the RAM of 1–5 tabs`,
       metric: `${(scaling.highTabsMb / 1024).toFixed(1)} GB vs ${(scaling.lowTabsMb / 1024).toFixed(1)} GB`,
       detail: `Memory correlates at r = ${scaling.r.toFixed(2)} with open tab count across ${scaling.samples.toLocaleString("en-US")} real memory samples.`,
-      evidence: "Pearson r computed directly on perf_memory samples",
+      evidence: `${scaling.highPeople.toLocaleString("en-US")} people with 21+ tabs, ${scaling.lowPeople.toLocaleString("en-US")} with 1–5 · Pearson r on perf_memory samples`,
       to: "/correlations",
       correlate: { mode: "scatter", x: "tabs", y: "total_mb", segment: "channel" },
     });
@@ -200,7 +222,7 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
         category: "Stability",
         tone: worse ? "critical" : cleanSession >= 0.99 ? "positive" : "warning",
         headline: worse ? `Unclean exits climbed +${diff.toFixed(1)} pts on ${latest.version}` : `${latest.version} has ${(cleanSession * 100).toFixed(1)}% clean sessions`,
-        metric: `${crashesPer100.toFixed(2)} crashes / 100`,
+        metric: `${crashesPer100.toFixed(2)} crashes / 100 launches`,
         detail: `${latest.crashes.toLocaleString("en-US")} native crash reports across ${latest.totalLaunches.toLocaleString("en-US")} recorded launches (${(latest.uncleanRate * 100).toFixed(1)}% unclean across ${latest.launches.toLocaleString("en-US")} measured exits${prev && prev.uncleanRate !== null ? `; prev ${prev.version}: ${(prev.uncleanRate * 100).toFixed(1)}%` : ""}).`,
         evidence: `${latest.users.toLocaleString("en-US")} opted-in users on ${latest.version}`,
         to: "/health",
@@ -208,19 +230,20 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     }
   }
 
-  if (freezes && freezes.signatures.length > 0) {
-    const top = freezes.signatures[0]!;
-    const totalMin = Math.round(freezes.frozenMs / 60_000);
+  const topFreeze = freezes?.signatures[0];
+  if (freezes && topFreeze && topFreeze.people >= MIN_FREEZE_PEOPLE) {
+    const top = topFreeze;
+    const topMin = Math.round(top.frozenMs / 60_000);
     insights.push({
       id: `freeze-top-${top.signature.slice(0, 16)}`,
       category: "Performance",
       tone: freezes.freezes >= 500 ? "warning" : "discovery",
       headline: `Top freeze hits ${top.people.toLocaleString("en-US")} users (${top.activity || top.thread || "main"})`,
-      metric: `${totalMin.toLocaleString("en-US")} min frozen`,
-      detail: `${freezes.freezes.toLocaleString("en-US")} freezes across the last 7d; top signature accounts for ${top.freezes.toLocaleString("en-US")} stalls on ${top.latestVersion}.`,
+      metric: `${topMin.toLocaleString("en-US")} min frozen`,
+      detail: `${freezes.freezes.toLocaleString("en-US")} freezes in the last 7 days; the top signature accounts for ${top.freezes.toLocaleString("en-US")} of them${top.latestVersion ? ` (newest affected version ${top.latestVersion})` : ""}.`,
       evidence: top.topFrames[0] ?? top.signature,
       to: "/performance",
-      correlate: { mode: "scatter", x: "tabs", y: "freezes", segment: "channel" },
+      correlate: { mode: "scatter", x: "tabs", y: "freezes", segment: "channel", range: "7d" },
     });
   }
 
@@ -272,6 +295,8 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
       dauSpark: (users?.measured ?? []).slice(-14).map((v) => v ?? 0),
       daysSpark: (users?.days ?? []).slice(-14),
       newInstalls: users?.installs.newInstalls.value ?? null,
+      newInstallsCompleteDays: users?.installs.completeDays.value ?? null,
+      prevNewInstallsCompleteDays: users?.installs.completeDays.previous ?? null,
       prevNewInstalls: users?.installs.comparable ? users.installs.newInstalls.previous : null,
       firstLaunches: users?.installs.firstLaunches.value ?? null,
       installsSpark: (users?.firstLaunches ?? []).slice(-14),

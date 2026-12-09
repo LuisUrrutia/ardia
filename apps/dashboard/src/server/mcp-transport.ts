@@ -127,7 +127,7 @@ export function classifyMessage(raw: unknown): ClassifiedMessage {
     return { kind: "invalid", id: hasId ? id : null, message: "Invalid Request: params must be an object or array" };
   }
   if (!hasId) return { kind: "notification" };
-  if (!validId(message.id)) return { kind: "invalid", id: null, message: "Invalid Request: id must be a string, number, or null" };
+  if (!validId(message.id) || message.id === null) return { kind: "invalid", id: null, message: "Invalid Request: request id must be a string or number" };
   return {
     kind: "request",
     request: { jsonrpc: "2.0", id: message.id, method: message.method, params: (params ?? {}) as Record<string, unknown> },

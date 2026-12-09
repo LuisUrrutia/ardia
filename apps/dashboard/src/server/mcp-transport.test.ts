@@ -68,4 +68,6 @@ test("valid notifications and responses are acknowledged; malformed ones get -32
   assert.equal(classifyMessage({ jsonrpc: "2.0", id: 4, error: "not-an-object" }).kind, "invalid");
   assert.equal(classifyMessage({ jsonrpc: "2.0", id: 4, method: "ping", result: {} }).kind, "invalid");
   assert.equal(classifyMessage({ jsonrpc: "2.0", method: "notifications/initialized", error: { code: -1, message: "bad" } }).kind, "invalid");
+  assert.deepEqual(classifyMessage({ jsonrpc: "2.0", id: null, method: "ping" }), { kind: "invalid", id: null, message: "Invalid Request: request id must be a string or number" });
+  assert.deepEqual(classifyMessage({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }), { kind: "response" });
 });

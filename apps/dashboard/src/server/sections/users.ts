@@ -150,6 +150,10 @@ export async function usersActive(range: RangeKey, signal?: AbortSignal) {
   const windowDay = floorDay(w.start);
   const prevDay = w.prevStart === null ? null : floorDay(w.prevStart);
   const inRange = (f: (d: DayCount) => number) => byDay.filter((d) => d.day >= windowDay).reduce((s, d) => s + f(d), 0);
+  const todayDay = floorDay(Date.now());
+  const completeSpan = Math.max(0, todayDay - windowDay);
+  const completeFrom = windowDay - completeSpan;
+  const sumDays = (from: number, to: number, f: (d: DayCount) => number) => byDay.filter((d) => d.day >= from && d.day < to).reduce((s, d) => s + f(d), 0);
   const inPrevious = (f: (d: DayCount) => number) =>
     prevDay === null ? null : byDay.filter((d) => d.day >= prevDay && d.day < windowDay).reduce((s, d) => s + f(d), 0);
   const summary = activeSummary(byDay, w.end);
@@ -173,6 +177,10 @@ export async function usersActive(range: RangeKey, signal?: AbortSignal) {
     ...summary,
     installs: {
       newInstalls: { value: inRange((d) => d.newInstalls), previous: inPrevious((d) => d.newInstalls) },
+      completeDays: {
+        value: completeSpan > 0 ? sumDays(windowDay, todayDay, (d) => d.newInstalls) : null,
+        previous: completeSpan > 0 && w.prevStart !== null && completeFrom >= DAILY_COUNT_START_MS ? sumDays(completeFrom, windowDay, (d) => d.newInstalls) : null,
+      },
       firstLaunches: { value: inRange((d) => d.firstLaunches), previous: inPrevious((d) => d.firstLaunches) },
       comparable: prevDay !== null && prevDay >= DAILY_COUNT_START_MS,
     },

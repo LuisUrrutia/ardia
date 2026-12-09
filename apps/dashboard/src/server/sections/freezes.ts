@@ -3,6 +3,7 @@ import { frameNames } from "../frame-symbols";
 import { OTEL_APP_SOURCE, otelRecentDays, otelLogs } from "../sql";
 import { topOwnFrames } from "../../lib/freeze-frames";
 import { frameLabel, frameName } from "../../lib/native-frames";
+import { newestVersion } from "../../lib/versions";
 
 export type FreezeSignature = {
   signature: string;
@@ -28,7 +29,7 @@ export async function freezesBySignature(signal?: AbortSignal) {
          sum(toUInt64OrZero(LogAttributes['freeze_ms'])) AS frozen_ms,
          topK(1)(LogAttributes['freeze_thread'])[1] AS thread,
          topK(1)(LogAttributes['activity'])[1] AS activity,
-         argMax(toString(AppVersion), Timestamp) AS latest_version,
+         groupUniqArray(64)(toString(AppVersion)) AS versions,
          argMax(LogAttributes['freeze_frames'], Timestamp) AS frames,
          argMax(LogAttributes['freeze_images'], Timestamp) AS images
        FROM ${from}
@@ -41,7 +42,7 @@ export async function freezesBySignature(signal?: AbortSignal) {
     query(
       `SELECT uniqExact(DistinctId), count(), sum(toUInt64OrZero(LogAttributes['freeze_ms']))
        FROM ${from}
-       WHERE Event = 'app_freeze' AND ${span} AND ${OTEL_APP_SOURCE}`,
+       WHERE Event = 'app_freeze' AND ${span} AND ${OTEL_APP_SOURCE} AND LogAttributes['signature'] != ''`,
       signal,
     ),
   ]);
@@ -54,7 +55,7 @@ export async function freezesBySignature(signal?: AbortSignal) {
     frozenMs: num(r[3]),
     thread: str(r[4]),
     activity: str(r[5]),
-    latestVersion: str(r[6]),
+    latestVersion: newestVersion(r[6]),
     topFrames: tops[i]!.map((f) => frameLabel(f, names)),
     rawFrames: tops[i]!.map((f) => f.raw),
     named: tops[i]!.some((f) => frameName(f, names)),
