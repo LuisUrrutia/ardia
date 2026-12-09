@@ -190,3 +190,27 @@ fn the_indicator_shows_only_for_tabs_with_a_container(cx: &mut TestAppContext) {
     assert!(wash(&plain).is_none());
     assert!(wash(&boxed).is_some());
 }
+
+#[gpui::test]
+fn without_engine_support_only_a_container_tab_can_go_back_to_default(cx: &mut TestAppContext) {
+    use crate::popovers::tab_menu_extras::container_entries_where;
+    let browser = Browser::open(cx);
+    remove_defaults(&browser, cx);
+    let tab = browser.active();
+    let bank = create(&browser, cx, &tab, "Bank");
+    let entries = |browser: &Browser| {
+        let state = browser.state();
+        let listed = state.tab(tab.as_str()).expect("tab").clone();
+        container_entries_where(&state, &listed, false)
+    };
+    assert!(entries(&browser).is_empty());
+    browser.act(
+        cx,
+        Action::MoveTabToContainer {
+            tab: tab.clone(),
+            container: Some(bank),
+        },
+    );
+    let menu = entries(&browser);
+    assert_eq!(titles(children(&menu, &["Move to Container"])), ["Default"]);
+}

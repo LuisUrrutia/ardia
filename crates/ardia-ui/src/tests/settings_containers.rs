@@ -169,3 +169,29 @@ fn searching_for_container_finds_the_rows(cx: &mut TestAppContext) {
     assert!(hits.contains(&"profiles.containers"), "{hits:?}");
     assert!(hits.contains(&"profiles.containerIndicator"), "{hits:?}");
 }
+
+#[gpui::test]
+fn clearing_a_container_asks_first_then_clears_only_that_container(cx: &mut TestAppContext) {
+    let (host, _, mut v) = settings(cx);
+    let snapshot = host.store().snapshot();
+    let found = snapshot.profile(profile(&host).as_str()).expect("profile");
+    let work = found.containers[1].id.clone();
+    let sel = format!("container-clear:{}", work.as_str());
+    let cleared = |host: &MockUiHost| {
+        host.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::mock::HostCall::ClearContainerData { container, .. } => Some(container),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    scroll_to(&mut v, &sel);
+    host.set_confirm_answer(false);
+    click(&mut v, &sel);
+    assert!(cleared(&host).is_empty(), "declining keeps the data");
+    host.set_confirm_answer(true);
+    click(&mut v, &sel);
+    assert_eq!(cleared(&host), [work]);
+    assert_eq!(names(&host).len(), 4, "the container itself stays");
+}

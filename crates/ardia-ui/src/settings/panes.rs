@@ -1795,7 +1795,7 @@ fn tab_strip_mode(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
 pub const CONTAINER_INDICATORS: [(&str, &str, &str); 3] = [
     ("tint", "Tint", "The tab takes on the container colour."),
     ("lines", "Lines", "A coloured line marks the tab."),
-    ("glossy", "Glossy", "The tab gets a glossy colour finish."),
+    ("glossy", "Glossy", "A colour sheen fades down the tab."),
 ];
 
 fn tab_indicator(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
@@ -1826,7 +1826,8 @@ fn tab_indicator(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                             height: PICTURE_MEDIUM,
                             picture: crate::settings::indicator_previews::preview(
                                 &view.look.p,
-                                value,
+                                ardia_state::settings::ContainerIndicator::from_key(value)
+                                    .unwrap_or_default(),
                             ),
                             msg,
                         },

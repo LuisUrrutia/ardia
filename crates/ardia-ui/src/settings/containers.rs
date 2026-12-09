@@ -34,6 +34,7 @@ const ICON_CLOSE: &str = "settings:containerIconClose";
 const SAVE: &str = "settings:containerSave";
 const EDIT: &str = "settings:containerEdit:";
 const COLOR: &str = "settings:containerColor:";
+const CLEAR: &str = "settings:containerClear:";
 pub const COMMAND_PREFIX: &str = "settings:container";
 
 pub struct ContainerSheet {
@@ -57,12 +58,23 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let Some(found) = view.state.profile(profile.as_str()) else {
         return div().into_any_element();
     };
+    let supported = crate::popovers::tab_menu_extras::TAB_CONTAINERS;
     let mut rows: Vec<AnyElement> = found
         .containers
         .iter()
-        .map(|container| container_row(view, &profile, container))
+        .map(|container| container_row(view, &profile, container, supported))
         .collect();
-    if rows.is_empty() {
+    if !supported {
+        rows.push(
+            div()
+                .px(px(ROW_PAD_X))
+                .py(px(ROW_PAD_Y))
+                .text_size(px(type_size::caption()))
+                .text_color(p.text_secondary)
+                .child("Tab containers aren\u{2019}t available on this system yet.")
+                .into_any_element(),
+        );
+    } else if rows.is_empty() {
         rows.push(
             div()
                 .px(px(ROW_PAD_X))
@@ -73,7 +85,7 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .into_any_element(),
         );
     }
-    rows.push(
+    rows.extend(supported.then(|| {
         div()
             .flex()
             .justify_end()
@@ -83,8 +95,8 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 PushButton::new("container-add", "Add Container…", &p)
                     .on_click(view.emit.click(Msg::Command(SharedString::new_static(ADD)))),
             )
-            .into_any_element(),
-    );
+            .into_any_element()
+    }));
     div()
         .id(SharedString::from(format!("setting:{}", row.id)))
         .debug_selector(move || format!("setting:{}", row.id))
@@ -92,10 +104,18 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .into_any_element()
 }
 
+fn row_button(key: String, button: PushButton) -> AnyElement {
+    div()
+        .debug_selector(move || key)
+        .child(button)
+        .into_any_element()
+}
+
 fn container_row(
     view: &SettingsWindowView,
     profile: &ProfileId,
     container: &Container,
+    supported: bool,
 ) -> AnyElement {
     let p = view.look.p;
     let id = container.id.as_str().to_owned();
@@ -124,30 +144,30 @@ fn container_row(
                 .text_color(p.text)
                 .child(SharedString::from(container.name.clone())),
         )
-        .child(
-            div()
-                .debug_selector({
-                    let key = format!("container-edit:{id}");
-                    move || key
-                })
-                .child(
-                    PushButton::new(format!("container-edit:{id}"), "Edit", &p).on_click(
+        .children(supported.then(|| {
+            row_button(
+                format!("container-clear:{id}"),
+                PushButton::new(format!("container-clear:{id}"), "Clear Data\u{2026}", &p)
+                    .on_click(
                         view.emit
-                            .click(Msg::Command(SharedString::from(format!("{EDIT}{id}")))),
+                            .click(Msg::Command(SharedString::from(format!("{CLEAR}{id}")))),
                     ),
+            )
+        }))
+        .children(supported.then(|| {
+            row_button(
+                format!("container-edit:{id}"),
+                PushButton::new(format!("container-edit:{id}"), "Edit", &p).on_click(
+                    view.emit
+                        .click(Msg::Command(SharedString::from(format!("{EDIT}{id}")))),
                 ),
-        )
-        .child(
-            div()
-                .debug_selector({
-                    let key = format!("container-remove:{id}");
-                    move || key
-                })
-                .child(
-                    PushButton::new(format!("container-remove:{id}"), "Remove", &p)
-                        .on_click(view.emit.click(remove)),
-                ),
-        )
+            )
+        }))
+        .child(row_button(
+            format!("container-remove:{id}"),
+            PushButton::new(format!("container-remove:{id}"), "Remove", &p)
+                .on_click(view.emit.click(remove)),
+        ))
         .into_any_element()
 }
 
@@ -318,6 +338,8 @@ impl SettingsWindowView {
             self.open_container_sheet(None, window, cx);
         } else if let Some(id) = command.strip_prefix(EDIT) {
             self.open_container_sheet(Some(id), window, cx);
+        } else if let Some(id) = command.strip_prefix(CLEAR) {
+            self.confirm_clear_container(id, window, cx);
         } else if let Some(key) = command.strip_prefix(COLOR) {
             self.pick_container_color(key, cx);
         } else if command == ICON {
@@ -327,6 +349,51 @@ impl SettingsWindowView {
         } else if command == SAVE {
             self.save_container_sheet(window, cx);
         }
+    }
+
+    fn confirm_clear_container(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = panes::selected_profile(self) else {
+            return;
+        };
+        let Some(container) = self
+            .state
+            .profile(profile.as_str())
+            .and_then(|owner| owner.containers.iter().find(|c| c.id.as_str() == id))
+            .cloned()
+        else {
+            return;
+        };
+        let answer =
+            self.host
+                .confirm_attached(window, cx, clear_container_question(&container.name));
+        let host = self.host.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if !answer.await.unwrap_or(false) {
+                return;
+            }
+            let cleared = host
+                .clear_container_data(profile, container.id.clone())
+                .await;
+            if cleared == Ok(true) {
+                return;
+            }
+            let shown = cx.update(|window, cx| {
+                window.prompt(
+                    gpui::PromptLevel::Critical,
+                    &format!(
+                        "\u{201c}{}\u{201d} couldn\u{2019}t be cleared",
+                        container.name
+                    ),
+                    Some("Its site data is unchanged."),
+                    &["OK"],
+                    cx,
+                )
+            });
+            if let Ok(shown) = shown {
+                let _ = shown.await;
+            }
+        })
+        .detach();
     }
 
     fn open_container_sheet(
@@ -481,5 +548,14 @@ impl SettingsWindowView {
         };
         self.host.dispatch(action);
         self.close_sheets(window, cx);
+    }
+}
+
+pub fn clear_container_question(name: &str) -> crate::host::Confirmation {
+    crate::host::Confirmation {
+        title: format!("Clear data for \u{201c}{name}\u{201d}?"),
+        message: "Sites in this container will forget their cookies, storage, and cached files. Its tabs and your other containers stay as they are.".to_owned(),
+        confirm: "Clear Data".to_owned(),
+        destructive: true,
     }
 }

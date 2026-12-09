@@ -1,65 +1,50 @@
+use ardia_state::settings::ContainerIndicator;
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, hsla};
 
 use crate::look::Palette;
 use crate::scale::px;
 use crate::settings::mini_window::Look;
+use crate::sidebar::row_look::{ContainerMark, container_wash_inset};
 
 const TAB_HEIGHT: f32 = 14.0;
 const TAB_WIDTH: f32 = 34.0;
-const LINE: f32 = 2.0;
-const TINT_ALPHA: f32 = 0.35;
-const SHINE_ALPHA: f32 = 0.45;
+const TAB_RADIUS: f32 = 4.0;
+const LINE_INSET: f32 = 3.0;
 const CONTAINER_HUE: f32 = 0.08;
 
-fn tab(base: Hsla, mode: &str) -> AnyElement {
-    let colour = hsla(CONTAINER_HUE, 0.85, 0.55, 1.0);
+fn tab(base: Hsla, style: Option<ContainerIndicator>) -> AnyElement {
     let body = div()
         .relative()
         .w(px(TAB_WIDTH))
         .h(px(TAB_HEIGHT))
-        .rounded(px(4.))
+        .rounded(px(TAB_RADIUS))
         .overflow_hidden()
         .bg(base);
-    match mode {
-        "plain" => body.into_any_element(),
-        "lines" => body
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(LINE))
-                    .bg(colour),
-            )
+    match style {
+        Some(style) => body
+            .child(container_wash_inset(
+                ContainerMark {
+                    color: hsla(CONTAINER_HUE, 0.85, 0.55, 1.0),
+                    style,
+                },
+                TAB_RADIUS,
+                LINE_INSET,
+            ))
             .into_any_element(),
-        "glossy" => body
-            .bg(colour.opacity(0.8))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top_0()
-                    .h(px(TAB_HEIGHT / 2.))
-                    .bg(hsla(0., 0., 1., SHINE_ALPHA)),
-            )
-            .into_any_element(),
-        _ => body.bg(colour.opacity(TINT_ALPHA)).into_any_element(),
+        None => body.into_any_element(),
     }
 }
 
-pub fn preview(p: &Palette, mode: &str) -> AnyElement {
-    let look = Look::settings(p);
-    let plain = look.bar;
+pub fn preview(p: &Palette, style: ContainerIndicator) -> AnyElement {
+    let plain = Look::settings(p).bar;
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .gap(px(4.))
-        .child(tab(plain, "plain"))
-        .child(tab(plain, mode))
-        .child(tab(plain, "plain"))
+        .child(tab(plain, None))
+        .child(tab(plain, Some(style)))
+        .child(tab(plain, None))
         .into_any_element()
 }

@@ -373,6 +373,10 @@ pub fn container_mark(state: &BrowserState, tab: &Tab) -> Option<ContainerMark> 
 }
 
 pub fn container_wash(mark: ContainerMark, radius: f32) -> Div {
+    container_wash_inset(mark, radius, CONTAINER_LINE_INSET)
+}
+
+pub fn container_wash_inset(mark: ContainerMark, radius: f32, line_inset: f32) -> Div {
     match mark.style {
         ContainerIndicator::Tint => div()
             .absolute()
@@ -393,8 +397,8 @@ pub fn container_wash(mark: ContainerMark, radius: f32) -> Div {
         ContainerIndicator::Lines => div()
             .absolute()
             .left_0()
-            .top(px(CONTAINER_LINE_INSET))
-            .bottom(px(CONTAINER_LINE_INSET))
+            .top(px(line_inset))
+            .bottom(px(line_inset))
             .w(px(CONTAINER_LINE_WIDTH))
             .rounded_r(px(CONTAINER_LINE_WIDTH))
             .bg(mark.color),
