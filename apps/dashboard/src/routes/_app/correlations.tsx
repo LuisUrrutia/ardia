@@ -333,14 +333,21 @@ function ScatterLab({
         <>
           <div className="grid grid-cols-2 divide-y divide-border rounded-xl border border-border bg-card sm:grid-cols-5 sm:divide-x sm:divide-y-0">
             <div className="grid gap-0.5 px-4 py-3">
-              <span className="text-[11px] text-muted-foreground">Pearson r</span>
-              <span className="text-xl font-semibold tnum">{data.r !== null ? data.r.toFixed(3) : "–"}</span>
-              <span className={cn("text-[11px] font-medium", strengthColor(data.interpretation.significant ? data.r : null))}>{data.interpretation.strength}</span>
+              <span className="text-[11px] text-muted-foreground">{data.granularity === "sample" ? "Pearson r (per-user)" : "Pearson r"}</span>
+              <span className="text-xl font-semibold tnum">{(data.granularity === "sample" ? data.userR : data.r) !== null ? (data.granularity === "sample" ? data.userR : data.r)!.toFixed(3) : "–"}</span>
+              <span className={cn("text-[11px] font-medium", strengthColor(data.interpretation.significant ? (data.granularity === "sample" ? data.userR : data.r) : null))}>{data.interpretation.strength}</span>
             </div>
             <div className="grid gap-0.5 px-4 py-3">
               <span className="text-[11px] text-muted-foreground">R²</span>
-              <span className="text-xl font-semibold tnum">{data.rSquared !== null ? `${(data.rSquared * 100).toFixed(1)}%` : "–"}</span>
-              <span className="text-[11px] text-muted-foreground tnum">{formatExact(data.n)} pairs</span>
+              <span className="text-xl font-semibold tnum">
+                {(() => {
+                  const activeR = data.granularity === "sample" ? data.userR : data.r;
+                  return activeR !== null ? `${(activeR * activeR * 100).toFixed(1)}%` : "–";
+                })()}
+              </span>
+              <span className="text-[11px] text-muted-foreground tnum">
+                {data.granularity === "sample" ? `${formatExact(data.userCount)} users · ${formatExact(data.n)} samples` : `${formatExact(data.n)} users`}
+              </span>
             </div>
             <div className="grid gap-0.5 px-4 py-3">
               <span className="text-[11px] text-muted-foreground">Slope</span>
@@ -505,7 +512,7 @@ function ScatterLab({
                 { key: "count", header: "Samples", align: "right", sort: (r) => r.count, cell: (r) => formatExact(r.count) },
                 {
                   key: "r",
-                  header: "Pearson r",
+                  header: data.granularity === "sample" ? "Pearson r (per-user)" : "Pearson r",
                   align: "right",
                   sort: (r) => r.r ?? -2,
                   cell: (r) => <span className={cn("font-mono font-medium", strengthColor(r.significant ? r.r : null))}>{r.r !== null ? r.r.toFixed(3) : "–"}</span>,
