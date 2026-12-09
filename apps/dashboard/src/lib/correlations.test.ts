@@ -45,8 +45,9 @@ test("small slopes keep their signal instead of rounding to +0", () => {
   assert.equal(formatSlope(null, "ms"), "–");
 });
 
-test("too few pairs never claim a strength", () => {
+test("too few pairs never claim a strength, and constant series report no variance", () => {
   assert.equal(interpretCorrelation(0.95, 9).strength, "Insufficient data");
+  assert.equal(interpretCorrelation(null, 14).strength, "No variance");
   assert.equal(interpretCorrelation(0.95, 30).strength, "Strong positive");
 });
 

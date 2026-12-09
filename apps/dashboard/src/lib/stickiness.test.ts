@@ -19,5 +19,6 @@ test("stickiness compares a complete week's average DAU with that week's WAU, no
 
 test("an incomplete or empty week reports no stickiness instead of a wild ratio", () => {
   assert.equal(lastWeekStickiness(week(MONDAY - 7 * DAY, [300, 310], [400, 60]), MONDAY), null);
+  assert.equal(lastWeekStickiness(week(MONDAY - 7 * DAY, [300, 310, 0, 305, 295, 200, 210], [400, 60, 0, 20, 15, 10, 5]), MONDAY), null);
   assert.equal(lastWeekStickiness(week(MONDAY - 7 * DAY, [1, 1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0, 0]), MONDAY), null);
 });

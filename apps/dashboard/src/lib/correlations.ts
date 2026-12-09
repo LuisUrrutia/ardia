@@ -152,8 +152,11 @@ export function tsMetricDef(id: string) {
 }
 
 export function interpretCorrelation(r: number | null, n: number): { strength: string; direction: "positive" | "negative" | "neutral"; summary: string } {
-  if (r === null || !Number.isFinite(r) || n < 10) {
+  if (n < 10) {
     return { strength: "Insufficient data", direction: "neutral", summary: `Need at least 10 paired observations (currently ${n}).` };
+  }
+  if (r === null || !Number.isFinite(r)) {
+    return { strength: "No variance", direction: "neutral", summary: `One series is constant across all ${n.toLocaleString("en-US")} paired observations, so Pearson r is undefined.` };
   }
   const abs = Math.abs(r);
   const direction = r > 0.08 ? "positive" : r < -0.08 ? "negative" : "neutral";

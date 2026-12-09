@@ -9,12 +9,15 @@ import {
   pearsonWithCount,
   scoreCohortFactors,
   tsMetricDef,
+  type CohortCorrelationRequest,
   type CohortOutcomeId,
   type CorrelationMetricId,
+  type ScatterCorrelationRequest,
   type SegmentId,
+  type TimeSeriesCorrelationRequest,
   type TimeSeriesMetricId,
 } from "../../lib/correlations";
-import { windowFor, type RangeKey } from "../../lib/range";
+import { windowFor } from "../../lib/range";
 import { num, query, str } from "../clickhouse";
 import { dayBuckets, floorDay } from "../series";
 import { OTEL_APP_SOURCE, OTEL_DAILY, OTEL_MAC, OTEL_SITE, at, otelDateSpan, otelDayBucket, otelLogs } from "../sql";
@@ -76,7 +79,7 @@ function aggSql(spec: MetricSql, alias: string): string {
   return `quantileIf(0.5)(${spec.expr}, ${eventMatch(spec)} AND (${spec.filter})) AS ${alias}`;
 }
 
-export async function correlateMetrics(input: { range: RangeKey; x: CorrelationMetricId; y: CorrelationMetricId; segment: SegmentId }, signal?: AbortSignal) {
+export async function correlateMetrics(input: ScatterCorrelationRequest, signal?: AbortSignal) {
   const w = windowFor(input.range);
   const xDef = metricDef(input.x);
   const yDef = metricDef(input.y);
@@ -245,9 +248,14 @@ const FEATURES: readonly FeatureSpec[] = [
   { key: "split_view", label: "Opened Split View", group: "Power workflows", sql: (c) => `maxIf(Event = 'split_view_opened', ${c})` },
   { key: "pip", label: "Used Picture-in-Picture", group: "Media", sql: (c) => `maxIf(Event = 'pip_shown', ${c})` },
   { key: "profile_switch", label: "Switched profiles", group: "Power workflows", sql: (c) => `maxIf(Event = 'profile_switched', ${c})` },
-  { key: "settings", label: "Customized settings", group: "Personalization", sql: (c) => `maxIf(Event = 'settings_section_opened', ${c})` },
-  { key: "extensions", label: "Loaded extensions", group: "Ecosystem", sql: (c) => `maxIf(Event IN ('extensions_loaded', 'extension_installed'), ${c})` },
-  { key: "sync", label: "Used Sync", group: "Ecosystem", sql: (c) => `maxIf(Event = 'sync_toggled', ${c})` },
+  { key: "settings", label: "Opened settings", group: "Personalization", sql: (c) => `maxIf(Event = 'settings_section_opened', ${c})` },
+  {
+    key: "extensions",
+    label: "Loaded extensions",
+    group: "Ecosystem",
+    sql: (c) => `maxIf((Event = 'extensions_loaded' AND toUInt32OrZero(LogAttributes['enabled']) > 0) OR Event = 'extension_installed', ${c})`,
+  },
+  { key: "sync", label: "Enabled Sync", group: "Ecosystem", sql: (c) => `maxIf(Event = 'sync_toggled' AND LogAttributes['on'] = 'true', ${c})` },
   { key: "translate", label: "Used Translate", group: "Features", sql: (c) => `maxIf(Event = 'translate_used', ${c})` },
   { key: "power_launches", label: "Frequent launches (5+)", group: "Engagement", sql: (c) => `toUInt8(countIf(Event = 'app_launched' AND (${c})) >= 5)` },
   { key: "updated", label: "Updated Ardia", group: "Release", sql: (c) => `maxIf(Event = 'app_updated', ${c})` },
@@ -283,7 +291,7 @@ const COHORT_EVENTS = [
   "cli_command",
 ];
 
-export async function correlateCohorts(input: { range: RangeKey; outcome: CohortOutcomeId }, signal?: AbortSignal) {
+export async function correlateCohorts(input: CohortCorrelationRequest, signal?: AbortSignal) {
   const w = windowFor(input.range);
   const outcomeDef = COHORT_OUTCOMES.find((o) => o.id === input.outcome) ?? COHORT_OUTCOMES[0]!;
   const span = otelDateSpan(w.start);
@@ -450,7 +458,7 @@ async function fetchCoverageDays(group: string, startMs: number, signal?: AbortS
   return new Set(rows.map((r) => num(r[0])));
 }
 
-export async function correlateTimeSeries(input: { range: RangeKey; left: TimeSeriesMetricId; right: TimeSeriesMetricId }, signal?: AbortSignal) {
+export async function correlateTimeSeries(input: TimeSeriesCorrelationRequest, signal?: AbortSignal) {
   const w = windowFor(input.range);
   const start = floorDay(Math.min(w.start, w.end - (MIN_SERIES_DAYS - 1) * DAY_MS));
   const days = dayBuckets(start, w.end);
@@ -464,7 +472,8 @@ export async function correlateTimeSeries(input: { range: RangeKey; left: TimeSe
   ]);
   const leftValues = alignDailySeries(days, leftMap, leftDef.unit === "count", leftCoverage);
   const rightValues = alignDailySeries(days, rightMap, rightDef.unit === "count", rightCoverage);
-  const completeLen = Math.max(0, days.length - 1);
+  const todayUtc = floorDay(Date.now());
+  const completeLen = days.filter((d) => d < todayUtc).length;
   const lx = leftValues.slice(0, completeLen);
   const rx = rightValues.slice(0, completeLen);
   const lag0 = pearsonWithCount(lx, rx);

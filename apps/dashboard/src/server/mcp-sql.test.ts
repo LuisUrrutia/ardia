@@ -113,6 +113,7 @@ test("system tables and columns named like keywords stay readable", () => {
     'SELECT "Settings" FROM system.processes',
     "SELECT 1 AS format",
     "SELECT query, `Settings` FROM system.query_log LIMIT 1",
+    "SHOW CREATE TABLE telemetry.otel_logs",
   ];
   for (const sql of allowed) {
     assert.equal(validateReadOnlySql(sql).ok, true, `Expected allowed: ${sql}`);
@@ -123,6 +124,9 @@ test("system tables and columns named like keywords stay readable", () => {
     "SELECT 1 FROM telemetry.otel_logs UNION ALL SYSTEM FLUSH LOGS",
     "SELECT 1 FORMAT JSON",
     "SELECT 1 INTO OUTFILE '/tmp/x'",
+    "SELECT * FROM `\\x75rl`('http://example.com')",
+    'SELECT * FROM "\\u0075rl"(\'http://example.com\')',
+    "CREATE TABLE x (a Int32)",
   ];
   for (const sql of blocked) {
     assert.equal(validateReadOnlySql(sql).ok, false, `Expected blocked: ${sql}`);

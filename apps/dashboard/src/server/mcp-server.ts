@@ -206,7 +206,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
       queryWithMeta(
         `SELECT count() AS events, uniq(DistinctId) AS users, min(Timestamp) AS first_seen, max(Timestamp) AS last_seen, groupUniqArray(5)(toString(ServiceName)) AS services
          FROM telemetry.otel_logs FINAL
-         WHERE Event = '${event}' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE`,
+         WHERE Event = '${event}' AND ServiceName NOT IN ('ardia-selftest', 'netnyahoo-selftest') AND ServiceVersion != '0.0.0-selftest' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE`,
         { signal, source: "mcp", maxResultRows: 10, label: "mcp:events:summary" },
       ),
       queryWithMeta(
@@ -216,7 +216,7 @@ export async function runEventsInspection(event?: string, days = 7, limit = 40, 
            FROM (
              SELECT LogAttributes
              FROM telemetry.otel_logs FINAL
-             WHERE Event = '${event}' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE
+             WHERE Event = '${event}' AND ServiceName NOT IN ('ardia-selftest', 'netnyahoo-selftest') AND ServiceVersion != '0.0.0-selftest' AND toDate(Timestamp) >= today() - ${safeDays} AND toDate(Timestamp) <= today() AND Timestamp <= now() + INTERVAL 5 MINUTE
              LIMIT 200
            )
          )
@@ -589,22 +589,40 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
     }
     const serializedParts: string[] = [];
     const overflowMessage = `Batch response exceeds the ${Math.round(MAX_MCP_RESPONSE_BYTES / 1_048_576)} MB limit; split the batch or narrow your queries.`;
+    const errorReserveBytes = 512 * body.length;
     let totalBytes = 2;
     let overflowed = false;
-    for (const item of body) {
+    for (let idx = 0; idx < body.length; idx++) {
+      const item = body[idx];
       if (overflowed) {
         const skipped = classifyMessage(item);
-        if (skipped.kind === "request") serializedParts.push(JSON.stringify(rpcError(skipped.request.id, -32000, overflowMessage)));
-        else if (skipped.kind === "invalid") serializedParts.push(JSON.stringify(rpcError(skipped.id, -32600, skipped.message)));
+        const errJson =
+          skipped.kind === "request"
+            ? JSON.stringify(rpcError(skipped.request.id, -32000, overflowMessage))
+            : skipped.kind === "invalid"
+              ? JSON.stringify(rpcError(skipped.id, -32600, skipped.message))
+              : null;
+        if (!errJson) continue;
+        const sep = serializedParts.length ? 1 : 0;
+        const bytes = Buffer.byteLength(errJson, "utf8") + sep;
+        if (totalBytes + bytes > MAX_MCP_RESPONSE_BYTES) {
+          return jsonResponse(rpcError(null, -32000, overflowMessage));
+        }
+        serializedParts.push(errJson);
+        totalBytes += bytes;
         continue;
       }
       const response = await handleMessage(item, request.signal);
       if (!response) continue;
       const separator = serializedParts.length ? 1 : 0;
       let serialized = JSON.stringify(response);
-      if (totalBytes + Buffer.byteLength(serialized, "utf8") + separator > MAX_MCP_RESPONSE_BYTES) {
+      const remainingReserve = Math.min(errorReserveBytes, 512 * (body.length - idx - 1));
+      if (totalBytes + Buffer.byteLength(serialized, "utf8") + separator + remainingReserve > MAX_MCP_RESPONSE_BYTES) {
         overflowed = true;
         serialized = JSON.stringify(rpcError(response.id ?? null, -32000, overflowMessage));
+        if (totalBytes + Buffer.byteLength(serialized, "utf8") + separator > MAX_MCP_RESPONSE_BYTES) {
+          return jsonResponse(rpcError(null, -32000, overflowMessage));
+        }
       }
       serializedParts.push(serialized);
       totalBytes += Buffer.byteLength(serialized, "utf8") + separator;

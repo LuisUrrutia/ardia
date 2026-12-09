@@ -359,6 +359,13 @@ export function query(sql: string, signal?: AbortSignal, policy: CachePolicy = D
   cacheMisses++;
   if (hit && now - hit.at >= hit.policy.keepMs) forget(key);
   if (lane && !inFlight.has(key)) return runOnAdminLane(key, sql, params, signal, policy, lane);
+  if (lane) {
+    const combined = signal ? AbortSignal.any([signal, lane.signal]) : lane.signal;
+    const joined = run(key, sql, params, combined, policy);
+    lane.pending.add(joined);
+    joined.finally(() => lane.pending.delete(joined)).catch(() => undefined);
+    return joined;
+  }
   return run(key, sql, params, signal, policy);
 }
 

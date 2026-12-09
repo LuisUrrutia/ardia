@@ -378,6 +378,8 @@ function ScatterLab({
                     <CartesianGrid stroke="var(--grid)" vertical={false} />
                     <XAxis
                       dataKey="xMid"
+                      type="number"
+                      domain={["dataMin", "dataMax"]}
                       tickLine={false}
                       axisLine={false}
                       tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}

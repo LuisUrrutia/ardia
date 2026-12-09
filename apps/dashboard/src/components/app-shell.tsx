@@ -188,6 +188,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   const [active, setActive] = useState(0);
   const navigate = useNavigate();
   const range = useSearch({ from: "/_app" }).range;
+  const { setOpenMobile } = useSidebar();
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -197,10 +198,11 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
       setActive(0);
       return;
     }
+    setOpenMobile(false);
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
     return () => previous?.focus();
-  }, [open]);
+  }, [open, setOpenMobile]);
 
   const filtered = useMemo(() => {
     const q = queryText.trim().toLowerCase();

@@ -98,8 +98,8 @@ function stripCommentsAndStrings(input: string): Stripped {
       const identifier = quote !== "'";
       clean += ch;
       if (ch === "\\" && next !== undefined) {
+        if (identifier) return refused("Backslash escapes inside quoted identifiers are not accepted");
         clean += next;
-        if (identifier) emitIdentifier(next);
         i += 2;
         continue;
       }
@@ -186,7 +186,15 @@ export function validateReadOnlySql(rawSql: string): ValidatedSql {
   if (/\bFORMAT\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(bare) || /\bINTO\s+OUTFILE\b/i.test(bare)) {
     return { ok: false, error: "Omit FORMAT and INTO OUTFILE clauses; results are returned as structured JSON" };
   }
+  const isShowCreate = /^\s*SHOW\s+CREATE\b/i.test(bare);
   for (const kw of FORBIDDEN_KEYWORDS) {
+    if (kw === "CREATE" && isShowCreate) {
+      const rest = bare.replace(/^\s*SHOW\s+CREATE\b/i, "SHOW");
+      if (new RegExp(`(?<!\\.\\s*)(?<!\\bAS\\s+)\\bCREATE\\b(?!\\s*[.(])`, "i").test(rest)) {
+        return { ok: false, error: "Forbidden SQL keyword: CREATE" };
+      }
+      continue;
+    }
     const pattern = new RegExp(`(?<!\\.\\s*)(?<!\\bAS\\s+)\\b${kw}\\b(?!\\s*[.(])`, "i");
     if (pattern.test(bare)) return { ok: false, error: `Forbidden SQL keyword: ${kw}` };
   }

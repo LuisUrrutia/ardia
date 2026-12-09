@@ -26,7 +26,7 @@ export const Route = createFileRoute("/_app/explorer")({
 const TEMPLATES = [
   {
     label: "DAU by version",
-    sql: `SELECT toString(AppVersion) AS version, count() AS pings, countIf(LogAttributes['first'] = 'true') AS new_installs\nFROM telemetry.otel_logs\nWHERE Event = 'daily_active'\n  AND ServiceName = 'ardia-app'\n  AND Lib = 'ardia-daily'\n  AND LogAttributes['$environment'] = 'production'\n  AND toDate(Timestamp) >= today() - 7 AND toDate(Timestamp) <= today()\nGROUP BY version\nORDER BY pings DESC\nLIMIT 25`,
+    sql: `SELECT toString(AppVersion) AS version, count() AS pings, countIf(LogAttributes['first'] = 'true') AS new_installs\nFROM telemetry.otel_logs FINAL\nWHERE Event = 'daily_active'\n  AND ServiceName = 'ardia-app'\n  AND Lib = 'ardia-daily'\n  AND LogAttributes['$environment'] = 'production'\n  AND toDate(Timestamp) >= today() - 7 AND toDate(Timestamp) <= today()\nGROUP BY version\nORDER BY pings DESC\nLIMIT 25`,
   },
   {
     label: "Top freezes",
