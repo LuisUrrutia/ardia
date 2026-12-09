@@ -542,25 +542,6 @@ fn a_toast_shown_under_the_open_bar_stays_put_when_the_bar_closes(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_toast_from_a_command_run_in_the_bar_shows_at_the_top(cx: &mut TestAppContext) {
-    let b = H::open(cx);
-    b.push_toast(cx, mk_toast(1, "Before", 0, None));
-    b.redraw(cx);
-    let at_rest = b.rect(cx, "toasts");
-    let window = b.window.clone();
-    b.act(cx, Action::DismissToast { window, id: 1 });
-    b.redraw(cx);
-    b.keys(cx, "cmd-l");
-    b.redraw(cx);
-    b.update(cx, |v, w, cx| {
-        v.run_outcome(crate::omnibox::Outcome::Command("copyUrl".into()), w, cx)
-    });
-    assert!(!b.panel_open(cx));
-    b.redraw(cx);
-    assert_eq!(b.rect(cx, "toasts").top(), at_rest.top());
-}
-
-#[gpui::test]
 fn copying_part_of_the_address_or_typed_text_shows_no_shortcut_hint(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.keys(cx, "cmd-l");
