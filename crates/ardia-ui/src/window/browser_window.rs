@@ -5609,10 +5609,8 @@ impl BrowserWindowView {
         let shown_toasts: Vec<&ardia_state::windows::Toast> =
             crate::popovers::toast::shown_toasts(&state, &browser).collect();
         let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
-        self.toast_stack.settle_clear_of_bar(
-            self.panel.is_open() && !self.panel.is_hero(),
-            !toast_ids.is_empty(),
-        );
+        self.toast_stack
+            .settle_clear_of_bar(self.panel.is_open() && !self.panel.is_hero());
         let toasts_sliding = self.toast_stack.sync(&toast_ids, still, now);
         let toasts_now = crate::sidebar::motion_clock::now_ms();
         let first_painted = self

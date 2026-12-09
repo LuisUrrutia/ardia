@@ -1090,8 +1090,8 @@ impl ToastStack {
         }
     }
 
-    pub fn settle_clear_of_bar(&mut self, bar_open: bool, any_shown: bool) {
-        if !any_shown {
+    pub fn settle_clear_of_bar(&mut self, bar_open: bool) {
+        if self.shown.is_empty() {
             self.anchor = if bar_open {
                 StackAnchor::Bottom
             } else {
@@ -1987,24 +1987,30 @@ mod tests {
 
     #[test]
     fn the_stack_moves_clear_of_the_bar_only_while_it_is_empty() {
+        let now = Instant::now();
         let mut stack = ToastStack::default();
         assert!(!stack.at_bottom());
-        stack.settle_clear_of_bar(true, false);
+        stack.settle_clear_of_bar(true);
         assert!(
             stack.at_bottom(),
-            "an open bar sends new toasts to the bottom"
+            "a toast arriving under the open bar goes to the bottom"
         );
-        stack.settle_clear_of_bar(false, true);
+        stack.sync_with(&[1], true, now, |_| None);
+        stack.settle_clear_of_bar(false);
         assert!(
             stack.at_bottom(),
             "a toast on screen never jumps when the bar closes"
         );
-        stack.settle_clear_of_bar(false, false);
+        stack.sync_with(&[], true, now, |_| None);
+        stack.settle_clear_of_bar(true);
+        assert!(stack.at_bottom());
+        stack.settle_clear_of_bar(false);
         assert!(
             !stack.at_bottom(),
-            "once empty, the stack goes back to the top"
+            "a toast arriving as the bar closes goes to the top"
         );
-        stack.settle_clear_of_bar(true, true);
+        stack.sync_with(&[2], true, now, |_| None);
+        stack.settle_clear_of_bar(true);
         assert!(
             !stack.at_bottom(),
             "a toast on screen never jumps when the bar opens"
