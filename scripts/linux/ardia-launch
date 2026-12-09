@@ -16,7 +16,22 @@ data_home=${XDG_DATA_HOME:-}
 [[ "$data_home" == /* ]] || data_home="${HOME:-}/.local/share"
 ardia_command="${ARDIA_CLI_HOME:-$data_home/ardia/cli}/current/bin/ardia"
 command_word='^[abcdefghijklmnopqrstuvwxyz][abcdefghijklmnopqrstuvwxyz0123456789-]*$'
-if [[ $# -gt 0 && "$1" =~ $command_word && ! -f "$1" && $EUID -ne 0 && -f "$ardia_command" && -x "$ardia_command" ]]; then
+names_a_command() {
+  local argument
+  while [[ $# -gt 0 ]]; do
+    argument=$1
+    shift
+    case "$argument" in
+      --skill) return 0 ;;
+      --port | --ws | --data-dir | --timeout) [[ $# -gt 0 && "$1" != -* ]] && shift ;;
+      --port=* | --ws=* | --data-dir=* | --timeout=* | --json) ;;
+      *) [[ "$argument" =~ $command_word && ! -f "$argument" ]]; return ;;
+    esac
+  done
+  return 1
+}
+
+if [[ $EUID -ne 0 && -f "$ardia_command" && -x "$ardia_command" ]] && names_a_command "$@"; then
   exec "$ardia_command" "$@"
 fi
 
