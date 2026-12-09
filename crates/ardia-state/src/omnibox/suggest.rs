@@ -13,7 +13,6 @@ use crate::omnibox::url::{
     spaced_address_guess,
 };
 use std::cmp::Ordering;
-use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 const DAY_MS: f64 = 86_400_000.0;
@@ -703,6 +702,24 @@ fn segment_end(q: &str, c: &Candidate) -> Option<usize> {
     .then_some(slash)
 }
 
+struct Segment<'c> {
+    visits: u64,
+    top_s: f64,
+    pick: Option<Ranked<'c>>,
+    pick_cut: bool,
+    folder: Option<(f64, &'c Candidate)>,
+}
+
+fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
+    let typed = typed_end(&c.shown, q)?;
+    if let Some(cut) = segment_end(q, c) {
+        return Some((segment_path(c, Some(cut)), Some(cut), true));
+    }
+    let page_end = c.shown.find(['?', '#']).unwrap_or(c.shown.len());
+    (typed <= page_end && !c.shown_clipped)
+        .then(|| (segment_path(c, Some(page_end)), None, inline_match(c, q)))
+}
+
 fn segment_path(c: &Candidate, cut: Option<usize>) -> &str {
     let folder = c.shown[..cut.unwrap_or(c.shown.len())].trim_end_matches('/');
     &folder[folder.find('/').unwrap_or(folder.len())..]
@@ -945,7 +962,7 @@ pub fn build_suggestions(
     let mut tab_rows: Vec<Ranked<'_>> = Vec::new();
     let mut inline: Option<Ranked<'_>> = None;
     let by_segment = q.contains('/');
-    let mut segments: HashMap<&str, (u64, bool, Ranked<'_>)> = HashMap::new();
+    let mut segments: HashMap<&str, Segment<'_>> = HashMap::new();
     let mut segment_counted_pages: HashSet<&str> = HashSet::new();
     let mut order = 0usize;
     let has_renamed = !renamed_keys.is_empty();
@@ -1001,29 +1018,30 @@ pub fn build_suggestions(
                 s,
             };
             if by_segment {
-                let cut = segment_end(&q, c);
-                if cut.is_some() || (inline_match(c, &q) && typed_end(&c.shown, &q).is_some()) {
-                    let visits = if !current && segment_counted_pages.insert(c.key.as_str()) {
-                        u64::from(c.visits)
-                    } else {
-                        0
-                    };
-                    match segments.entry(segment_path(c, cut)) {
-                        Entry::Vacant(slot) => {
-                            slot.insert((visits, cut.is_some(), ranked()));
+                if let Some((path, cut, completable)) = segment_of(&q, c) {
+                    let segment = segments.entry(path).or_insert_with(|| Segment {
+                        visits: 0,
+                        top_s: f64::NEG_INFINITY,
+                        pick: None,
+                        pick_cut: false,
+                        folder: None,
+                    });
+                    if !current && segment_counted_pages.insert(c.key.as_str()) {
+                        segment.visits += u64::from(c.visits);
+                    }
+                    segment.top_s = segment.top_s.max(s);
+                    if completable {
+                        if cut.is_none() && segment.folder.is_none_or(|(at, _)| s > at) {
+                            segment.folder = Some((s, c));
                         }
-                        Entry::Occupied(mut slot) => {
-                            let (total, best_cut, best) = slot.get_mut();
-                            *total += visits;
-                            if cut
-                                .is_some()
-                                .cmp(best_cut)
-                                .then(s.total_cmp(&best.s))
+                        if segment.pick.as_ref().is_none_or(|p| {
+                            cut.is_some()
+                                .cmp(&segment.pick_cut)
+                                .then(s.total_cmp(&p.s))
                                 .is_gt()
-                            {
-                                *best_cut = cut.is_some();
-                                *best = ranked();
-                            }
+                        }) {
+                            segment.pick = Some(ranked());
+                            segment.pick_cut = cut.is_some();
                         }
                     }
                 }
@@ -1078,16 +1096,21 @@ pub fn build_suggestions(
         }
         order += 1;
     }
-    if let Some((_, (_, _, best))) =
-        segments
-            .into_iter()
-            .max_by(|(a, (va, _, ra)), (b, (vb, _, rb))| {
-                va.cmp(vb)
-                    .then(ra.s.total_cmp(&rb.s))
-                    .then_with(|| b.cmp(a))
-            })
+    let mut segment_cut = false;
+    let mut segment_folder: Option<&Candidate> = None;
+    if let Some((_, picked)) = segments
+        .into_iter()
+        .filter(|(_, segment)| segment.pick.is_some())
+        .max_by(|(a, sa), (b, sb)| {
+            sa.visits
+                .cmp(&sb.visits)
+                .then(sa.top_s.total_cmp(&sb.top_s))
+                .then_with(|| b.cmp(a))
+        })
     {
-        inline = Some(best);
+        segment_cut = picked.pick_cut;
+        segment_folder = picked.folder.map(|(_, c)| c);
+        inline = picked.pick;
     }
     let ranked: Vec<Ranked<'_>> = if use_heap {
         ranked_heap
@@ -1130,11 +1153,18 @@ pub fn build_suggestions(
         .into_iter()
         .filter(|(_, score, exact)| *exact || *score >= 50.0)
         .collect();
-    let target = inline.as_ref().map(|i| inline_target(&q, i.c));
-    let segment_cut = by_segment
-        && inline
-            .as_ref()
-            .is_some_and(|i| segment_end(&q, i.c).is_some());
+    let target = inline.as_ref().map(|i| {
+        let (text, url) = inline_target(&q, i.c);
+        let saved = segment_cut
+            .then(|| {
+                segment_folder.or_else(|| {
+                    let page = &index.pages[*index.by_key.get(&page_key(&url))?];
+                    (page.url.trim_end_matches('/') == url.trim_end_matches('/')).then_some(page)
+                })
+            })
+            .flatten();
+        (text, saved.map_or(url, |c| c.url.clone()))
+    });
     let completion: String = target
         .as_ref()
         .and_then(|(text, _)| Some(text[typed_end(text, &q)?..].to_owned()))
@@ -1212,16 +1242,7 @@ pub fn build_suggestions(
     let first = if let Some((action, _, true)) = action_hits.first() {
         action_row(action)
     } else if let (Some((_, url)), false) = (&target, completion.is_empty()) {
-        let saved_folder = segment_cut
-            .then(|| index.by_key.get(&page_key(url)))
-            .flatten()
-            .map(|&at| &index.pages[at])
-            .filter(|c| c.url.trim_end_matches('/') == url.trim_end_matches('/'));
-        let (row, is_literal) = match saved_folder {
-            Some(c) => Some((c.row(None), false)),
-            None => known(url),
-        }
-        .unwrap_or_else(|| {
+        let (row, is_literal) = known(url).unwrap_or_else(|| {
             let row = Suggestion::Page {
                 url: url.clone(),
                 title: String::new(),
@@ -1870,6 +1891,74 @@ mod tests {
             &[("https://example.com/search?q=rust", 9)],
         );
         assert_eq!(query_leaf.completion, "");
+    }
+
+    #[test]
+    fn a_leaf_counts_the_visits_of_its_query_forms() {
+        let result = suggest_in(
+            "github.com/no",
+            &[
+                (
+                    "https://github.com/notifications?query=reason%3Amention",
+                    200,
+                ),
+                ("https://github.com/notifications", 2),
+                ("https://github.com/nodejs/node", 10),
+            ],
+        );
+        assert_eq!(result.completion, "tifications");
+        assert_eq!(first_url(&result), Some("https://github.com/notifications"));
+    }
+
+    #[test]
+    fn a_folder_saved_on_another_origin_of_the_site_opens_as_saved() {
+        let result = suggest_in(
+            "example.com/",
+            &[
+                ("https://www.example.com/a", 50),
+                ("http://example.com/a/y", 1),
+            ],
+        );
+        assert_eq!(result.completion, "a/");
+        assert_eq!(first_url(&result), Some("https://www.example.com/a"));
+        let listed = result
+            .items
+            .iter()
+            .filter(|s| s.url() == Some("https://www.example.com/a"))
+            .count();
+        assert_eq!(listed, 1, "{:?}", result.items);
+    }
+
+    #[test]
+    fn large_histories_under_one_host_stay_fast_with_a_typed_slash() {
+        let urls: Vec<String> = (0..20_000)
+            .map(|i| format!("https://example.com/team{}/repo{i}/issues", i % 50))
+            .collect();
+        let rows: Vec<PageRow<'_>> = urls
+            .iter()
+            .map(|u| PageRow {
+                url: u,
+                title: "Some page title",
+                favicon: None,
+                visits: 3,
+                last_visit: NOW,
+            })
+            .collect();
+        let index = SuggestionIndex::build(rows, Vec::new());
+        let engines = built_in_engines();
+        let started = std::time::Instant::now();
+        let result = build_suggestions(
+            "example.com/team1",
+            &index,
+            &[],
+            &SuggestOptions::new(&engines[0], NOW),
+        );
+        assert!(!result.completion.is_empty());
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
