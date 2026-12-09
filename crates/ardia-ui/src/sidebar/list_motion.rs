@@ -1039,10 +1039,28 @@ mod tests {
         assert_eq!(field("sidebar_tab_motion_interrupts"), 1, "{counts:?}");
     }
 
+    struct FrozenRows(&'static str);
+
+    impl FrozenRows {
+        fn at_pass(window: &'static str, pass: u64) -> Self {
+            motion_clock::step_by_hand();
+            PASSES.with(|passes| passes.borrow_mut().insert(window.to_owned(), pass));
+            Self(window)
+        }
+    }
+
+    impl Drop for FrozenRows {
+        fn drop(&mut self) {
+            motion_clock::run_freely();
+            PLACES.with(|places| places.borrow_mut().retain(|(w, _), _| w != self.0));
+            PASSES.with(|passes| passes.borrow_mut().remove(self.0));
+        }
+    }
+
     #[test]
     fn rows_opened_together_are_revealed_above_the_highest_row_sliding_under_them() {
         let window = "reveal-under";
-        PASSES.with(|passes| passes.borrow_mut().insert(window.to_owned(), 3));
+        let _frozen = FrozenRows::at_pass(window, 3);
         let place = |top: f32, left: f32, slide_from: f32| RowPlace {
             pass: 3,
             top,
@@ -1064,14 +1082,11 @@ mod tests {
                 place(34.0, 300.0, -200.0),
             );
         });
-        let first = push_above(window, 0.0, 200.0, 30.0);
-        let second = push_above(window, 0.0, 200.0, 64.0);
-        let last = push_above(window, 0.0, 200.0, 98.0);
-        PLACES.with(|places| places.borrow_mut().retain(|(w, _), _| w != window));
-        PASSES.with(|passes| passes.borrow_mut().remove(window));
-        assert!((first + 34.0).abs() < 0.5, "{first}");
-        assert!((second + 68.0).abs() < 0.5, "{second}");
-        assert_eq!(last, 0.0);
+        assert_eq!(push_above(window, 0.0, 200.0, 30.0), -34.0);
+        assert_eq!(push_above(window, 0.0, 200.0, 64.0), -68.0);
+        assert_eq!(push_above(window, 0.0, 200.0, 98.0), 0.0);
+        motion_clock::advance(Duration::from_millis(SLIDE_MS));
+        assert_eq!(push_above(window, 0.0, 200.0, 30.0), 0.0);
     }
 
     fn tail() -> TabId {
