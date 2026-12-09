@@ -21,8 +21,10 @@
 #   --ci             go straight to CI.
 #   --runner ubuntu  run it on a Blacksmith Linux runner instead; this always goes to CI and can't take --local.
 #   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
-#                    the MSVC Rust toolchain; these always go to CI, e.g. Windows clippy or attached-window captures:
-#                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test attached
+#                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
+#                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
+#                    scripts/agent/run --runner windows --artifact target/captures -- bash -c \
+#                      'GPUI_ATTACHED_CAPTURE_DIR="$(cygpath -w "$PWD/target/captures")" scripts/gpui-checks.sh attached'
 #   --host HOST      run it on that Mac over SSH (mini2, mini), with no GitHub calls or Actions minutes: the snapshot is
 #                    pushed straight to refs/agent-check/<nonce> in HOST:~/ardia (AC_RUN_REMOTE_REPO), checked out in a
 #                    scratch worktree under ~/.cache/ardia-agent-run, and run there detached (nohup) under
