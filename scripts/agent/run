@@ -434,6 +434,11 @@ JOB
   cat >"$run/in-slot" <<'SLOT'
 export CARGO_TARGET_DIR="$repo/target/agent-run-${AC_LOCKED_CARGO_SLOT:-slot}"
 : >"$run/began"
+for _ in {1..200}; do
+  : >"$run/ticked"
+  [ -n "$(find "$run/ticked" -newer "$run/began")" ] && break
+  sleep 0.01
+done
 "$@"
 status=$?
 case $artifact in
