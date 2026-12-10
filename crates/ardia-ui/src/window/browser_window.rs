@@ -1781,8 +1781,17 @@ impl BrowserWindowView {
             Msg::CloseOverlays => self.dismiss(window, cx),
             Msg::TogglePopover(popover) => self.toggle_popover(popover, window, cx),
             Msg::UrlHover(hovered) => {
-                if self.ui.url_hover != hovered {
+                if self.ui.url_hover != hovered || (!hovered && self.ui.url_buttons_hover) {
                     self.ui.url_hover = hovered;
+                    if !hovered {
+                        self.ui.url_buttons_hover = false;
+                    }
+                    cx.notify();
+                }
+            }
+            Msg::UrlButtonsHover(hovered) => {
+                if self.ui.url_buttons_hover != hovered {
+                    self.ui.url_buttons_hover = hovered;
                     cx.notify();
                 }
             }
@@ -2938,6 +2947,10 @@ impl BrowserWindowView {
             return;
         }
         let order = sections(&self.state, self.window_id.as_str()).ordered_tabs();
+        let took_over = match &msg {
+            PaneOverlayMsg::TakeOverHandoff { tab, .. } => Some(tab.clone()),
+            _ => None,
+        };
         let command = self.overlays.handle(
             msg,
             &self.host,
@@ -2948,6 +2961,12 @@ impl BrowserWindowView {
         );
         if let Some(command) = command {
             self.run_command(command, window, cx);
+        }
+        if let Some(tab) = took_over {
+            if self.active_tab().is_some_and(|active| active.id != tab) {
+                self.dispatch(Action::ActivateTab { tab }, window, cx);
+            }
+            self.refocus_page(window, cx);
         }
         cx.notify();
     }
@@ -5273,6 +5292,30 @@ impl BrowserWindowView {
         }
     }
 
+    fn other_pane_marks(&self, c: &Chrome, page: Rect, active: &TabId) -> Vec<AnyElement> {
+        self.shown_split_panes()
+            .into_iter()
+            .filter(|tab| tab != active)
+            .filter_map(|tab| {
+                let overlay = self.host.page_overlay(&tab);
+                let marks = crate::window::page_overlays::pane_marks(
+                    c,
+                    self.active_pane(page, &tab),
+                    &tab,
+                    &overlay,
+                );
+                (!marks.is_empty()).then(|| {
+                    div()
+                        .id(SharedString::from(format!("pane-marks:{tab}")))
+                        .absolute()
+                        .inset_0()
+                        .children(marks)
+                        .into_any_element()
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn active_pane(&self, page: Rect, tab: &TabId) -> Rect {
         match self.state.split_of(tab.as_str()) {
             Some(split) => pane_rects(
@@ -5755,6 +5798,13 @@ impl BrowserWindowView {
             };
             if over_field {
                 self.ui.url_hover = true;
+            }
+            if sidebar_address_visible {
+                self.ui.url_buttons_hover =
+                    crate::window::hover_hold::pointer_in_sidebar_field_actions(
+                        self.window_id.as_str(),
+                        pos,
+                    );
             }
             self.ui.overlay_closed_epoch =
                 crate::primitives::hover_fill::note_overlay_closed(self.gpui_window);
@@ -6265,6 +6315,7 @@ impl BrowserWindowView {
                     let pane = self.active_pane(page, tab);
                     this.children(self.overlays.render(&chrome, pane, tab, &pane_overlay, now))
                         .children(self.swipe.render(&chrome, pane, swipe_closes, now))
+                        .children(self.other_pane_marks(&chrome, page, tab))
                 },
             )
             .when_some(
