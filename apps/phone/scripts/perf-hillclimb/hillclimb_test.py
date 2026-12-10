@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("hillclimb", HERE / "hillclimb.py")
@@ -212,6 +213,24 @@ class Records(unittest.TestCase):
         for path in self.folder.rglob("*"):
             path.chmod(stat.S_IRWXU)
         shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_version_14_gesture_placements_are_reanalysed_but_current_bundles_are_reused(self):
+        out = self.folder / "ios" / "label"
+        (out / "frames" / "pinch-zoom" / "main").mkdir(parents=True)
+        part = {"part": "main", "recording": "main.mp4", "capture_id": "capture"}
+        (out / "raw.json").write_text(json.dumps({"scenarios": {"pinch-zoom": [part]}}))
+        for version, reanalysed in ((14, True), (15, False)):
+            with self.subTest(version=version):
+                cached = {"analysis_version": version, "capture_id": "capture", "frames_extracted": 0, "gesture_telemetry_sha1": None}
+                (out / "summary.json").write_text(json.dumps({"scenarios": {"pinch-zoom": [{**part, "recording_analysis": cached}]}}))
+                with patch.object(hillclimb, "OUT_ROOT", self.folder), patch.object(hillclimb, "analyse_part") as analyse:
+                    hillclimb.build_bundle("ios", "label")
+                if reanalysed:
+                    analyse.assert_called_once()
+                else:
+                    analyse.assert_not_called()
+                    summary = json.loads((out / "summary.json").read_text())
+                    self.assertEqual(summary["scenarios"]["pinch-zoom"][0]["recording_analysis"], cached)
 
     def test_an_unreadable_telemetry_file_is_a_cache_miss_not_a_crash(self):
         telemetry = self.folder / "main.gesture-telemetry.json"
@@ -635,7 +654,7 @@ STUB_PHONE = r"""#!/bin/bash
 refuse() { echo "f4-adb: not your turn (deck holds the F4)" >&2; exit 3; }
 case "$*" in
   get-state) echo device ;;
-  *"pkill -INT screenrecord"*) [ -f "$STUB_LOG.rec" ] && kill "$(cat "$STUB_LOG.rec")" 2>/dev/null; rm -f "$STUB_LOG.rec" ;;
+  *"pkill -INT screenrecord"*) [ "$STUB_REFUSE" = pkill ] && refuse; [ -f "$STUB_LOG.rec" ] && kill "$(cat "$STUB_LOG.rec")" 2>/dev/null; rm -f "$STUB_LOG.rec" ;;
   *"screenrecord"*) [ "$STUB_REFUSE" = screenrecord ] && refuse; echo $$ > "$STUB_LOG.rec"; trap 'exit 0' INT TERM; while :; do sleep 0.2; done ;;
   *"framestats"*) [ "$STUB_REFUSE" = framestats ] && refuse; echo "---PROFILEDATA---"; echo "---PROFILEDATA---" ;;
   *"dumpsys window"*) echo "mRotation=ROTATION_0" ;;
@@ -681,6 +700,33 @@ class WindowRefusals(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not your turn"):
             self.phone.window("idle-baseline", "main", self.action, settle=0.1)
         self.assertEqual(self.ran, [])
+
+    def test_a_refused_teardown_still_stops_the_recorder_before_the_refusal_propagates(self):
+        handle = self.phone.start_recording("idle-baseline-main")
+        os.environ["STUB_REFUSE"] = "pkill"
+        with self.assertRaisesRegex(SystemExit, "not your turn"):
+            self.phone.stop_recording(handle, self.folder / "main.mp4")
+        self.assertIsNotNone(handle[0].poll())
+
+    def test_a_refused_teardown_survives_local_wait_failures(self):
+        for problem in (subprocess.TimeoutExpired("screenrecord", 15), OSError("wait failed")):
+            with self.subTest(problem=type(problem).__name__):
+                handle = self.phone.start_recording("idle-baseline-main")
+                process = handle[0]
+                os.environ["STUB_REFUSE"] = "pkill"
+                try:
+                    with patch.object(process, "wait", side_effect=problem) as wait, patch.object(process, "kill", wraps=process.kill) as kill:
+                        with self.assertRaisesRegex(SystemExit, "not your turn") as refusal:
+                            self.phone.stop_recording(handle, self.folder / "main.mp4")
+                        self.assertEqual(refusal.exception.code, self.phone.refusal)
+                        kill.assert_called_once_with()
+                        wait.assert_called_once_with(timeout=15)
+                    self.assertIsNotNone(process.wait(timeout=5))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+                    process.stderr.close()
 
     def test_a_refusal_in_the_frame_poller_stops_the_window(self):
         os.environ["STUB_REFUSE"] = "framestats"
@@ -738,6 +784,50 @@ class TypingEcho(unittest.TestCase):
         found = hillclimb.typing_echo(inputs, times, [0] * 20, [0] * 20, 2.0)
         self.assertEqual(found["echoes_seen"], "0 of 4")
         self.assertIn("field box", found["check"])
+
+
+class GesturePlacement(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        self.telemetry = self.folder / "main.gesture-telemetry.json"
+        self.telemetry.write_text(json.dumps({"events": [
+            {"kind": "pinch", "tMs": 6529.6, "durationMs": 870}, {"kind": "pinch", "tMs": 9368.5, "durationMs": 831},
+            {"kind": "pinch", "tMs": 12140.3, "durationMs": 840}, {"kind": "pinch", "tMs": 14918.0, "durationMs": 827}]}))
+        start = 1000.0
+        self.calls = [{"kind": "gesture", "request_epoch": start + request, "epoch": start + returned}
+                      for request, returned in ((5.933, 7.783), (8.983, 10.58), (11.78, 13.361), (14.561, 16.127))]
+        self.true_start = start - 0.4
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_a_telemetry_start_that_puts_gestures_before_their_calls_isnt_used(self):
+        part = {"inputs_epoch": self.calls, "telemetry_base_mac_epoch": self.true_start - 1.8, "record_start_epochs": [990.0, 1000.5]}
+        placed, how, _ = hillclimb.place_gestures(part, self.telemetry)
+        for gesture, call in zip(placed, self.calls):
+            self.assertIn("request_epoch", gesture)
+            self.assertGreaterEqual(gesture["request_epoch"], call["request_epoch"])
+            self.assertLessEqual(gesture["epoch"], call["epoch"])
+        self.assertIn("isn't used", how)
+
+    def test_conflicting_record_start_and_gesture_bounds_keep_the_original_call_window(self):
+        self.telemetry.write_text(json.dumps({"events": [{"kind": "pinch", "tMs": 6000}]}))
+        calls = [{"kind": "gesture", "request_epoch": 1005, "epoch": 1006}]
+        part = {"inputs_epoch": calls, "telemetry_base_mac_epoch": 997.5, "record_start_epochs": [997, 998]}
+        placed, how, note = hillclimb.place_gestures(part, self.telemetry)
+        self.assertEqual(placed, calls)
+        self.assertGreaterEqual(placed[0]["request_epoch"], calls[0]["request_epoch"])
+        self.assertLessEqual(placed[0]["epoch"], calls[0]["epoch"])
+        self.assertIn("conflict", how)
+        self.assertIn("isn't used", how)
+        self.assertIsNone(note)
+
+    def test_a_telemetry_start_the_calls_agree_with_gives_exact_times(self):
+        part = {"inputs_epoch": self.calls, "telemetry_base_mac_epoch": self.true_start + 0.3, "record_start_epochs": [990.0, 1000.5]}
+        placed, how, _ = hillclimb.place_gestures(part, self.telemetry)
+        self.assertAlmostEqual(placed[0]["epoch"], self.true_start + 0.3 + 6.5296, places=3)
+        self.assertNotIn("request_epoch", placed[0])
+        self.assertIn("checked against", how)
 
 
 if __name__ == "__main__":

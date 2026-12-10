@@ -42,6 +42,7 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
     /// Whether the window was presentable at the last vsync. Only the vsync
     /// thread uses it.
     presentable: AtomicBool,
@@ -67,7 +68,7 @@ pub struct WindowsPlatform {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
-    drop_target_helper: Option<IDropTargetHelper>,
+    drop_target_helper: Option<crate::fast::drop_target_helper::LazyDropTargetHelper>,
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
     /// as resizing them has failed, causing us to have lost at least the render target.
     invalidate_devices: Arc<AtomicBool>,
@@ -80,13 +81,38 @@ pub struct WindowsPlatform {
     system_notifications: RefCell<SystemNotificationState>,
 }
 
-struct WindowsPlatformInner {
+type HostQuit = Rc<dyn Fn()>;
+
+const ATTACHED_QUIT_RETRY_TIMER: usize = 0x6770_7569;
+const ATTACHED_QUIT_RETRY_MILLISECONDS: u32 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachedQuit {
+    Idle,
+    Pending,
+    ShuttingDown,
+    Done,
+}
+
+thread_local! {
+    static ATTACHED_PLATFORM: RefCell<Weak<WindowsPlatformInner>> = const { RefCell::new(Weak::new()) };
+}
+
+pub fn pre_translate_message(msg: &MSG) -> bool {
+    let inner = ATTACHED_PLATFORM.with(|attached| attached.borrow().upgrade());
+    inner.is_some_and(|inner| inner.pre_translate(msg))
+}
+
+pub(crate) struct WindowsPlatformInner {
     state: WindowsPlatformState,
+    host_quit: RefCell<Option<HostQuit>>,
+    attached_quit: Cell<AttachedQuit>,
+    launched: Cell<bool>,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
-    validation_number: usize,
+    pub(crate) validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
-    dispatcher: Arc<WindowsDispatcher>,
+    pub(crate) dispatcher: Arc<WindowsDispatcher>,
 }
 
 pub(crate) struct WindowsPlatformState {
@@ -184,6 +210,24 @@ impl Drop for PowerRequest {
 }
 
 impl WindowsPlatform {
+    pub fn new_attached(request_host_quit: impl Fn() + 'static) -> Result<Self> {
+        let already_attached =
+            ATTACHED_PLATFORM.with(|attached| attached.borrow().upgrade().is_some());
+        if already_attached {
+            return Err(anyhow!(
+                "this thread already runs an attached GPUI platform"
+            ));
+        }
+        let platform = Self::new(false)?;
+        *platform.inner.host_quit.borrow_mut() = Some(Rc::new(request_host_quit));
+        ATTACHED_PLATFORM.with(|attached| *attached.borrow_mut() = Rc::downgrade(&platform.inner));
+        Ok(platform)
+    }
+
+    fn is_attached(&self) -> bool {
+        self.inner.is_attached()
+    }
+
     pub fn new(headless: bool) -> Result<Self> {
         unsafe {
             OleInitialize(None).context("unable to initialize Windows OLE")?;
@@ -256,14 +300,8 @@ impl WindowsPlatform {
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher);
 
-        let drop_target_helper: Option<IDropTargetHelper> = if !headless {
-            Some(unsafe {
-                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
-                    .context("Error creating drop target helper.")?
-            })
-        } else {
-            None
-        };
+        let drop_target_helper =
+            (!headless).then(crate::fast::drop_target_helper::LazyDropTargetHelper::new);
         let icon = if !headless {
             load_icon().unwrap_or_default()
         } else {
@@ -422,9 +460,7 @@ impl WindowsPlatform {
     /// Stops vsync and releases the DirectX devices. No window may be open.
     fn detach_gpu(&self) {
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            // Not joined: the thread can be sending this thread a message. It exits after its
-            // next vsync, and drops its reference to the devices then.
-            stop.store(true, Ordering::Release);
+            crate::fast::frame_schedule::stop_vsync(stop, &self.inner.state.draw_coordinator);
         }
         self.inner.state.directx_devices.borrow_mut().take();
     }
@@ -440,13 +476,19 @@ impl WindowsPlatform {
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
         let invalidate_devices = self.invalidate_devices.clone();
+        let fast_frame_wake =
+            crate::fast::frame_schedule::frame_wake(&self.inner.state.draw_coordinator);
 
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
-                loop {
-                    let signal_source = vsync_provider.wait_for_vsync();
+                let mut fast_worker = crate::fast::frame_schedule::Worker::new(
+                    fast_frame_wake,
+                    &directx_device.device,
+                );
+                while crate::fast::frame_schedule::Worker::wait(&fast_worker, &stop) {
+                    let signal_source = crate::fast::frame_schedule::next(&vsync_provider);
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -460,8 +502,12 @@ impl WindowsPlatform {
                             validation_number,
                             &all_windows,
                         ) {
-                            panic!("Device lost: {err}");
+                            crate::fast::device_recovery::recovery_failed(err);
                         }
+                        crate::fast::frame_schedule::Worker::watch(
+                            &mut fast_worker,
+                            &directx_device.device,
+                        );
                     }
                     let Some(all_windows) = all_windows.upgrade() else {
                         break;
@@ -479,6 +525,12 @@ impl WindowsPlatform {
                             }
                             .log_err();
                         }
+                        if !crate::fast::frame_schedule::take_request(
+                            hwnd.as_raw(),
+                            &hwnd.fast_frame_request,
+                        ) {
+                            continue;
+                        }
                         if let Some(signal_at) = signal_at {
                             if presentable {
                                 hwnd.frame_signal.record(signal_at, signal_source);
@@ -492,6 +544,8 @@ impl WindowsPlatform {
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                 .ok()
                                 .log_err();
+                            #[cfg(test)]
+                            crate::fast::native_tests::paint_invalidated(hwnd.as_raw());
                         }
                     }
                 }
@@ -587,18 +641,27 @@ impl Platform for WindowsPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
+        if self.inner.launched.replace(true) {
+            log::error!("a GPUI platform can only be launched once");
+            return;
+        }
         if !self.headless {
             self.connect_initially();
         }
         on_finish_launching();
+        if self.is_attached() {
+            return;
+        }
 
         let mut msg = MSG::default();
+        crate::fast::app_borrow::drain(&self.inner);
         unsafe {
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 if !self.inner.translate_accelerator(&msg) {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                crate::fast::app_borrow::drain(&self.inner);
             }
         }
 
@@ -611,6 +674,10 @@ impl Platform for WindowsPlatform {
     }
 
     fn quit(&self) {
+        if self.is_attached() {
+            self.inner.post_attached_quit();
+            return;
+        }
         self.foreground_executor()
             .spawn(async { unsafe { PostQuitMessage(0) } })
             .detach();
@@ -681,6 +748,7 @@ impl Platform for WindowsPlatform {
             log::error!("failed to restart: PowerShell is unavailable");
             return;
         };
+        let inner = Rc::downgrade(&self.inner);
         self.foreground_executor
             .spawn(async move {
                 let mut command = new_std_command(powershell);
@@ -698,7 +766,10 @@ impl Platform for WindowsPlatform {
                 let restart_process = command.spawn();
 
                 match restart_process {
-                    Ok(_) => unsafe { PostQuitMessage(0) },
+                    Ok(_) => match inner.upgrade() {
+                        Some(inner) if inner.is_attached() => inner.post_attached_quit(),
+                        _ => unsafe { PostQuitMessage(0) },
+                    },
                     Err(e) => log::error!("failed to spawn restart script: {:?}", e),
                 }
             })
@@ -771,14 +842,24 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            fast_frame_request: Arc::clone(&window.state.fast_frame_request),
             presentable: AtomicBool::new(false),
         });
+        crate::fast::frame_schedule::FrameRequest::start(&window.state.fast_frame_request);
 
         Ok(Box::new(window))
     }
 
     fn window_appearance(&self) -> WindowAppearance {
         system_appearance().log_err().unwrap_or_default()
+    }
+
+    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        crate::window_frame::choose_chrome_appearance(appearance);
+        let system = system_appearance().log_err().unwrap_or_default();
+        for window in self.raw_window_handles.read().iter() {
+            configure_dwm_dark_mode(window.handle.as_raw(), system);
+        }
     }
 
     fn open_url(&self, url: &str) {
@@ -808,7 +889,7 @@ impl Platform for WindowsPlatform {
             .and_then(|hwnd| self.window_from_hwnd(hwnd))
             .map(|window| window.dialog_owner.clone());
         crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
-            file_open_dialog(options, Some(window))
+            file_open_dialog(options, window)
         })
     }
 
@@ -824,7 +905,7 @@ impl Platform for WindowsPlatform {
             .and_then(|hwnd| self.window_from_hwnd(hwnd))
             .map(|window| window.dialog_owner.clone());
         crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
-            file_save_dialog(directory, suggested_name, Some(window))
+            file_save_dialog(directory, suggested_name, window)
         })
     }
 
@@ -1178,6 +1259,9 @@ impl WindowsPlatformInner {
         let state = WindowsPlatformState::new(context.directx_devices.take());
         Ok(Rc::new(Self {
             state,
+            host_quit: RefCell::new(None),
+            launched: Cell::new(false),
+            attached_quit: Cell::new(AttachedQuit::Idle),
             raw_window_handles: context.raw_window_handles.clone(),
             dispatcher: context
                 .dispatcher
@@ -1199,6 +1283,85 @@ impl WindowsPlatformInner {
             .iter()
             .find(|window| window.as_raw() == hwnd)
             .and_then(|window| window_from_hwnd(window.as_raw()))
+    }
+
+    fn is_attached(&self) -> bool {
+        self.host_quit.borrow().is_some()
+    }
+
+    fn post_attached_quit(&self) {
+        if self.attached_quit.get() != AttachedQuit::Idle {
+            return;
+        }
+        self.attached_quit.set(AttachedQuit::Pending);
+        if !self.post_attached_quit_message() {
+            self.attached_quit.set(AttachedQuit::Idle);
+        }
+    }
+
+    fn post_attached_quit_message(&self) -> bool {
+        let posted = unsafe {
+            PostMessageW(
+                Some(self.dispatcher.platform_window_handle.as_raw()),
+                WM_GPUI_ATTACHED_QUIT,
+                WPARAM(self.validation_number),
+                LPARAM(0),
+            )
+        };
+        posted
+            .context("asking the attached platform to quit")
+            .log_err()
+            .is_some()
+    }
+
+    fn try_quit_attached(&self) {
+        if matches!(
+            self.attached_quit.get(),
+            AttachedQuit::ShuttingDown | AttachedQuit::Done
+        ) {
+            return;
+        }
+        self.attached_quit.set(AttachedQuit::ShuttingDown);
+        let mut shutdown_completed = true;
+        self.with_callback(
+            |callbacks| &callbacks.quit,
+            |callback| shutdown_completed = callback(),
+        );
+        if !shutdown_completed {
+            self.attached_quit.set(AttachedQuit::Pending);
+            let timer = unsafe {
+                SetTimer(
+                    Some(self.dispatcher.platform_window_handle.as_raw()),
+                    ATTACHED_QUIT_RETRY_TIMER,
+                    ATTACHED_QUIT_RETRY_MILLISECONDS,
+                    None,
+                )
+            };
+            if timer == 0 && !self.post_attached_quit_message() {
+                self.attached_quit.set(AttachedQuit::Idle);
+            }
+            return;
+        }
+        self.attached_quit.set(AttachedQuit::Done);
+        let host_quit = self.host_quit.borrow().clone();
+        if let Some(host_quit) = host_quit {
+            host_quit();
+        }
+    }
+
+    fn pre_translate(&self, msg: &MSG) -> bool {
+        if self.translate_accelerator(msg) {
+            return true;
+        }
+        if msg.hwnd.is_invalid() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+        if root == msg.hwnd {
+            return false;
+        }
+        self.window_from_hwnd(root)
+            .is_some_and(|window| window.route_native_view_message(msg))
     }
 
     fn translate_accelerator(&self, msg: &MSG) -> bool {
@@ -1236,7 +1399,20 @@ impl WindowsPlatformInner {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
-            | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
+            | WM_GPUI_ATTACHED_QUIT
+            | WM_GPUI_GPU_DEVICE_LOST => {
+                crate::fast::app_borrow::handle_event(self, msg, wparam, lparam)
+            }
+            WM_TIMER if wparam.0 == ATTACHED_QUIT_RETRY_TIMER => {
+                unsafe { KillTimer(Some(handle), ATTACHED_QUIT_RETRY_TIMER).ok() };
+                crate::fast::app_borrow::handle_event(
+                    self,
+                    WM_GPUI_ATTACHED_QUIT,
+                    WPARAM(self.validation_number),
+                    LPARAM(0),
+                )
+            }
+            WM_TIMER => crate::fast::app_borrow::handle_timer(self, wparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
             WM_QUERYENDSESSION => Some(1),
@@ -1250,11 +1426,7 @@ impl WindowsPlatformInner {
         }
     }
 
-    fn handle_gpui_events(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
-        if wparam.0 != self.validation_number {
-            log::error!("Wrong validation number while processing message: {message}");
-            return None;
-        }
+    pub(crate) fn fast_dispatch_gpui_event(&self, message: u32, lparam: LPARAM) -> Option<isize> {
         match message {
             WM_GPUI_CLOSE_ONE_WINDOW => {
                 self.close_one_window(HWND(lparam.0 as _));
@@ -1265,6 +1437,12 @@ impl WindowsPlatformInner {
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
+            WM_GPUI_ATTACHED_QUIT => {
+                if self.attached_quit.get() == AttachedQuit::Pending {
+                    self.try_quit_attached();
+                }
+                Some(0)
+            }
             _ => unreachable!(),
         }
     }
@@ -1293,6 +1471,10 @@ impl WindowsPlatformInner {
     }
 
     fn handle_end_session(&self) -> Option<isize> {
+        if self.is_attached() {
+            self.try_quit_attached();
+            return Some(0);
+        }
         let mut shutdown_completed = false;
         self.with_callback(
             |callbacks| &callbacks.quit,
@@ -1334,6 +1516,10 @@ impl WindowsPlatformInner {
             'timeout_loop: loop {
                 if start.elapsed().as_millis() >= MAIN_TASK_TIMEOUT {
                     log::debug!("foreground task timeout reached");
+                    if self.is_attached() {
+                        self.repost_foreground_tasks();
+                        break 'tasks;
+                    }
                     // we spent our budget on gpui tasks, we likely have a lot of work queued so drain system events first to stay responsive
                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                     // if we don't we might not for example process window quit events
@@ -1356,16 +1542,7 @@ impl WindowsPlatformInner {
                         process_message(&msg);
                     }
                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
-                    unsafe {
-                        if let Err(_) = PostMessageW(
-                            Some(self.dispatcher.platform_window_handle.as_raw()),
-                            WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
-                            WPARAM(self.validation_number),
-                            LPARAM(0),
-                        ) {
-                            self.dispatcher.wake_posted.store(false, Ordering::Release);
-                        };
-                    }
+                    self.repost_foreground_tasks();
                     break 'tasks;
                 }
                 let mut main_receiver = self.main_receiver.clone();
@@ -1390,6 +1567,21 @@ impl WindowsPlatformInner {
         }
 
         Some(0)
+    }
+
+    fn repost_foreground_tasks(&self) {
+        unsafe {
+            if PostMessageW(
+                Some(self.dispatcher.platform_window_handle.as_raw()),
+                WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
+                WPARAM(self.validation_number),
+                LPARAM(0),
+            )
+            .is_err()
+            {
+                self.dispatcher.wake_posted.store(false, Ordering::Release);
+            }
+        }
     }
 
     fn handle_dock_action_event(&self, action_idx: usize) -> Option<isize> {
@@ -1472,10 +1664,44 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
     }
 }
 
+impl WindowsPlatform {
+    fn retire_attached_windows(&self) {
+        let windows = self
+            .raw_window_handles
+            .read()
+            .iter()
+            .map(|window| window.as_raw())
+            .collect::<Vec<_>>();
+        for hwnd in windows {
+            if let Some(window) = window_from_hwnd(hwnd) {
+                window.dialog_owner.close();
+                window.native_views.detach_all(hwnd);
+                if let Some(parent) = window.parent_hwnd {
+                    unsafe { EnableWindow(parent, true).ok().ok() };
+                }
+            }
+            unsafe {
+                KillTimer(Some(hwnd), SIZE_MOVE_LOOP_TIMER_ID).ok();
+                RevokeDragDrop(hwnd).ok();
+                ShowWindow(hwnd, SW_HIDE).ok().ok();
+            }
+        }
+    }
+}
+
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
+        if self.is_attached() {
+            self.retire_attached_windows();
+            ATTACHED_PLATFORM.with(|attached| {
+                let mut attached = attached.borrow_mut();
+                if attached.ptr_eq(&Rc::downgrade(&self.inner)) {
+                    *attached = Weak::new();
+                }
+            });
+        }
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            stop.store(true, Ordering::Release);
+            crate::fast::frame_schedule::stop_vsync(stop, &self.inner.state.draw_coordinator);
         }
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
@@ -1488,6 +1714,8 @@ impl Drop for WindowsPlatform {
             DestroyWindow(self.handle)
                 .context("Destroying platform window")
                 .log_err();
+        }
+        unsafe {
             OleUninitialize();
         }
     }
@@ -1498,7 +1726,7 @@ pub(crate) struct WindowCreationInfo {
     pub(crate) executor: ForegroundExecutor,
     pub(crate) current_cursor: Option<HCURSOR>,
     pub(crate) cursor_visible: Arc<AtomicBool>,
-    pub(crate) drop_target_helper: IDropTargetHelper,
+    pub(crate) drop_target_helper: crate::fast::drop_target_helper::LazyDropTargetHelper,
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
     pub(crate) platform_window_handle: HWND,
@@ -1602,59 +1830,43 @@ fn open_target_in_explorer(target: &Path) -> Result<()> {
     })
 }
 
-fn file_open_dialog(
-    options: PathPromptOptions,
-    window: Option<HWND>,
-) -> Result<Option<Vec<PathBuf>>> {
-    let folder_dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)? };
-
-    let mut dialog_options = FOS_FILEMUSTEXIST;
+pub(crate) fn open_dialog_options(
+    defaults: FILEOPENDIALOGOPTIONS,
+    options: &PathPromptOptions,
+) -> FILEOPENDIALOGOPTIONS {
+    let mut dialog_options =
+        defaults | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR;
     if options.multiple {
         dialog_options |= FOS_ALLOWMULTISELECT;
     }
     if options.directories {
         dialog_options |= FOS_PICKFOLDERS;
     }
-
-    unsafe {
-        folder_dialog.SetOptions(dialog_options)?;
-
-        if let Some(prompt) = options.prompt {
-            let prompt: &str = &prompt;
-            folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
-        }
-
-        if let Err(error) = folder_dialog.Show(window) {
-            if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
-                return Ok(None);
-            }
-            return Err(error.into());
-        }
-    }
-
-    let results = unsafe { folder_dialog.GetResults()? };
-    let file_count = unsafe { results.GetCount()? };
-    if file_count == 0 {
-        return Ok(None);
-    }
-
-    let mut paths = Vec::with_capacity(file_count as usize);
-    for i in 0..file_count {
-        let item = unsafe { results.GetItemAt(i)? };
-        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()? };
-        paths.push(PathBuf::from(path));
-    }
-
-    Ok(Some(paths))
+    dialog_options
 }
 
-fn file_save_dialog(
-    directory: PathBuf,
-    suggested_name: Option<String>,
-    window: Option<HWND>,
-) -> Result<Option<PathBuf>> {
+pub(crate) fn save_dialog_options(defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTIONS {
+    defaults | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR
+}
+
+pub(crate) fn new_open_dialog(options: &PathPromptOptions) -> Result<IFileOpenDialog> {
+    let dialog: IFileOpenDialog = unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)? };
+    unsafe {
+        dialog.SetOptions(open_dialog_options(dialog.GetOptions()?, options))?;
+        if let Some(prompt) = options.prompt.as_ref() {
+            let prompt: &str = prompt;
+            dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
+        }
+    }
+    Ok(dialog)
+}
+
+pub(crate) fn new_save_dialog(
+    directory: &Path,
+    suggested_name: Option<&str>,
+) -> Result<IFileSaveDialog> {
     let dialog: IFileSaveDialog = unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)? };
+    unsafe { dialog.SetOptions(save_dialog_options(dialog.GetOptions()?))? };
     if !directory.to_string_lossy().is_empty()
         && let Some(full_path) = directory
             .canonicalize()
@@ -1687,21 +1899,63 @@ fn file_save_dialog(
             pszName: windows::core::w!("All files"),
             pszSpec: windows::core::w!("*.*"),
         }])?;
-        if let Err(error) = dialog.Show(window) {
-            if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
-                return Ok(None);
-            }
-            return Err(error.into());
-        }
     }
-    let shell_item = unsafe { dialog.GetResult()? };
-    let file_path_string = unsafe {
-        let pwstr = shell_item.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let string = pwstr.to_string()?;
-        CoTaskMemFree(Some(pwstr.0 as _));
-        string
+    Ok(dialog)
+}
+
+pub(crate) fn show_file_dialog(dialog: &IFileDialog, owner: Option<HWND>) -> Result<bool> {
+    match unsafe { dialog.Show(owner) } {
+        Ok(()) => Ok(true),
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(false),
+        Err(error) => Err(error).context("showing the file dialog"),
+    }
+}
+
+fn file_system_path(item: &IShellItem) -> Result<PathBuf> {
+    let path = unsafe {
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        CoTaskMemFree(Some(name.0 as _));
+        path?
     };
-    Ok(Some(PathBuf::from(file_path_string)))
+    Ok(PathBuf::from(path))
+}
+
+pub(crate) fn file_open_dialog(
+    options: PathPromptOptions,
+    owner: Option<HWND>,
+) -> Result<Option<Vec<PathBuf>>> {
+    let dialog = new_open_dialog(&options)?;
+    if !show_file_dialog(&dialog, owner)? {
+        return Ok(None);
+    }
+
+    let results = unsafe { dialog.GetResults()? };
+    let file_count = unsafe { results.GetCount()? };
+    if file_count == 0 {
+        return Ok(None);
+    }
+
+    let mut paths = Vec::with_capacity(file_count as usize);
+    for i in 0..file_count {
+        let item = unsafe { results.GetItemAt(i)? };
+        paths.push(file_system_path(&item)?);
+    }
+
+    Ok(Some(paths))
+}
+
+pub(crate) fn file_save_dialog(
+    directory: PathBuf,
+    suggested_name: Option<String>,
+    owner: Option<HWND>,
+) -> Result<Option<PathBuf>> {
+    let dialog = new_save_dialog(&directory, suggested_name.as_deref())?;
+    if !show_file_dialog(&dialog, owner)? {
+        return Ok(None);
+    }
+    let item = unsafe { dialog.GetResult()? };
+    Ok(Some(file_system_path(&item)?))
 }
 
 fn load_icon() -> Result<HICON> {
@@ -1731,6 +1985,8 @@ fn check_device_lost(device: &ID3D11Device) -> bool {
     match device_state {
         Ok(_) => false,
         Err(err) => {
+            #[cfg(test)]
+            crate::fast::native_tests::device_removed(err.code().0);
             log::error!("DirectX device lost detected: {:?}", err);
             true
         }
@@ -1786,6 +2042,8 @@ fn handle_gpu_device_lost(
     validation_number: usize,
     all_windows: &std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
 ) -> Result<()> {
+    #[cfg(test)]
+    crate::fast::native_tests::recovery_started();
     // Here we wait a bit to ensure the system has time to recover from the device lost state.
     // If we don't wait, the final drawing result will be blank.
     std::thread::sleep(std::time::Duration::from_millis(350));
@@ -1807,6 +2065,8 @@ fn handle_gpu_device_lost(
 
     if let Some(all_windows) = all_windows.upgrade() {
         for window in all_windows.read().iter() {
+            #[cfg(test)]
+            crate::fast::native_tests::recovery_locked();
             unsafe {
                 SendMessageW(
                     window.as_raw(),
@@ -1828,10 +2088,12 @@ fn handle_gpu_device_lost(
             }
         }
     }
+    #[cfg(test)]
+    crate::fast::native_tests::recovery_finished();
     Ok(())
 }
 
-const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
+const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = crate::fast::class_names::PLATFORM_WINDOW;
 
 fn register_platform_window_class() {
     let wc = WNDCLASSW {

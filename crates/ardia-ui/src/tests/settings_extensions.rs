@@ -178,6 +178,87 @@ fn add_site_validates_then_grants_the_site(cx: &mut TestAppContext) {
     assert_eq!(sheet(cx, handle), None);
 }
 
+fn grants(host: &MockUiHost) -> Vec<serde_json::Value> {
+    host.settings_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            SettingsCall::ConfigureExtension { options, .. } => options.get("grantSite").cloned(),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_site_the_extension_asks_for_only_under_subdomains_is_offered_with_them(
+    cx: &mut TestAppContext,
+) {
+    let sharing = super::usage_sharing::sharing_on("site-subdomain-offer");
+    let (host, handle) = settings(cx);
+    extension(&host, "ON_SPECIFIC_SITES", &[]);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, "settings:sub:open:extension:abc");
+    let _ = sharing.taken();
+    host.refuse_settings(
+        "ConfigureExtension",
+        "This extension doesn't ask for that site",
+    );
+    send(cx, handle, "settings:sub:ext:addSite");
+    type_into_first_field(cx, handle, "facebook.com");
+    send(cx, handle, "settings:sub:sheetSave");
+    assert!(matches!(
+        sheet(cx, handle),
+        Some(Sheet::AddSite { offer: Some(ref wide), saving: false, .. }) if wide == "*://*.facebook.com/*"
+    ));
+    assert!(shown(cx, handle.into(), "add-site-subdomains"));
+    send(cx, handle, "settings:sub:sheetSave");
+    assert_eq!(grants(&host), [json!("*://facebook.com/*")]);
+    click(cx, handle.into(), "add-site-subdomains");
+    assert_eq!(
+        grants(&host),
+        [json!("*://facebook.com/*"), json!("*://*.facebook.com/*")]
+    );
+    assert_eq!(sheet(cx, handle), None);
+    let counted = sharing.taken();
+    let count = |field| super::usage_sharing::Sharing::count_of(&counted, field);
+    assert_eq!(count("extension_site_subdomain_offers"), 1);
+    assert_eq!(count("extension_sites_added_with_subdomains"), 1);
+    assert_eq!(count("extension_sites_added"), 1);
+    assert_eq!(count("extension_site_change_failures"), 0);
+}
+
+#[gpui::test]
+fn editing_the_site_takes_the_subdomain_offer_away(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    extension(&host, "ON_SPECIFIC_SITES", &[]);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, "settings:sub:open:extension:abc");
+    host.refuse_settings(
+        "ConfigureExtension",
+        "This extension doesn't ask for that site.",
+    );
+    send(cx, handle, "settings:sub:ext:addSite");
+    type_into_first_field(cx, handle, "facebook.com");
+    send(cx, handle, "settings:sub:sheetSave");
+    assert!(shown(cx, handle.into(), "add-site-subdomains"));
+    click(cx, handle.into(), "add-site-field");
+    cx.simulate_input(handle.into(), "x");
+    assert!(!shown(cx, handle.into(), "add-site-subdomains"));
+    assert!(matches!(
+        sheet(cx, handle),
+        Some(Sheet::AddSite {
+            offer: None,
+            error: None,
+            ..
+        })
+    ));
+    send(cx, handle, "settings:sub:sheetSave");
+    assert_eq!(
+        grants(&host),
+        [json!("*://facebook.com/*"), json!("*://facebook.comx/*")]
+    );
+    assert_eq!(sheet(cx, handle), None);
+}
+
 #[gpui::test]
 fn cancelling_the_add_site_sheet_counts_a_picker_cancel(cx: &mut TestAppContext) {
     let sharing = super::usage_sharing::sharing_on("site-picker-cancel");
@@ -290,4 +371,411 @@ fn install_sheets_come_from_the_inspect_answer() {
         crate::settings::subpages::site_change_reason("", "fallback"),
         "fallback"
     );
+}
+
+fn my_filters(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+) -> (Option<String>, String, Option<(String, bool)>) {
+    handle
+        .read_with(cx, |view, _| {
+            (
+                view.sub
+                    .filters_loaded
+                    .as_ref()
+                    .map(|(_, text)| text.clone()),
+                view.sub.filters_typed.clone(),
+                view.sub.filters_note.clone(),
+            )
+        })
+        .expect("open")
+}
+
+fn type_my_filters(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, text: &str) {
+    let input = handle
+        .read_with(cx, |view, _| view.sub.filters_input.clone())
+        .expect("open")
+        .expect("the My filters editor");
+    let text = text.to_owned();
+    cx.update(|cx| input.update(cx, |input, cx| input.set_text(text, false, cx)));
+    cx.run_until_parked();
+}
+
+fn saves(host: &MockUiHost) -> Vec<SettingsCall> {
+    host.settings_calls()
+        .into_iter()
+        .filter(|call| matches!(call, SettingsCall::SaveUserFilters { .. }))
+        .collect()
+}
+
+#[gpui::test]
+fn my_filters_open_in_settings_and_save_over_what_was_read(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let profile = profile(&host);
+    let stored = "news.com##div.ad\n||ads.example^";
+    host.reply_to_settings("ReadUserFilters", json!(stored));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert!(shown(cx, handle.into(), "my-filters-field"));
+    assert!(
+        host.settings_calls()
+            .contains(&SettingsCall::ReadUserFilters(profile.clone()))
+    );
+    assert_eq!(
+        my_filters(cx, handle),
+        (Some(stored.to_owned()), stored.to_owned(), None)
+    );
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert!(
+        saves(&host).is_empty(),
+        "nothing changed, so nothing is saved"
+    );
+
+    let edited = format!(
+        "{stored}\ngumtree.com##html > ins[style*=\"left:-9999px\"]:style(display: block !important;)"
+    );
+    type_my_filters(cx, handle, &edited);
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert_eq!(
+        saves(&host),
+        vec![SettingsCall::SaveUserFilters {
+            profile,
+            expected: stored.to_owned(),
+            text: edited.clone(),
+        }]
+    );
+    assert_eq!(
+        my_filters(cx, handle),
+        (
+            Some(edited.clone()),
+            edited,
+            Some((
+                crate::settings::general_subpages::MY_FILTERS_SAVED.to_owned(),
+                false
+            ))
+        )
+    );
+}
+
+#[gpui::test]
+fn my_filters_that_could_not_be_read_are_never_overwritten(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.refuse_settings("ReadUserFilters", "uBlock Origin isn't answering");
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    let (loaded, _, note) = my_filters(cx, handle);
+    assert_eq!(loaded, None);
+    assert!(!shown(cx, handle.into(), "my-filters-field"));
+    assert_eq!(
+        note,
+        Some((
+            crate::settings::general_subpages::MY_FILTERS_UNREAD.to_owned(),
+            true
+        ))
+    );
+    type_my_filters(cx, handle, "example.com##.banner");
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert!(saves(&host).is_empty());
+
+    host.reply_to_settings("ReadUserFilters", json!("example.org##.promo"));
+    send(cx, handle, "settings:sub:blocker:revertFilters");
+    assert_eq!(
+        my_filters(cx, handle),
+        (
+            Some("example.org##.promo".to_owned()),
+            "example.org##.promo".to_owned(),
+            None
+        )
+    );
+}
+
+#[gpui::test]
+fn my_filters_changed_elsewhere_are_not_saved_over(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.reply_to_settings("ReadUserFilters", json!("news.com##div.ad"));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    type_my_filters(cx, handle, "news.com##div.ad\nexample.com##.banner");
+    host.refuse_settings(
+        "SaveUserFilters",
+        crate::settings::data::USER_FILTERS_CHANGED,
+    );
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert_eq!(saves(&host).len(), 1);
+    assert_eq!(
+        my_filters(cx, handle),
+        (
+            Some("news.com##div.ad".to_owned()),
+            "news.com##div.ad\nexample.com##.banner".to_owned(),
+            Some((
+                crate::settings::general_subpages::MY_FILTERS_CHANGED.to_owned(),
+                true
+            ))
+        )
+    );
+    assert!(
+        handle
+            .read_with(cx, |view, _| view.sub.filters_conflict)
+            .expect("open")
+    );
+    type_my_filters(cx, handle, "news.com##div.ad");
+    assert!(crate::settings::general_subpages::filters_revertable(
+        Some("news.com##div.ad"),
+        "news.com##div.ad",
+        false,
+        true
+    ));
+    host.reply_to_settings("ReadUserFilters", json!("news.com##div.ad\nother.com##.x"));
+    send(cx, handle, "settings:sub:blocker:revertFilters");
+    assert!(
+        !handle
+            .read_with(cx, |view, _| view.sub.filters_conflict)
+            .expect("open")
+    );
+    assert_eq!(
+        my_filters(cx, handle).0.as_deref(),
+        Some("news.com##div.ad\nother.com##.x")
+    );
+}
+
+#[test]
+fn my_filters_save_only_a_real_change_that_fits() {
+    use crate::settings::general_subpages::{filters_edited, filters_savable};
+    assert!(!filters_savable(None, "a.com##.x", false));
+    assert!(!filters_savable(Some("a.com##.x\n"), " a.com##.x", false));
+    assert!(filters_savable(Some("a.com##.x"), "a.com##.y", false));
+    assert!(!filters_savable(Some("a.com##.x"), "a.com##.y", true));
+    let huge = "a".repeat(crate::settings::data::USER_FILTERS_LIMIT + 1);
+    assert!(!filters_savable(Some(""), &huge, false));
+    assert!(filters_edited(Some(""), "a.com##.x"));
+    assert!(!filters_edited(None, "a.com##.x"));
+}
+
+#[gpui::test]
+fn my_filters_follow_the_default_profile_and_never_save_into_the_old_one(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let first = profile(&host);
+    host.dispatch(ardia_state::Action::CreateProfile {
+        name: "Work".into(),
+        color: None,
+        icon: None,
+    });
+    let second = host
+        .store()
+        .snapshot()
+        .profile_order
+        .iter()
+        .find(|id| **id != first)
+        .cloned()
+        .expect("a second profile");
+    host.reply_to_settings("ReadUserFilters", json!("first.com##.ad"));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert_eq!(my_filters(cx, handle).0.as_deref(), Some("first.com##.ad"));
+
+    host.reply_to_settings("ReadUserFilters", json!("second.com##.ad"));
+    host.dispatch(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("defaultProfileId", second.as_str()),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    assert!(
+        host.settings_calls()
+            .contains(&SettingsCall::ReadUserFilters(second.clone()))
+    );
+    assert_eq!(my_filters(cx, handle).0.as_deref(), Some("second.com##.ad"));
+    let input = handle
+        .read_with(cx, |view, _| view.sub.filters_input.clone())
+        .expect("open")
+        .expect("the My filters editor");
+    assert!(
+        !input.read_with(cx, |input, _| input.can_undo()),
+        "Undo can't bring the first profile's rules into the second's"
+    );
+    type_my_filters(cx, handle, "second.com##.ad\nsecond.com##.banner");
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert_eq!(
+        saves(&host),
+        vec![SettingsCall::SaveUserFilters {
+            profile: second,
+            expected: "second.com##.ad".into(),
+            text: "second.com##.ad\nsecond.com##.banner".into(),
+        }]
+    );
+}
+
+#[gpui::test]
+fn my_filters_too_big_to_edit_are_left_alone_and_never_put_in_the_field(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let huge = "a.com##.x\n".repeat(crate::settings::data::USER_FILTERS_LIMIT / 10 + 1);
+    host.reply_to_settings("ReadUserFilters", json!(huge));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert!(!shown(cx, handle.into(), "my-filters-field"));
+    let (loaded, typed, note) = my_filters(cx, handle);
+    assert_eq!(loaded, None);
+    assert!(typed.is_empty());
+    assert_eq!(
+        note,
+        Some((
+            crate::settings::general_subpages::my_filters_oversized(huge.len()),
+            true
+        ))
+    );
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert!(saves(&host).is_empty());
+}
+
+#[test]
+fn my_filters_size_notes_name_the_limit() {
+    use crate::settings::general_subpages::{my_filters_oversized, my_filters_too_long};
+    assert!(my_filters_too_long().contains("256 KB"));
+    assert!(
+        my_filters_oversized(300 * 1024)
+            .starts_with("Your filters are 300 KB, more than the 256 KB")
+    );
+}
+
+#[test]
+fn revert_stays_available_after_a_conflict_even_when_the_draft_matches() {
+    use crate::settings::general_subpages::filters_revertable;
+    assert!(!filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.x",
+        false,
+        false
+    ));
+    assert!(filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.x",
+        false,
+        true
+    ));
+    assert!(filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.y",
+        false,
+        false
+    ));
+    assert!(filters_revertable(None, "", false, false));
+    assert!(!filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.y",
+        true,
+        true
+    ));
+}
+
+fn save_passwords_description(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+) -> Option<String> {
+    let row = crate::settings::rows::ROWS
+        .iter()
+        .find(|row| row.id == "profiles.offerToSavePasswords")
+        .expect("the Save and fill passwords row");
+    handle
+        .read_with(cx, |view, _| {
+            crate::settings::panes::description(view, row).map(|text| text.to_string())
+        })
+        .expect("open")
+}
+
+fn passwords_offered(host: &MockUiHost, offered: bool) {
+    host.set_profile_flags(
+        profile(host),
+        crate::host::ProfileFlags {
+            passwords_offered: offered,
+            ..crate::host::ProfileFlags::default()
+        },
+    );
+}
+
+const ICLOUD_NOTE: &str = "iCloud Passwords can change this setting. If it won't stay on, turn off iCloud Passwords in Extensions.";
+
+#[gpui::test]
+fn save_passwords_names_the_extension_that_can_keep_it_off(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.set_settings_value(
+        SettingsQuery::Extensions(profile(&host)),
+        json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
+                "permissions": ["Communicate with cooperating native applications",
+                    ardia_state::extension_rules::PRIVACY_WARNING],
+                "apis": ["nativeMessaging", "privacy"]},
+            {"id": "paused", "name": "Paused Manager", "enabled": false,
+                "permissions": [ardia_state::extension_rules::PRIVACY_WARNING],
+                "apis": ["privacy"]},
+            {"id": "reader", "name": "Dark Reader", "enabled": true, "permissions": ["storage"],
+                "apis": ["storage"]}
+        ]}),
+    );
+    assert_eq!(save_passwords_description(cx, handle), None);
+    passwords_offered(&host, false);
+    assert_eq!(
+        save_passwords_description(cx, handle).as_deref(),
+        Some(ICLOUD_NOTE)
+    );
+    passwords_offered(&host, true);
+    assert_eq!(save_passwords_description(cx, handle), None);
+}
+
+#[gpui::test]
+fn save_passwords_names_the_extension_whatever_language_chromium_speaks(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    passwords_offered(&host, false);
+    host.set_settings_value(
+        SettingsQuery::Extensions(profile(&host)),
+        json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
+                "permissions": ["更改您的隐私相关设置"], "apis": ["privacy"]}
+        ]}),
+    );
+    assert_eq!(
+        save_passwords_description(cx, handle).as_deref(),
+        Some(ICLOUD_NOTE)
+    );
+}
+
+#[gpui::test]
+fn save_passwords_drops_the_note_once_the_extension_is_turned_off(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    passwords_offered(&host, false);
+    let listed = |enabled: bool| {
+        json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": enabled,
+                "permissions": [ardia_state::extension_rules::PRIVACY_WARNING]}
+        ]})
+    };
+    host.set_settings_value(SettingsQuery::Extensions(profile(&host)), listed(true));
+    assert_eq!(
+        save_passwords_description(cx, handle).as_deref(),
+        Some(ICLOUD_NOTE)
+    );
+    host.set_settings_value(SettingsQuery::Extensions(profile(&host)), listed(false));
+    assert_eq!(save_passwords_description(cx, handle), None);
+}
+
+#[gpui::test]
+fn save_passwords_has_no_note_without_a_privacy_extension(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    passwords_offered(&host, false);
+    assert_eq!(save_passwords_description(cx, handle), None);
+    extension(&host, "on_click", &[]);
+    assert_eq!(save_passwords_description(cx, handle), None);
 }

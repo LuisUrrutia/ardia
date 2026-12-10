@@ -300,13 +300,33 @@ pub enum SleepOutcome {
     Asleep,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NextTick {
+    Idle,
+    Immediate,
+    At(Millis),
+}
+
+impl BusyBook {
+    pub(crate) fn next_tick_at(&self) -> NextTick {
+        if self.unsupported || self.ticking {
+            return NextTick::Idle;
+        }
+        match self.last_tick_at {
+            Some(at) => NextTick::At(at + BUSY_TICK_MS),
+            None => NextTick::Immediate,
+        }
+    }
+}
+
 impl AppCoordinator {
-    fn watching_busy_tabs(&self, state: &BrowserState) -> bool {
+    pub(crate) fn watching_busy_tabs(&self, state: &BrowserState) -> bool {
         state.settings.busy_tab_warnings && !self.is_shutting_down()
     }
 
     pub(crate) fn shown_family(&self, state: &BrowserState) -> HashSet<TabId> {
-        let shown: Vec<TabId> = crate::tab_lifecycle::shown_everywhere(state)
+        let shown: Vec<TabId> = self
+            .shown_or_mounted_everywhere(state)
             .into_iter()
             .collect();
         ardia_state::pin_share::with_shared_family(state, &shown)
@@ -461,7 +481,11 @@ impl AppCoordinator {
         }
     }
 
-    fn has_hidden_loaded_tab(&self, state: &BrowserState, shown: &HashSet<TabId>) -> bool {
+    pub(crate) fn has_hidden_loaded_tab(
+        &self,
+        state: &BrowserState,
+        shown: &HashSet<TabId>,
+    ) -> bool {
         let bound: Vec<TabId> = self.bridge.lock().tabs.lefts();
         bound.iter().any(|id| {
             state.tab(id.as_str()).is_some_and(|t| {
@@ -470,7 +494,12 @@ impl AppCoordinator {
         })
     }
 
-    pub(crate) fn tend_busy_tabs(&self, state: &BrowserState, now: Millis) {
+    fn end_busy_tick(&self) {
+        self.bridge.lock().lifecycle.busy.ticking = false;
+        self.wake_lifecycle();
+    }
+
+    pub(crate) fn begin_busy_tick(&self, state: &BrowserState, now: Millis) -> Option<u64> {
         let watching = self.watching_busy_tabs(state);
         {
             let mut bridge = self.bridge.lock();
@@ -479,17 +508,20 @@ impl AppCoordinator {
                 .get_or_insert(state.settings.busy_tab_warnings);
             let due = busy.last_tick_at.is_none_or(|at| now - at >= BUSY_TICK_MS);
             if !watching || busy.unsupported || busy.ticking || !due {
-                return;
+                return None;
             }
         }
         let shown = self.shown_family(state);
         if !self.has_hidden_loaded_tab(state, &shown) {
-            return;
+            return None;
         }
         let bound: Vec<TabId> = self.bridge.lock().tabs.lefts();
-        {
+        let generation = {
             let mut bridge = self.bridge.lock();
             let busy = &mut bridge.lifecycle.busy;
+            if busy.unsupported || busy.ticking {
+                return None;
+            }
             busy.ticking = true;
             busy.last_tick_at = Some(now);
             busy.hidden_since
@@ -506,9 +538,27 @@ impl AppCoordinator {
             }
             busy.quiet_until.retain(|_, until| *until > now);
             busy.kept_tabs.retain(|id| state.tab(id.as_str()).is_some());
-        }
+            busy.generation
+        };
+        Some(generation)
+    }
+
+    pub(crate) fn finish_busy_tick(
+        &self,
+        readings: Option<Vec<CpuReading>>,
+        now: Millis,
+        generation: u64,
+    ) {
         ardia_telemetry::counts::count("busy_tab_watch_ticks");
-        let generation = self.bridge.lock().lifecycle.busy.generation;
+        self.busy_tick_read(readings, now, generation);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tend_busy_tabs(&self, state: &BrowserState, now: Millis) {
+        let Some(generation) = self.begin_busy_tick(state, now) else {
+            return;
+        };
+        ardia_telemetry::counts::count("busy_tab_watch_ticks");
         let (done, read) = futures::channel::oneshot::channel();
         let sampling = std::thread::Builder::new()
             .name("ardia-child-cpu".into())
@@ -516,7 +566,7 @@ impl AppCoordinator {
                 let _ = done.send(crate::child_cpu::sample());
             });
         if sampling.is_err() {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         let me = self.weak();
@@ -538,15 +588,18 @@ impl AppCoordinator {
     fn busy_tick_read(&self, readings: Option<Vec<CpuReading>>, now: Millis, generation: u64) {
         let wanted = self.busy_still_wanted(generation);
         let Some(readings) = readings else {
-            let mut bridge = self.bridge.lock();
-            bridge.lifecycle.busy.ticking = false;
-            if wanted {
-                bridge.lifecycle.busy.unsupported = true;
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.lifecycle.busy.ticking = false;
+                if wanted {
+                    bridge.lifecycle.busy.unsupported = true;
+                }
             }
+            self.wake_lifecycle();
             return;
         };
         if !wanted {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         let state = self.store().snapshot();
@@ -566,7 +619,7 @@ impl AppCoordinator {
             sustained_busy(&busy.heat)
         };
         if busy_pids.is_empty() {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         self.warn_for_busy(busy_pids, now, generation);
@@ -728,7 +781,7 @@ impl AppCoordinator {
     }
 
     fn warn_for_busy(&self, pids: Vec<i32>, now: Millis, generation: u64) {
-        let finish = |me: &AppCoordinator| me.bridge.lock().lifecycle.busy.ticking = false;
+        let finish = |me: &AppCoordinator| me.end_busy_tick();
         let state = self.store().snapshot();
         let Some(window) = Self::focused_tab_window(&state) else {
             return finish(self);
@@ -759,7 +812,7 @@ impl AppCoordinator {
         }
         self.fresh_owners(asked, now, move |me, found| {
             let Some(found) = found.filter(|_| me.busy_still_wanted(generation)) else {
-                me.bridge.lock().lifecycle.busy.ticking = false;
+                me.end_busy_tick();
                 return;
             };
             me.bridge.lock().lifecycle.busy.owners.extend(found);
@@ -787,12 +840,12 @@ impl AppCoordinator {
             })
             .collect();
         if candidates.is_empty() {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         let confirming = candidates.clone();
         let confirm = move |me: &AppCoordinator, confirmed: HashMap<i32, Owner>| {
-            me.bridge.lock().lifecycle.busy.ticking = false;
+            me.end_busy_tick();
             if !me.busy_still_wanted(generation) || !me.toast_slot_free(&window, None) {
                 return;
             }
@@ -836,7 +889,7 @@ impl AppCoordinator {
         }
         self.fresh_owners(candidates, now, move |me, found| match found {
             Some(found) => confirm(me, found),
-            None => me.bridge.lock().lifecycle.busy.ticking = false,
+            None => me.end_busy_tick(),
         });
     }
 
@@ -1224,7 +1277,6 @@ impl AppCoordinator {
             .sleep_if_hidden(engine_tab, 0.0)
             .unwrap_or_else(|_| vec![-1]);
         if kept_by.is_empty() {
-            self.bridge.lock().lifecycle.note_slept_by_hand(id);
             return SleepOutcome::Asleep;
         }
         if !crate::tab_lifecycle::only_automatic_protections(&kept_by) {
@@ -1244,10 +1296,7 @@ impl AppCoordinator {
             return SleepOutcome::Dropped;
         }
         match engine.discard(engine_tab) {
-            Ok(true) => {
-                self.bridge.lock().lifecycle.note_slept_by_hand(id);
-                SleepOutcome::Asleep
-            }
+            Ok(true) => SleepOutcome::Asleep,
             _ => SleepOutcome::Kept,
         }
     }

@@ -23,6 +23,8 @@ pub const ARDIA_ENGINE_SURFACE_WIN32: u32 = 1;
 pub const ARDIA_ENGINE_SURFACE_X11: u32 = 2;
 pub const ARDIA_ENGINE_SURFACE_WAYLAND: u32 = 3;
 
+pub const ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE: u32 = 32;
+
 pub const ARDIA_APP_START_OK: i32 = 0;
 
 pub const ARDIA_APP_ABI_VERSION_SYMBOL: &str = "ArdiaAppAbiVersion";
@@ -38,7 +40,15 @@ pub const ARDIA_APP_LIBRARY_NAME: &str = "ArdiaApp.dll";
 pub const ARDIA_APP_LIBRARY_NAME: &str = "libardia_app.so";
 
 pub const UNSUPPORTED_REPLY: &str = "unsupported";
-pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 2] = ["unknown verb", "unknown method"];
+pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 3] = [
+    "unknown verb",
+    "unknown method",
+    "the ardia command is not on Windows yet",
+];
+
+pub fn is_unsupported_reply(message: &str) -> bool {
+    message == UNSUPPORTED_REPLY || LEGACY_UNSUPPORTED_REPLIES.contains(&message)
+}
 
 pub type HostCallFn = unsafe extern "C" fn(
     verb: *const c_char,
@@ -92,6 +102,8 @@ pub struct ArdiaEngineWindowSurface {
     pub window_handle: u64,
     pub native_display: *mut c_void,
     pub native_surface: *mut c_void,
+    pub native_shell_surface: *mut c_void,
+    pub native_toplevel: *mut c_void,
 }
 
 impl ArdiaEngineWindowSurface {
@@ -102,8 +114,42 @@ impl ArdiaEngineWindowSurface {
             window_handle,
             native_display: std::ptr::null_mut(),
             native_surface: std::ptr::null_mut(),
+            native_shell_surface: std::ptr::null_mut(),
+            native_toplevel: std::ptr::null_mut(),
         }
     }
+
+    pub fn wayland(display: *mut c_void, shell: WaylandShell) -> Self {
+        Self {
+            native_display: display,
+            native_surface: shell.surface,
+            native_shell_surface: shell.shell_surface,
+            native_toplevel: shell.toplevel,
+            ..Self::new(ARDIA_ENGINE_SURFACE_WAYLAND, shell.surface as usize as u64)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaylandShell {
+    pub surface: *mut c_void,
+    pub shell_surface: *mut c_void,
+    pub toplevel: *mut c_void,
+}
+
+pub type WaylandShellResolver = fn(surface: u64) -> Option<WaylandShell>;
+
+static WAYLAND_SHELL_RESOLVER: std::sync::OnceLock<WaylandShellResolver> =
+    std::sync::OnceLock::new();
+
+pub fn set_wayland_shell_resolver(resolver: WaylandShellResolver) {
+    let _ = WAYLAND_SHELL_RESOLVER.set(resolver);
+}
+
+pub fn resolve_wayland_shell(surface: u64) -> Option<WaylandShell> {
+    WAYLAND_SHELL_RESOLVER
+        .get()
+        .and_then(|resolver| resolver(surface))
 }
 
 #[repr(C)]
@@ -177,6 +223,8 @@ pub const WINDOW_SURFACE_FIELDS: &[CField] = c_fields!(ArdiaEngineWindowSurface 
     window_handle => "windowHandle",
     native_display => "nativeDisplay",
     native_surface => "nativeSurface",
+    native_shell_surface => "nativeShellSurface",
+    native_toplevel => "nativeToplevel",
 });
 
 #[repr(C)]
@@ -242,6 +290,21 @@ impl ArdiaEngineApi {
         Ok(table)
     }
 
+    pub fn wayland_display(&self) -> Option<*mut c_void> {
+        let display_fn = self.display?;
+        let display = unsafe { display_fn() };
+        if display.is_null() {
+            return None;
+        }
+        let size = unsafe { display.cast::<u32>().read() } as usize;
+        if size < offset_of!(ArdiaEngineDisplay, native_display) + size_of::<*mut c_void>() {
+            return None;
+        }
+        let display = unsafe { &*display };
+        (display.kind == ARDIA_ENGINE_SURFACE_WAYLAND && !display.native_display.is_null())
+            .then_some(display.native_display)
+    }
+
     pub fn speaks_v2(&self) -> bool {
         self.version >= 2
     }
@@ -249,10 +312,7 @@ impl ArdiaEngineApi {
 
 pub fn host_reply_error(error: EngineError) -> EngineError {
     match &error {
-        EngineError::Service { message, .. }
-            if message == UNSUPPORTED_REPLY
-                || LEGACY_UNSUPPORTED_REPLIES.contains(&message.as_str()) =>
-        {
+        EngineError::Service { message, .. } if is_unsupported_reply(message) => {
             EngineError::Unsupported("answer that host call on this engine")
         }
         _ => error,
@@ -280,10 +340,12 @@ mod tests {
         &HEADER[start..end]
     }
 
+    const CALL: &str = "(ARDIA_CALL *";
+
     fn c_field(declaration: &str) -> (String, usize) {
         let declaration = declaration.trim();
-        if let Some(open) = declaration.find("(*") {
-            let rest = &declaration[open + 2..];
+        if let Some(open) = declaration.find(CALL) {
+            let rest = &declaration[open + CALL.len()..];
             let name = &rest[..rest.find(')').expect("a function pointer closes its name")];
             return (name.trim().to_owned(), size_of::<usize>());
         }
@@ -385,10 +447,45 @@ mod tests {
         );
     }
 
+    fn c_pointee(base: &str) -> String {
+        match base {
+            "char" => "char".into(),
+            "void" => "void".into(),
+            "wchar_t" => "wchar".into(),
+            named if named.starts_with("Ardia") => named.into(),
+            other => panic!("teach the signature test the C pointee {other}"),
+        }
+    }
+
+    fn c_callback(name: &str) -> String {
+        let marker = format!("{CALL}{name})");
+        let line = HEADER
+            .lines()
+            .find(|line| line.starts_with("typedef ") && line.contains(&marker))
+            .unwrap_or_else(|| panic!("the header declares the callback {name}"));
+        let declaration = line
+            .trim()
+            .strip_prefix("typedef ")
+            .unwrap()
+            .trim_end_matches(';');
+        let (ret, params) = c_signature(declaration);
+        format!("fn({})->{ret}", params.join(","))
+    }
+
     fn c_class(token: &str) -> String {
         let token = token.trim();
-        if token.contains('*') {
-            return "ptr".into();
+        if let Some(star) = token.find('*') {
+            let before = token[..star].trim();
+            let depth = token.matches('*').count();
+            let (constant, base) = match before.strip_prefix("const ") {
+                Some(base) => (true, base.trim()),
+                None => (false, before),
+            };
+            return format!(
+                "{} ptr{depth} {}",
+                if constant { "const" } else { "mut" },
+                c_pointee(base)
+            );
         }
         let words: Vec<&str> = token.split_whitespace().collect();
         let ty = match words.as_slice() {
@@ -401,18 +498,48 @@ mod tests {
             "uint32_t" => "u32".into(),
             "int32_t" | "int" => "i32".into(),
             "uint64_t" => "u64".into(),
-            callback if callback.starts_with("ArdiaEngine") => "fn".into(),
+            callback if callback.starts_with("ArdiaEngine") => c_callback(callback),
             other => panic!("teach the signature test the C type {other}"),
         }
     }
 
+    fn rust_pointee(path: &str) -> String {
+        let last = path.trim().rsplit("::").next().unwrap_or(path);
+        match last {
+            "i8" | "u8" | "c_char" => "char".into(),
+            "c_void" => "void".into(),
+            named if named.starts_with("Ardia") => named.into(),
+            other => panic!("teach the signature test the Rust pointee {other}"),
+        }
+    }
+
+    fn rust_pointer(token: &str) -> Option<(bool, usize, String)> {
+        let (constant, rest) = if let Some(rest) = token.strip_prefix("*const ") {
+            (true, rest)
+        } else {
+            (false, token.strip_prefix("*mut ")?)
+        };
+        Some(match rust_pointer(rest.trim()) {
+            Some((inner, depth, base)) => (inner, depth + 1, base),
+            None => (constant, 1, rust_pointee(rest)),
+        })
+    }
+
     fn rust_class(token: &str) -> String {
         let token = token.trim();
+        if let Some((constant, depth, base)) = rust_pointer(token) {
+            return format!(
+                "{} ptr{depth} {base}",
+                if constant { "const" } else { "mut" }
+            );
+        }
         match token {
             "" | "()" => "()".into(),
             "u32" | "i32" | "u64" => token.into(),
-            pointer if pointer.starts_with('*') => "ptr".into(),
-            callback if callback.contains("fn(") => "fn".into(),
+            callback if callback.contains("fn(") => {
+                let (ret, params) = rust_signature(callback);
+                format!("fn({})->{ret}", params.join(","))
+            }
             other => panic!("teach the signature test the Rust type {other}"),
         }
     }
@@ -438,7 +565,9 @@ mod tests {
     }
 
     fn c_signature(declaration: &str) -> (String, Vec<String>) {
-        let open = declaration.find("(*").expect("a function pointer");
+        let open = declaration
+            .find(CALL)
+            .unwrap_or_else(|| panic!("{declaration} pins its calling convention with ARDIA_CALL"));
         let ret = c_class(&declaration[..open]);
         let after_name = open + declaration[open..].find(")(").expect("a parameter list") + 2;
         let params = &declaration[after_name..declaration.rfind(')').unwrap()];
@@ -455,6 +584,10 @@ mod tests {
             .strip_prefix("core::option::Option<")
             .and_then(|rest| rest.strip_suffix('>'))
             .unwrap_or(type_name);
+        assert!(
+            inner.contains("extern \"C\" fn("),
+            "{type_name} uses the C calling convention"
+        );
         let open = inner.find("fn(").expect("a Rust fn type") + 3;
         let mut depth = 1;
         let mut close = open;
@@ -506,7 +639,7 @@ mod tests {
         let declarations: Vec<&str> = struct_body("ArdiaEngineApi")
             .split(';')
             .map(str::trim)
-            .filter(|declaration| declaration.contains("(*"))
+            .filter(|declaration| declaration.contains('(') && declaration.contains('*'))
             .collect();
         assert_eq!(
             declarations.len(),
@@ -515,8 +648,8 @@ mod tests {
         );
         for (declaration, (name, rust)) in declarations.iter().zip(fields) {
             assert!(
-                declaration.contains(&format!("(*{name})")),
-                "{name} is in order"
+                declaration.contains(&format!("{CALL}{name})")),
+                "{name} is in order and pins ARDIA_CALL"
             );
             assert_eq!(
                 c_signature(declaration),
@@ -549,7 +682,7 @@ mod tests {
             ),
         ];
         for (name, rust) in typedefs {
-            let marker = format!("(*{name})");
+            let marker = format!("{CALL}{name})");
             let line = HEADER
                 .lines()
                 .find(|line| line.starts_with("typedef ") && line.contains(&marker))
@@ -571,9 +704,58 @@ mod tests {
     fn the_signature_check_catches_a_narrowed_parameter() {
         assert_ne!(
             c_signature(
-                "int32_t (*postTask)(uint32_t delayMicroseconds, ArdiaEngineTask task, void *context)"
+                "int32_t (ARDIA_CALL *postTask)(uint32_t delayMicroseconds, ArdiaEngineTask task, void *context)"
             ),
             rust_signature(std::any::type_name::<PostTaskFn>())
+        );
+    }
+
+    #[test]
+    fn the_signature_check_tells_callbacks_and_pointers_apart() {
+        let post_task = rust_signature(std::any::type_name::<PostTaskFn>());
+        for drifted in [
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineReply task, void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineFdReady task, void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, void *task, void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, const char *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, const void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, void **context)",
+        ] {
+            assert_ne!(c_signature(drifted), post_task, "{drifted}");
+        }
+        assert_eq!(
+            c_signature(
+                "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, void *context)"
+            ),
+            post_task
+        );
+        assert_ne!(
+            c_class("const ArdiaEngineDisplay *"),
+            rust_class("*const ardia_engine::engine_api::ArdiaEngineWindowSurface")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "pins its calling convention")]
+    fn a_function_pointer_without_ardia_call_is_refused() {
+        c_signature("void (*unwatchFd)(uint64_t watch)");
+    }
+
+    #[test]
+    fn every_function_pointer_in_the_header_pins_the_calling_convention() {
+        for line in HEADER.lines() {
+            if line.contains("(*") {
+                panic!("{line} declares a function pointer without ARDIA_CALL");
+            }
+        }
+        assert_eq!(
+            HEADER.matches(CALL).count(),
+            ENGINE_API_FIELDS
+                .iter()
+                .filter(|field| field.c_name != "version" && field.c_name != "size")
+                .count()
+                + 12,
+            "every table field and every typedef pins ARDIA_CALL"
         );
     }
 
@@ -629,6 +811,10 @@ mod tests {
             ("ARDIA_ENGINE_SURFACE_WIN32", ARDIA_ENGINE_SURFACE_WIN32),
             ("ARDIA_ENGINE_SURFACE_X11", ARDIA_ENGINE_SURFACE_X11),
             ("ARDIA_ENGINE_SURFACE_WAYLAND", ARDIA_ENGINE_SURFACE_WAYLAND),
+            (
+                "ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE",
+                ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE,
+            ),
         ] {
             assert_eq!(number(name), i64::from(value), "{name}");
         }
@@ -663,11 +849,11 @@ mod tests {
     #[test]
     fn the_header_declares_every_app_entry_point() {
         for typedef in [
-            "typedef uint32_t (*ArdiaAppAbiVersionFunction)(void);",
-            "typedef int32_t (*ArdiaAppStartFunction)(const ArdiaEngineApi *engine);",
-            "typedef int32_t (*ArdiaAppPreTranslateFunction)(const void *message);",
-            "typedef void (*ArdiaAppStopFunction)(void);",
-            "typedef const char *(*ArdiaAppStartFailureTextFunction)(void);",
+            "typedef uint32_t (ARDIA_CALL *ArdiaAppAbiVersionFunction)(void);",
+            "typedef int32_t (ARDIA_CALL *ArdiaAppStartFunction)(const ArdiaEngineApi *engine);",
+            "typedef int32_t (ARDIA_CALL *ArdiaAppPreTranslateFunction)(const void *message);",
+            "typedef void (ARDIA_CALL *ArdiaAppStopFunction)(void);",
+            "typedef const char *(ARDIA_CALL *ArdiaAppStartFailureTextFunction)(void);",
         ] {
             assert!(HEADER.contains(typedef), "the header declares {typedef}");
         }
@@ -693,10 +879,15 @@ mod tests {
         assert_eq!(size_of::<ArdiaEngineDisplay>(), 24);
         assert_eq!(offset_of!(ArdiaEngineDisplay, name), 8);
         assert_eq!(offset_of!(ArdiaEngineDisplay, native_display), 16);
-        assert_eq!(size_of::<ArdiaEngineWindowSurface>(), 32);
+        assert_eq!(size_of::<ArdiaEngineWindowSurface>(), 48);
         assert_eq!(offset_of!(ArdiaEngineWindowSurface, window_handle), 8);
         assert_eq!(offset_of!(ArdiaEngineWindowSurface, native_display), 16);
         assert_eq!(offset_of!(ArdiaEngineWindowSurface, native_surface), 24);
+        assert_eq!(
+            offset_of!(ArdiaEngineWindowSurface, native_shell_surface),
+            ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE as usize
+        );
+        assert_eq!(offset_of!(ArdiaEngineWindowSurface, native_toplevel), 40);
     }
 
     #[repr(C)]
@@ -765,7 +956,12 @@ mod tests {
 
     #[test]
     fn unsupported_replies_become_unsupported_errors() {
-        for message in ["unsupported", "unknown verb", "unknown method"] {
+        for message in [
+            "unsupported",
+            "unknown verb",
+            "unknown method",
+            "the ardia command is not on Windows yet",
+        ] {
             assert!(matches!(
                 host_reply_error(EngineError::Service {
                     service: "tab.op".into(),

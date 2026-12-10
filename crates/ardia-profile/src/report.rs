@@ -429,11 +429,15 @@ pub fn freeze_event(hang: &Hang, uptime: Duration) -> Map<String, Value> {
     fields.insert("freeze_ms".into(), freeze_ms.into());
     fields.insert("input_wait_ms".into(), (hang.input_wait_us / 1_000).into());
     fields.insert("action_in_flight".into(), hang.action_in_flight.into());
-    fields.insert("activity".into(), hang.culprit.into());
+    fields.insert(
+        "activity".into(),
+        crate::names::field_name(hang.culprit).into(),
+    );
     fields.insert(
         "uptime".into(),
         bucket(&UPTIMES, uptime.as_secs() / 60).into(),
     );
+    crate::freeze::describe(hang.app_active, hang.samples, &hang.stack, &mut fields);
     fields
 }
 
@@ -464,6 +468,11 @@ impl Telemetry {
         }
     }
 
+    pub fn next_due_in(&self, now: Instant, interval: Duration) -> Option<Duration> {
+        let (_, since) = self.baseline.as_ref()?;
+        Some(interval.saturating_sub(now.saturating_duration_since(*since)))
+    }
+
     pub fn tick(
         &mut self,
         epoch: Option<&str>,
@@ -478,10 +487,9 @@ impl Telemetry {
             return Vec::new();
         };
         if self.epoch.as_deref() != Some(epoch) {
-            record::begin_hang_period();
             self.epoch = Some(epoch.to_owned());
             self.consent_since_ns = record::ns_at(now);
-            self.baseline = Some((period_totals(), now));
+            self.baseline = Some((record::begin_period(period_totals), now));
             return Vec::new();
         }
         let mut events = Vec::new();

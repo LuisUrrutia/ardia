@@ -31,7 +31,7 @@ VIDEO_PAGE = f"http://localhost:{FIXTURE_PORT}/video.html"
 FORBIDDEN_SERIALS = {"g6vcdmxgydjbrga6"}
 ANDROID_SERIAL = os.environ.get("PERF_ANDROID_SERIAL", "c39d2814")
 ANDROID_PACKAGE = os.environ.get("PERF_ANDROID_PACKAGE", "com.ardia.browser.android.dev")
-ANDROID_ACTIVITY = "com.ardia.browser.android.MainActivity"
+ANDROID_ACTIVITY = "com.ardia.browser.android.BrowserActivity"
 APK_DIR = Path(os.environ.get("PERF_APK_DIR", str(Path.home() / "Developer/ardia-phone-apks")))
 IOS_BUNDLE = "com.ardia.browser.ios"
 IOS_APP_BINARY = re.compile(r"[.]app/Ardia( |$)")
@@ -936,11 +936,20 @@ class Android:
     def stop_recording(self, handle, local):
         process, remote = handle
         still_recording = process.poll() is None
-        self.shell("pkill -INT screenrecord")
+        try:
+            self.shell("pkill -INT screenrecord")
+        except BaseException:
+            try:
+                process.kill()
+                process.wait(timeout=15)
+            except BaseException:
+                pass
+            raise
         try:
             process.wait(timeout=15)
         except subprocess.TimeoutExpired:
             process.kill()
+            process.wait(timeout=15)
         hold(1.0)
         partial = local.with_name(local.name + ".partial")
         partial.unlink(missing_ok=True)
@@ -1155,7 +1164,7 @@ class Android:
                 steps += [(i * 3400, "swipe", x, y, x, 1300, 260), (i * 3400 + 1700, "tap", "focused_card")]
             return [self.window(name, "main", lambda folder: self.touch(steps, folder))]
         if name == "mini-player":
-            return [{"part": "main", "skipped": "Android has no mini player at this commit; it is an iPhone feature (docs/phone.md, mini_player_* counts are iPhone only)"}]
+            return [{"part": "main", "skipped": "Android has no mini player at this commit; it is an iPhone feature (apps/phone/ARCHITECTURE.md, mini_player_* counts are iPhone only)"}]
         if name == "pinch-zoom":
             return [{"part": "main", "skipped": "two-finger input on the F4 is the agentos gesture runbook step (android-window pinch-zoom main)"}]
         raise SystemExit(f"unknown scenario {name}")
@@ -1725,7 +1734,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 14
+ANALYSIS_VERSION = 15
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
@@ -1975,6 +1984,9 @@ def file_sha1(path):
         return f"unreadable: {type(problem).__name__}"
 
 
+TELEMETRY_BASE_SLACK_S = 0.05
+
+
 def place_gestures(part, telemetry_path):
     noted = part.get("inputs_epoch") or []
     kept = [event for event in noted if event["kind"] in ("tap", "launch", "resume")]
@@ -1985,27 +1997,34 @@ def place_gestures(part, telemetry_path):
     base = part.get("telemetry_base_mac_epoch")
     paired = bool(calls) and len(swipes) == len(calls)
     earliest = latest = None
-    if not base:
-        taps = [event for event in events if event.get("kind") == "tap"]
-        pressed = [event for event in kept if event["kind"] == "tap" and "request_epoch" in event]
-        pairs = (list(zip(taps, pressed)) if len(taps) == len(pressed) else []) + (list(zip(swipes, calls)) if paired else [])
-        bounds = [(call["request_epoch"] - event["tMs"] / 1000, call["epoch"] - event["tMs"] / 1000) for event, call in pairs]
-        bounds += [tuple(part["record_start_epochs"])] if part.get("record_start_epochs") else []
-        if bounds and max(low for low, _ in bounds) <= min(high for _, high in bounds):
-            earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
-            sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
-            sources += ["the record start call"] if part.get("record_start_epochs") else []
+    sources = []
+    taps = [event for event in events if event.get("kind") == "tap"]
+    pressed = [event for event in kept if event["kind"] == "tap" and "request_epoch" in event]
+    pairs = (list(zip(taps, pressed)) if len(taps) == len(pressed) else []) + (list(zip(swipes, calls)) if paired else [])
+    bounds = [(call["request_epoch"] - event["tMs"] / 1000, call["epoch"] - event["tMs"] / 1000) for event, call in pairs]
+    bounds += [tuple(part["record_start_epochs"])] if part.get("record_start_epochs") else []
+    if bounds and max(low for low, _ in bounds) <= min(high for _, high in bounds):
+        earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
+        sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
+        sources += ["the record start call"] if part.get("record_start_epochs") else []
+    base_agrees = bool(base) and (not bounds or (earliest is not None and earliest - TELEMETRY_BASE_SLACK_S <= base <= latest + TELEMETRY_BASE_SLACK_S))
     if calls and not paired:
         placed = calls
         how = f"agent-device's telemetry has {len(swipes)} gestures for {len(calls)} gesture calls, so each gesture is bounded by its own call's request and return"
-    elif base:
+    elif base_agrees:
         placed = stored or [{"kind": event.get("kind", "gesture"), "epoch": base + event["tMs"] / 1000,
                              **({"release_epoch": base + (event["tMs"] + event["durationMs"]) / 1000} if isinstance(event.get("durationMs"), (int, float)) else {})} for event in swipes]
-        how = "at agent-device's gesture telemetry time, counted from the recording start in the telemetry file's name"
+        how = "at agent-device's gesture telemetry time, counted from the recording start in the telemetry file's name" + (
+            f", checked against {' and '.join(sources)}, which allow that start" if earliest is not None else "")
     elif earliest is not None:
         placed = [{"kind": event.get("kind", "gesture"), "request_epoch": earliest + event["tMs"] / 1000, "epoch": latest + event["tMs"] / 1000} for event in swipes]
-        how = (f"the telemetry file's name gives no recording start, so {' and '.join(sources)} bound it to a {round((latest - earliest) * 1000)} ms span, "
+        reason = (f"the recording start in the telemetry file's name falls {abs(base - (earliest if base < earliest else latest)) * 1000:.0f} ms outside the span "
+                  f"{' and '.join(sources)} allow, so it isn't used" if base else "the telemetry file's name gives no recording start")
+        how = (f"{reason}; {' and '.join(sources)} bound the start to a {round((latest - earliest) * 1000)} ms span, "
                "and each gesture is bounded by that span like a tap")
+    elif bounds:
+        placed = calls
+        how = "the telemetry bounds conflict, so the recording start in the telemetry file's name isn't used; each gesture is bounded by its own call's request and return"
     else:
         placed = calls
         how = "the telemetry couldn't be placed on the Mac's clock, so each gesture is bounded by its own call's request and return"
@@ -2544,10 +2563,13 @@ def android_apk(args):
         return built[-1]
     name = f"perf-hillclimb-{short}"
     log(f"building {name} in corex's bots container")
-    script = ("b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout "
-              "https://github.com/ardia-browser/ardia.git $b/src; git -C $b/src fetch -q origin main; "
-              f"git -C $b/src show FETCH_HEAD:apps/phone/scripts/corex-build > $b/corex-build.run; bash $b/corex-build.run {name} {args.commit}")
-    subprocess.run(["docker", "exec", "-i", "bots", "bash", "-lc", script], check=True, timeout=3600)
+    script = ('b=$HOME/Developer/ardia-android-build; mkdir -p "$b" || exit; '
+              '( flock -w "${ARDIA_BUILD_WAIT:-1800}" 9 || { echo "the build clone stayed busy" >&2; exit 75; }; '
+              '{ [ -d "$b/src/.git" ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git "$b/src"; } '
+              '&& git -C "$b/src" fetch -q origin main ) 9> "$b/clone.lock" || exit; '
+              'r=$(mktemp "$b/corex-build.XXXXXX.run") || exit; '
+              'git -C "$b/src" show origin/main:apps/phone/scripts/corex-build > "$r" && bash "$r" "$1" "$2"; s=$?; rm -f "$r"; exit $s')
+    subprocess.run(["docker", "exec", "-i", "bots", "bash", "-lc", script, "corex-build", name, args.commit], check=True, timeout=3600)
     return APK_DIR / f"{name}.apk"
 
 

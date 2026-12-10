@@ -179,6 +179,7 @@ mod mac {
     use std::ffi::{CString, c_void};
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
     use block2::RcBlock;
@@ -193,7 +194,7 @@ mod mac {
     struct Item {
         uuid: String,
         download: Option<Retained<AnyObject>>,
-        progress: Option<Retained<AnyObject>>,
+        progress: Option<ProgressWatch>,
         web: Option<Weak<WKWebView>>,
         url: String,
         referrer: Option<String>,
@@ -233,6 +234,40 @@ mod mac {
         }
     }
 
+    struct ProgressWatch {
+        progress: Retained<AnyObject>,
+        observer: Retained<DownloadDelegate>,
+    }
+
+    impl ProgressWatch {
+        fn start(progress: Retained<AnyObject>, observer: Retained<DownloadDelegate>) -> Self {
+            unsafe {
+                let _: () = msg_send![
+                    &*progress,
+                    addObserver: &*observer,
+                    forKeyPath: &*NSString::from_str(PROGRESS_KEY_PATH),
+                    options: 1usize,
+                    context: std::ptr::null_mut::<c_void>()
+                ];
+            }
+            Self { progress, observer }
+        }
+    }
+
+    impl Drop for ProgressWatch {
+        fn drop(&mut self) {
+            unsafe {
+                let _: () = msg_send![
+                    &*self.progress,
+                    removeObserver: &*self.observer,
+                    forKeyPath: &*NSString::from_str(PROGRESS_KEY_PATH)
+                ];
+            }
+        }
+    }
+
+    const PROGRESS_KEY_PATH: &str = "completedUnitCount";
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct FileIdentity {
         device: u64,
@@ -248,21 +283,99 @@ mod mac {
         })
     }
 
-    struct MainOnly<T>(T);
+    pub(super) struct Destination {
+        pub(super) accept: Box<dyn FnOnce(Option<PathBuf>, bool)>,
+        pub(super) fallback: PathBuf,
+        pub(super) name: String,
+    }
 
-    unsafe impl<T> Send for MainOnly<T> {}
+    pub(super) fn park_destination(waiting: Destination) -> Option<u64> {
+        if DESTINATIONS_CLOSED.with(Cell::get) {
+            (waiting.accept)(None, false);
+            return None;
+        }
+        let id = NEXT_DESTINATION.with(|next| {
+            let id = next.get() + 1;
+            next.set(id);
+            id
+        });
+        DESTINATIONS.with(|parked| parked.borrow_mut().insert(id, waiting));
+        Some(id)
+    }
 
-    impl<T> MainOnly<T> {
-        fn into_inner(self) -> T {
-            self.0
+    pub(super) fn give_destination(id: u64, folder: Option<PathBuf>, ask: bool) {
+        if MainThreadMarker::new().is_none() {
+            crate::counted::main_queue::later_under(
+                crate::counted::token(),
+                std::time::Duration::ZERO,
+                move || give_destination(id, folder, ask),
+            );
+            return;
+        }
+        let place = DESTINATIONS.with(|parked| {
+            parked.borrow().get(&id).map(|waiting| {
+                (
+                    folder.unwrap_or_else(|| waiting.fallback.clone()),
+                    waiting.name.clone(),
+                )
+            })
+        });
+        let Some((folder, name)) = place else {
+            return;
+        };
+        if !ask || background() {
+            finish_destination(id, Some(folder.join(&name)), false);
+        } else {
+            ask_where(
+                folder,
+                name,
+                Box::new(move |chosen| finish_destination(id, chosen, true)),
+            );
         }
     }
+
+    pub(super) fn finish_destination(id: u64, target: Option<PathBuf>, replacing: bool) {
+        let waiting = DESTINATIONS.with(|parked| parked.borrow_mut().remove(&id));
+        if let Some(waiting) = waiting {
+            (waiting.accept)(target, replacing);
+        }
+    }
+
+    pub fn answer_waiting_destinations() {
+        let _ = DESTINATIONS_CLOSED.try_with(|closed| closed.set(true));
+        let parked = DESTINATIONS
+            .try_with(|parked| std::mem::take(&mut *parked.borrow_mut()))
+            .unwrap_or_default();
+        for (_, waiting) in parked {
+            (waiting.accept)(None, false);
+        }
+    }
+
+    pub(super) struct TickLatch(AtomicBool);
+
+    impl TickLatch {
+        pub(super) const fn new() -> Self {
+            Self(AtomicBool::new(false))
+        }
+
+        pub(super) fn arm(&self) -> bool {
+            !self.0.swap(true, Ordering::AcqRel)
+        }
+
+        pub(super) fn release(&self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    static TICK_QUEUED: TickLatch = TickLatch::new();
 
     thread_local! {
         static ITEMS: RefCell<HashMap<String, Item>> = RefCell::new(HashMap::new());
         static DELEGATE: RefCell<Option<Retained<DownloadDelegate>>> = const { RefCell::new(None) };
-        static TICK_QUEUED: Cell<bool> = const { Cell::new(false) };
         static RESUME_HOSTS: RefCell<HashMap<(String, bool), Retained<WKWebView>>> = RefCell::new(HashMap::new());
+        static DESTINATIONS: RefCell<HashMap<u64, Destination>> = RefCell::new(HashMap::new());
+        static NEXT_DESTINATION: Cell<u64> = const { Cell::new(0) };
+        static DESTINATIONS_CLOSED: Cell<bool> = const { Cell::new(false) };
     }
 
     fn resume_host(profile: &str, private: bool) -> Option<Retained<WKWebView>> {
@@ -335,7 +448,7 @@ mod mac {
                 _change: Option<&AnyObject>,
                 _context: *mut c_void,
             ) {
-                if TICK_QUEUED.with(|q| q.replace(true)) {
+                if !TICK_QUEUED.arm() {
                     return;
                 }
                 unsafe {
@@ -350,7 +463,7 @@ mod mac {
 
             #[unsafe(method(ardiaDownloadTick))]
             fn tick(&self) {
-                TICK_QUEUED.with(|q| q.set(false));
+                TICK_QUEUED.release();
                 progress_tick();
             }
         }
@@ -428,37 +541,16 @@ mod mac {
             let _: () = msg_send![download, setDelegate: &*delegate];
         }
         let progress: Option<Retained<AnyObject>> = unsafe { msg_send![download, progress] };
-        if let Some(progress) = &progress {
-            unsafe {
-                let _: () = msg_send![
-                    &**progress,
-                    addObserver: &*delegate,
-                    forKeyPath: &*NSString::from_str("completedUnitCount"),
-                    options: 1usize,
-                    context: std::ptr::null_mut::<c_void>()
-                ];
-            }
-        }
+        let watch = progress.map(|progress| ProgressWatch::start(progress, delegate));
         with_item(key, |item| {
             item.download = Some(download.retain());
-            item.progress = progress;
+            item.progress = watch;
         });
     }
 
     fn detach(key: &str) {
-        let Some(delegate) = delegate() else {
-            return;
-        };
         with_item(key, |item| {
-            if let Some(progress) = item.progress.take() {
-                unsafe {
-                    let _: () = msg_send![
-                        &*progress,
-                        removeObserver: &*delegate,
-                        forKeyPath: &*NSString::from_str("completedUnitCount")
-                    ];
-                }
-            }
+            item.progress = None;
             item.download = None;
         });
     }
@@ -514,7 +606,7 @@ mod mac {
                 if item.phase != Phase::Running {
                     return false;
                 }
-                let Some(progress) = &item.progress else {
+                let Some(ProgressWatch { progress, .. }) = &item.progress else {
                     return false;
                 };
                 let done: i64 = unsafe { msg_send![&**progress, completedUnitCount] };
@@ -568,7 +660,7 @@ mod mac {
         suggested: &str,
         handler: RcBlock<dyn Fn(*mut NSURL)>,
     ) {
-        let Some(key) = key_of(download) else {
+        let Some(key) = key_of(download).filter(|_| !DESTINATIONS_CLOSED.with(Cell::get)) else {
             handler.call((std::ptr::null_mut(),));
             return;
         };
@@ -647,22 +739,16 @@ mod mac {
             return;
         };
         let name_for_panel = name;
-        let accept = MainOnly(accept);
+        let Some(parked) = park_destination(Destination {
+            accept: Box::new(accept),
+            fallback,
+            name: name_for_panel,
+        }) else {
+            return;
+        };
         (services.resolve)(
             profile,
-            Box::new(move |folder, ask| {
-                let accept = accept.into_inner();
-                let folder = folder.unwrap_or(fallback);
-                if !ask || background() {
-                    accept(Some(folder.join(&name_for_panel)), false);
-                } else {
-                    ask_where(
-                        folder,
-                        name_for_panel,
-                        Box::new(move |chosen| accept(chosen, true)),
-                    );
-                }
-            }),
+            Box::new(move |folder, ask| give_destination(parked, folder, ask)),
         );
     }
 
@@ -771,7 +857,7 @@ mod mac {
         None
     }
 
-    fn mark_downloaded(file: &Path, source: &str, referrer: Option<&str>, private: bool) {
+    pub fn mark_downloaded(file: &Path, source: &str, referrer: Option<&str>, private: bool) {
         let origins: Vec<String> = if private {
             Vec::new()
         } else {
@@ -1119,7 +1205,10 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{adopt, command, count, release_private_hosts};
+pub use mac::{
+    FileIdentity, adopt, answer_waiting_destinations, command, count, identity, mark_downloaded,
+    place_checked, release_private_hosts,
+};
 
 #[cfg(not(target_os = "macos"))]
 pub fn command(_: &str, _: &str) {}
@@ -1131,6 +1220,32 @@ pub fn count() -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_progress_changes_coalesce_into_one_tick_and_rearm_after_each_tick() {
+        use std::sync::Arc;
+        use std::sync::mpsc;
+        let latch = Arc::new(super::mac::TickLatch::new());
+        let (round, rounds) = mpsc::channel::<()>();
+        let (dispatched, dispatches) = mpsc::channel::<usize>();
+        let background = Arc::clone(&latch);
+        let observer = std::thread::spawn(move || {
+            for () in rounds {
+                let queued = (0..5).filter(|_| background.arm()).count();
+                if dispatched.send(queued).is_err() {
+                    return;
+                }
+            }
+        });
+        for _ in 0..3 {
+            round.send(()).unwrap();
+            assert_eq!(dispatches.recv().unwrap(), 1);
+            latch.release();
+        }
+        drop(round);
+        observer.join().unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn native_classes_match_their_protocols() {
@@ -1149,6 +1264,49 @@ mod tests {
                     "v@:@@@^v",
                 ),
             ],
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_download_destination_is_never_answered_off_the_main_thread_and_is_cancelled_at_quit() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        type Answered = Rc<RefCell<Vec<(Option<PathBuf>, bool)>>>;
+        let got: Answered = Rc::new(RefCell::new(Vec::new()));
+        let waiting = |got: &Answered| {
+            let seen = Rc::clone(got);
+            super::mac::Destination {
+                accept: Box::new(move |target, replacing| {
+                    seen.borrow_mut().push((target, replacing))
+                }),
+                fallback: PathBuf::from("/tmp"),
+                name: "f.zip".into(),
+            }
+        };
+        let id = super::mac::park_destination(waiting(&got)).unwrap();
+        super::mac::give_destination(id, Some(PathBuf::from("/tmp/x")), true);
+        assert!(
+            got.borrow().is_empty(),
+            "a test thread isn't the main thread, so the answer waits for it"
+        );
+        super::mac::answer_waiting_destinations();
+        assert_eq!(
+            *got.borrow(),
+            vec![(None, false)],
+            "a waiting download is cancelled at quit"
+        );
+        super::mac::finish_destination(id, Some(PathBuf::from("/tmp/late")), true);
+        assert_eq!(
+            got.borrow().len(),
+            1,
+            "a save panel answering after quit does nothing"
+        );
+        assert_eq!(super::mac::park_destination(waiting(&got)), None);
+        assert_eq!(
+            got.borrow().last(),
+            Some(&(None, false)),
+            "a download asking after quit is cancelled at once"
         );
     }
 

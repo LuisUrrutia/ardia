@@ -94,6 +94,7 @@ impl Inspection {
             ));
         };
         let owner = inspect_owner();
+        let losses_seen = super::devtools::losses();
         let open = json!({ "tab": target.chrome_tab, "owner": owner, "scope": "inspect" });
         let opening =
             engine.call_service("ac_cli_devtools_open", &target.profile, &open.to_string());
@@ -109,7 +110,21 @@ impl Inspection {
             }
         };
         let session = opened.get("session").and_then(Value::as_i64).unwrap_or(0);
-        watch_inspection(session);
+        if !super::devtools::opened_alive(
+            engine.as_ref(),
+            session,
+            &owner,
+            &target.profile,
+            losses_seen,
+        )
+        .await
+        {
+            return Err(ControlError::new(
+                "failed",
+                "The tab's inspection session ended as it opened.",
+            ));
+        }
+        watch_inspection(session, &target.profile, &owner);
         Ok(Self {
             engine,
             profile: target.profile,
@@ -135,11 +150,15 @@ impl Inspection {
         if disable_of(known).is_some() && !self.enabled.lock().contains(&known) {
             self.enabled.lock().push(known);
         }
-        Ok(reply.get("result").cloned().unwrap_or(json!({})))
+        inspection_reply(&reply)
     }
 
     pub fn events(&self) -> Result<Vec<(String, Value)>, ControlError> {
         inspection_events(self.session).ok_or_else(|| ControlError::new("failed", SESSION_ENDED))
+    }
+
+    pub fn session(&self) -> i64 {
+        self.session
     }
 
     pub fn is_closed(&self) -> bool {
@@ -147,6 +166,9 @@ impl Inspection {
     }
 
     pub fn close(&self) {
+        if self.is_closed() {
+            return;
+        }
         forget_inspection(self.session);
         for enable in self.enabled.lock().iter().rev() {
             if let Some(disable) = disable_of(enable) {
@@ -423,9 +445,31 @@ pub const METHODS: &[SocketMethod] = &[
     },
 ];
 
+fn inspection_reply(reply: &Value) -> Result<Value, ControlError> {
+    if let Some(message) = super::devtools::size_refusal(reply) {
+        return Err(ControlError::new("failed", message));
+    }
+    Ok(reply.get("result").cloned().unwrap_or(json!({})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_inspection_reply_returns_an_error_instead_of_empty_result() {
+        let refused = json!({
+            "refused": "reply_too_large",
+            "message": "The reply is over the cap."
+        });
+        let problem = inspection_reply(&refused).expect_err("oversized reply must fail");
+        assert_eq!(problem.code, "failed");
+        assert_eq!(problem.message, "The reply is over the cap.");
+        assert_eq!(
+            inspection_reply(&json!({ "result": { "matched": 1 } })).expect("normal reply"),
+            json!({ "matched": 1 })
+        );
+    }
 
     #[test]
     fn stack_traces_match_the_old_apps_resolver() {
