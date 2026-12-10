@@ -167,6 +167,25 @@ test("a repository with core.worktree keeps its config and reports why", (t) => 
   assert.deepEqual(result.cleared, { branch: "feat/test", remote: "origin" });
 });
 
+test("config git does not read back from the worktree is reported, not claimed", (t) => {
+  const { base, linked } = fixture();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const saved = { count: process.env.GIT_CONFIG_COUNT, key: process.env.GIT_CONFIG_KEY_0, value: process.env.GIT_CONFIG_VALUE_0 };
+  Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "push.default", GIT_CONFIG_VALUE_0: "upstream" });
+  let outcome;
+  try {
+    outcome = guarded(linked);
+  } finally {
+    for (const [name, value] of [["GIT_CONFIG_COUNT", saved.count], ["GIT_CONFIG_KEY_0", saved.key], ["GIT_CONFIG_VALUE_0", saved.value]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  assert.equal(outcome.result.configured, false);
+  assert.match(outcome.lines.join("\n"), /left push config alone: git reads push\.default=upstream here, not the worktree's current/);
+  assert.deepEqual(outcome.result.cleared, { branch: "feat/test", remote: "origin" });
+});
+
 test("a folder outside git is left alone", (t) => {
   const plain = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "worktree-push-plain-")));
   t.after(() => fs.rmSync(plain, { recursive: true, force: true }));

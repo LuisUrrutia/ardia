@@ -57,6 +57,11 @@ test("a push that would land another branch on main is refused with how to push 
     assert.equal(verdict, "blocked", command);
     assert.match(message, /main from a delete/, command);
   }
+  rustGit(side, "branch", "feat/other");
+  const other = mainCommandRun(side, "git push origin feat/other:main");
+  assert.equal(other.verdict, "blocked");
+  assert.match(other.message, /from branch feat\/other/);
+  assert.match(other.message, /git branch --unset-upstream && git push -u origin feat\/other:feat\/other/);
   for (const command of ["git push origin --delete feat/test", "git push --dry-run origin --delete main"]) {
     assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
   }
@@ -87,6 +92,10 @@ test("the pre-push hook refuses any local ref but main going to main", () => {
     assert.match(result.stderr, /Blocked: this push would update origin's main from branch feat\/test/, line);
     assert.match(result.stderr, mainHint, line);
   }
+  rustGit(side, "branch", "feat/other");
+  const other = mainPrePush(side, [`refs/heads/feat/other ${head} refs/heads/main ${remoteMain}`]);
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /git push -u origin feat\/other:feat\/other/);
   const bySha = mainPrePush(side, [`${head} ${head} refs/heads/main ${remoteMain}`]);
   assert.equal(bySha.status, 1);
   assert.match(bySha.stderr, new RegExp(`from commit ${head.slice(0, 10)}`));

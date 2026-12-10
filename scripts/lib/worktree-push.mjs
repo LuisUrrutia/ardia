@@ -28,14 +28,20 @@ export function gitVersionAtLeast(versionText, [major, minor]) {
   return have > major || (have === major && haveMinor >= minor);
 }
 
+function worktreeConfigOn(worktree) {
+  return gitIn(worktree, ["config", "--local", "--bool", "--get", "extensions.worktreeConfig"]).out === "true";
+}
+
 function worktreeConfigReady(worktree) {
-  if (gitIn(worktree, ["config", "--local", "--bool", "--get", "extensions.worktreeConfig"]).out === "true") return { ready: true };
+  if (worktreeConfigOn(worktree)) return { ready: true };
   const version = gitIn(worktree, ["--version"]).out;
   if (!gitVersionAtLeast(version, WORKTREE_CONFIG_SINCE)) return { ready: false, reason: `${version || "this git"} predates per-worktree config (git 2.20)` };
   if (gitIn(worktree, ["config", "--local", "--get", "core.worktree"]).ok) return { ready: false, reason: "the repository sets core.worktree, which per-worktree config would hide from the main checkout" };
   if (gitIn(worktree, ["config", "--local", "--bool", "--get", "core.bare"]).out === "true") return { ready: false, reason: "the repository sets core.bare=true, which per-worktree config would hide from the main checkout" };
   const enabled = gitIn(worktree, ["config", "--local", "extensions.worktreeConfig", "true"]);
-  return enabled.ok ? { ready: true, enabled: true } : { ready: false, reason: `git config extensions.worktreeConfig failed: ${enabled.err}` };
+  if (enabled.ok) return { ready: true, enabled: true };
+  if (worktreeConfigOn(worktree)) return { ready: true };
+  return { ready: false, reason: `git config extensions.worktreeConfig failed: ${enabled.err}` };
 }
 
 function configureWorktree(worktree) {
@@ -44,6 +50,10 @@ function configureWorktree(worktree) {
   for (const [key, value] of WORKTREE_PUSH_CONFIG) {
     const set = gitIn(worktree, ["config", "--worktree", key, value]);
     if (!set.ok) return { configured: false, reason: `git config --worktree ${key} failed: ${set.err}` };
+  }
+  for (const [key, value] of WORKTREE_PUSH_CONFIG) {
+    const seen = gitIn(worktree, ["config", "--get", key]).out;
+    if (seen !== value) return { configured: false, reason: `git reads ${key}=${seen || "(unset)"} here, not the worktree's ${value}; this git ignores per-worktree config in this repository` };
   }
   return { configured: true, enabledExtension: readiness.enabled === true };
 }
