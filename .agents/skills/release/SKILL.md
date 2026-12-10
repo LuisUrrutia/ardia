@@ -113,8 +113,9 @@ be green. CI builds `crates/ardia-app` as `com.ardia.browser`, refuses an engine
 Chromium, signs and notarizes it, and its `gpui-update-smoke` job (`gpui-smoke.sh` against the newest published build
 of the release's own channel: the appcast item on that channel, Sparkle and, on CI, the delta from that build,
 entitlement parity, then the data carry-over) must pass before publish. The carry-over is `carryover.sh --gpui` from
-a React Native build (the build it replaces, or the newest stable while that is still React Native: 0.2.50 for
-0.2.51) and `carryover.sh --gpui-update` once every build it could come from is the GPUI app. Locally:
+a React Native build (the build it replaces, else the newest React Native stable the feed still offers: 0.2.50 for
+0.2.51 and after it), plus `carryover.sh --gpui-update` once the build it replaces and the newest stable are both the
+GPUI app. Locally:
 `RELEASE_PROVISIONING_PROFILE=<Developer ID profile> scripts/release.sh <version>`, then `gpui-smoke.sh dist/<version>
 <version>` (`SPARKLE_SDK=<folder with the Sparkle release's Sparkle.framework>`, else `scripts/release/sparkle.sh`
 fetches it; `SMOKE_SIGNING_IDENTITY=<hash>` without an Apple Development identity; `GPUI_SMOKE_PLAN=1` prints which
@@ -277,12 +278,14 @@ It compares the release with the newest published build of its own channel (the 
 - `delta-test.sh` (CI only, under the real bundle id): an untouched copy installs it from the delta the release built
   from that build; a release with no delta from it (a React Native to GPUI delta skipped or dropped) serves the whole
   zip, and the check says so (`INFO`) without failing;
-- the data: `carryover.sh --gpui` from a React Native build (two profiles of tabs, a pin, cookies, localStorage,
-  passwords; the GPUI app, started without `ARDIA_DATA_DIR`, keeps a backup, restores and reads them, then the React
-  Native build reads every item back) and `signed-carryover.sh` on the real keychain (CI only); once every build it
-  could come from is the GPUI app, `carryover.sh --gpui-update` instead (the previous GPUI build saves cookies and
-  localStorage in a two-tab session, this one restores it, reads them and adds its own, the previous one restores it
-  and reads them all back);
+- the data: `carryover.sh --gpui` from a React Native build, the build it replaces or else the newest React Native
+  stable among the five newest stables the feed offers (two profiles of tabs, a pin, cookies, localStorage, passwords;
+  the GPUI app, started without `ARDIA_DATA_DIR`, keeps a backup, restores and reads them, then the React Native build
+  reads every item back) and `signed-carryover.sh` on the real keychain (CI only); a stable also has that React Native
+  stable's Sparkle update a copy of it, since its users can skip a release. Once the build it replaces and the newest
+  stable are both the GPUI app, `carryover.sh --gpui-update` too (the previous GPUI build saves cookies and localStorage
+  in a two-tab session, this one restores it, reads them and adds its own, the previous one restores it and reads them
+  all back);
 - no crash report from any of them.
 
 Everything must pass before publishing. A failure is either a real regression (fix it, commit, rebuild; don't

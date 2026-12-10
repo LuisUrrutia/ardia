@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -51,4 +52,47 @@ test("carryover.sh --gpui-update runs create on the previous build, read on the 
   const usage = spawnSync("bash", [join(scripts, "carryover.sh"), "/a.app", "/b.app", "--sideways"], { encoding: "utf8" });
   assert.equal(usage.status, 64);
   assert.match(usage.stderr, /--back \| --gpui \| --gpui-update/);
+});
+
+function stubbedCarryover(fail = "") {
+  const dir = mkdtempSync(join(tmpdir(), "gpui-update-wiring-"));
+  const app = (name, version) => {
+    const contents = join(dir, name, "Ardia.app", "Contents");
+    mkdirSync(contents, { recursive: true });
+    writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.ardia.browser</string><key>CFBundleShortVersionString</key><string>${version}</string><key>ArdiaMacApp</key><string>gpui</string></dict></plist>`);
+    return join(dir, name, "Ardia.app");
+  };
+  const log = join(dir, "calls.log");
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin", "node"), `#!/bin/sh
+version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$3/Contents/Info.plist")"
+printf '%s %s %s %s\\n' "$2" "$version" "$(basename "$7")" "$(basename "$8")" >> ${JSON.stringify(log)}
+case " $STUB_FAIL " in *" $2-nofile "*) exit 1 ;; esac
+printf '{}' > "$8"
+case " $STUB_FAIL " in *" $2 "*) exit 1 ;; esac
+exit 0
+`);
+  chmodSync(join(dir, "bin", "node"), 0o755);
+  const run = spawnSync("bash", [join(scripts, "carryover.sh"), app("old", "0.2.51"), app("new", "0.2.52"), "--gpui-update"], {
+    encoding: "utf8",
+    timeout: 120_000,
+    env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, TMPDIR: dir, STUB_FAIL: fail },
+  });
+  return { run, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+}
+
+test("carryover.sh --gpui-update hands each phase's file to the next, on the previous, the new, then the previous build", { skip: process.platform !== "darwin" && "needs a Mac" }, () => {
+  const ok = stubbedCarryover();
+  assert.equal(ok.run.status, 0, ok.run.stdout + ok.run.stderr);
+  assert.deepEqual(ok.calls, ["create 0.2.51 - created.json", "read 0.2.52 created.json used.json", "back 0.2.51 used.json back.json"]);
+  assert.match(ok.run.stdout, /PASS {2}no crash report from either build/);
+
+  const lost = stubbedCarryover("create-nofile");
+  assert.equal(lost.run.status, 1, lost.run.stdout + lost.run.stderr);
+  assert.deepEqual(lost.calls, ["create 0.2.51 - created.json"]);
+  assert.match(lost.run.stdout, /FAIL {2}the previous GPUI build left no data to carry over/);
+
+  const unread = stubbedCarryover("read");
+  assert.equal(unread.run.status, 1, unread.run.stdout + unread.run.stderr);
+  assert.deepEqual(unread.calls.map((call) => call.split(" ")[0]), ["create", "read", "back"]);
 });

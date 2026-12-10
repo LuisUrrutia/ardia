@@ -10,9 +10,10 @@ usage="usage: gpui-smoke.sh <dist> <version>
     designated requirement and every entitlement of the build it replaces; that build's own Sparkle updates a copy
     of it (update-test.sh) and, on CI, the real identity installs it from its delta when the release built one
     (delta-test.sh; a release without one serves the whole zip); data a React Native build made opens in it and
-    reads back in the React Native build (carryover.sh --gpui, from the build it replaces or, when that is a GPUI
-    nightly, the newest stable); once that is a GPUI build too, data the build it replaces made opens in it and
-    reads back in that build (carryover.sh --gpui-update);
+    reads back in the React Native build (carryover.sh --gpui, from the build it replaces or else the newest React
+    Native stable the feed still offers, which for a stable also updates a copy of it); once the build it replaces
+    and the newest stable are GPUI builds, data the build it replaces made opens in it and reads back in that build
+    too (carryover.sh --gpui-update);
   - the React Native app as this release while the newest nightly is the GPUI app (the way back): the GPUI app's
     Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it;
   - neither: nothing to check.
@@ -81,16 +82,16 @@ APPCAST
   *) die "couldn't fetch the published appcast (HTTP $feed_status)" ;;
 esac
 pick_published() {
-  python3 -I - "$work/published.xml" "$version" "$1" <<'PICK'
+  python3 -I - "$work/published.xml" "$version" "$1" "${2:-newest}" <<'PICK'
 import sys
 import xml.etree.ElementTree as tree
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-path, version, channel = sys.argv[1:4]
+path, version, channel, which = sys.argv[1:5]
 try:
     root = tree.parse(path).getroot()
 except tree.ParseError as problem:
     sys.exit(f"the published appcast doesn't parse: {problem}")
-best = None
+rows = []
 for item in root.iterfind("channel/item"):
     enclosure = item.find("enclosure")
     if enclosure is None:
@@ -105,10 +106,10 @@ for item in root.iterfind("channel/item"):
     row = (int(build), enclosure.get("url", ""), enclosure.get("length", ""), enclosure.get(SPARKLE + "edSignature", ""))
     if not all(row[1:]) or any(c.isspace() for c in "".join(row[1:])):
         sys.exit(f"build {build}'s enclosure lacks a url, length or signature, or has spaces in one")
-    if best is None or row[0] > best[0]:
-        best = row
-if best:
-    print(*best)
+    rows.append(row)
+rows.sort(key=lambda row: row[0], reverse=True)
+for row in rows if which == "all" else rows[:1]:
+    print(*row)
 PICK
 }
 fetch_published() {
@@ -179,24 +180,47 @@ if [ "$new_kind" = gpui ]; then
   done
   step delta-test.sh "$update_from" "$dist" "$version" || status=1
   react_native=""
+  newest_stable_kind=""
   if [ "$previous_kind" = react-native ]; then
     react_native="$update_from"
-  elif [ "$track" = nightly ]; then
-    stable_row="$(pick_published stable)" || die "couldn't read the published appcast"
-    [ -n "$stable_row" ] || die "the published appcast has no stable to carry data from"
-    read -r stable_build stable_url stable_length stable_signature <<<"$stable_row"
-    fetch_published stable "$stable_build" "$stable_url" "$stable_length" "$stable_signature"
-    if [ "$(kind "$published_path")" = react-native ]; then
-      react_native="$published_path"
-      echo "      the newest nightly is a GPUI build: data comes from the newest stable, $(info "$react_native" CFBundleShortVersionString)"
-    fi
+  else
+    stable_rows="$(pick_published stable all)" || die "couldn't read the published appcast"
+    [ -n "$stable_rows" ] || [ "$track" = stable ] || die "the published appcast has no stable to carry data from"
+    walked=0
+    while read -r stable_build stable_url stable_length stable_signature; do
+      [ -n "$stable_build" ] && [ "$walked" -lt 5 ] || break
+      walked=$((walked + 1))
+      if [ "$track" = stable ] && [ "$stable_build" = "$previous_build" ]; then
+        stable_app="$previous"
+      else
+        fetch_published "stable-$stable_build" "$stable_build" "$stable_url" "$stable_length" "$stable_signature" </dev/null
+        stable_app="$published_path"
+      fi
+      [ -n "$newest_stable_kind" ] || newest_stable_kind="$(kind "$stable_app")"
+      if [ "$(kind "$stable_app")" = react-native ]; then
+        react_native="$stable_app"
+        if [ "$walked" = 1 ]; then
+          echo "      the newest nightly is a GPUI build: data comes from the newest stable, $(info "$react_native" CFBundleShortVersionString)"
+        else
+          echo "      the newest stable is a GPUI build: React Native data comes from the newest React Native stable the feed still offers, $(info "$react_native" CFBundleShortVersionString)"
+        fi
+        break
+      fi
+    done <<<"$stable_rows"
+  fi
+  if [ -n "$react_native" ] && [ "$react_native" != "$update_from" ] && [ "$track" = stable ]; then
+    same_identity "$react_native" "$new" "the GPUI app over the React Native stable"
+    UPDATE_TEST_INSTALLED_NAME=Ardia.app step update-test.sh "$react_native" "$new" "$feed" "$version" || status=1
+  fi
+  if [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then
+    echo "      the newest $track$([ "$track" = stable ] || echo " and the newest stable") are GPUI builds: data also comes from the newest $track, $(info "$update_from" CFBundleShortVersionString)"
+    step carryover.sh "$update_from" "$new" --gpui-update || status=1
   fi
   if [ -n "$react_native" ]; then
     step carryover.sh "$react_native" "$new" --gpui || status=1
     step signed-carryover.sh "$react_native" "$new" || status=1
   else
-    echo "      the newest $track$([ "$track" = stable ] || echo " and the newest stable") are GPUI builds: data comes from the newest $track, $(info "$update_from" CFBundleShortVersionString)"
-    step carryover.sh "$update_from" "$new" --gpui-update || status=1
+    echo "INFO  no React Native build among the newest published stables, so no React Native data to carry over"
   fi
 else
   same_identity "$previous" "$new" "the way back to the React Native app"

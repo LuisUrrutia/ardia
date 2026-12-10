@@ -95,8 +95,7 @@ if [ -n "$control" ]; then
   ctrl_app="$(unpack "$control" "$out/control")" || exit 10
 else
   if [ -z "$previous" ]; then
-    previous="$(curl -fsSL ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} "https://api.github.com/repos/ardia-browser/ardia/releases?per_page=60" |
-      node "$here/stable-gate-previous.mjs" "$version")" || die "couldn't list the published stables"
+    previous="$(node "$here/stable-gate-previous.mjs" "$version")" || die "couldn't list the published stables (above)"
     [ -n "$previous" ] || die "no published stable below $version to compare with"
   fi
   dmg="$out/Ardia-$previous.dmg"

@@ -12,7 +12,7 @@ Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also
 |---|---|---|
 | `native-bench.mjs` | native | Launch, idle CPU and wakeups, memory, tab and window latency, throttling, on a Release app in hidden instances. Its header maps every section and output row to the function that measures it. |
 | `byte-ledger.mjs` | native | IP bytes sent and received by a fresh hidden GPUI instance during desktop startup or startup with one HTTPS page. See [Desktop network bytes](#desktop-network-bytes). |
-| `native-summary.mjs`, `gate-verdict.mjs`, `gate.sh` | native | The rows native-bench prints, the release gate's pooled verdict over its rounds, and the script that runs the whole gate under one perflab lock (below). |
+| `native-summary.mjs`, `gate-verdict.mjs`, `stable-gate.sh` | native | The rows native-bench prints, the release gate's pooled verdict over its rounds, and the script that runs the whole GPUI stable gate under one perflab lock (below; the React Native era's `gate.sh` is on `release/legacy-desktop`). |
 | `bench-sweep.mjs` | native, JS | Stops the app instances a gate's jobs launched with `open` (outside every process group, so no signal to a bench reaches them), found only by `ARDIA_DATA_DIR` or `HOME` in their environment naming a path inside the gate's own folders, never by executable or pid. The owner's Ardia never matches. |
 | `template-cache.mjs`, `template-state.mjs`, `ubo-cache.mjs` | native, cross-browser | The data folder every run copies: what a finished one must hold (uBO's saved engine, the startup components), and the cache that keeps it between rounds and gates, keyed by the app's build and code, uBO's version, the bench bundle and the page port. |
 | `acperf.swift` | native | Process probes (rusage, phys_footprint, window on screen, quit) and `postkeys` (real key events posted to one pid with `CGEventPostToPid`), built on demand with swiftc. |
@@ -165,7 +165,7 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
    by run, putting the control first on even runs, so both see the same machine. Don't run the apps as two
    separate jobs. The 0.2.22 gate ran 0.2.21 and the RC 15 minutes apart and chased a launch "regression" that
    was only drift. For js-bench, alternate `run --runs 1 --append 1` between the two labels, in a fresh `--out`.
-4. **Hold one lock for all of it.** `gate.sh` (below) runs the whole gate as one command under `locked perflab`, so
+4. **Hold one lock for all of it.** `stable-gate.sh` (and `gate.sh` before it) runs the whole gate as one command under `locked perflab`, so
    no other agent's timing shares the Mac, nothing is left holding the lock after a ^C or a timeout, and it stops at
    once when the lock is busy past `GATE_LOCK_WAIT` seconds (default 3600). `--only prepare` builds the
    bench bundle, copies and signs both apps and makes both template data folders. None of that is a timing, so inside
@@ -498,8 +498,8 @@ again shows up here at once: `switchTabs.subNotified` grows by the row count per
 
 ### In the release gate
 
-Step 4b of the release skill: `ratchet.mjs run --own --app dist/<v>-rc/export/Ardia.app` must print `ratchet: ok` before
-publishing. Counts need no perflab lock (they aren't timings), but run it on a Mac that isn't busy with someone's timing
+On `release/legacy-desktop`, for a React Native release: `ratchet.mjs run --own --app dist/<v>-rc/export/Ardia.app`
+must print `ratchet: ok` before publishing (the GPUI app runs no JavaScript, so `main` has no ratchet step). Counts need no perflab lock (they aren't timings), but run it on a Mac that isn't busy with someone's timing
 run. After a release that cut counts, `ratchet.mjs lower` and commit.
 
 ### Node instruction counts

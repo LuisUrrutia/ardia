@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { GATE_ROWS } from "./gate-verdict.mjs";
 import { GPUI_PHASES } from "./gpui-driver.mjs";
-import { previousStable } from "./stable-gate-previous.mjs";
+import { findPreviousStable, PAGE_SIZE, previousStable } from "./stable-gate-previous.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const macOnly = { skip: process.platform !== "darwin" && "stable-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
@@ -15,7 +15,7 @@ const BENCH_STUB = `#!/bin/sh
 printf '%s\\n' "$*" >> "$SG_CALLS"
 case "$1" in
   */gate-verdict.mjs) printf '%s' "$SG_VERDICT"; exit "\${SG_VERDICT_STATUS:-0}" ;;
-  */stable-gate-previous.mjs) cat >/dev/null; printf '%s' "$SG_PREVIOUS"; exit 0 ;;
+  */stable-gate-previous.mjs) printf '%s' "$SG_PREVIOUS"; exit 0 ;;
 esac
 case "$*" in
   *"--only prepare"*) exit "\${SG_PREP_STATUS:-0}" ;;
@@ -50,7 +50,7 @@ function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], a
     executable(join(repo, "scripts/agent/locked"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${join(scratch, "locked.args")}"\nexit 75\n`);
     execFileSync("git", ["init", "-q", repo]);
     executable(join(scratch, "bin", "node"), BENCH_STUB);
-    executable(join(scratch, "bin", "curl"), `#!/bin/sh\nprintf 'curl %s\\n' "$*" >> "$SG_CALLS"\nprintf '[]'\n`);
+    executable(join(scratch, "bin", "curl"), `#!/bin/sh\nprintf 'curl %s\\n' "$*" >> "$SG_CALLS"\nexit 22\n`);
     const ctx = {
       scratch,
       candidate: fakeApp(join(scratch, "candidate"), ...candidate),
@@ -176,9 +176,7 @@ test("without --control the gate downloads the newest published stable below the
   withGate({ env: { SG_PREVIOUS: "" }, args: (c) => [c.candidate, "--out", c.out] }, ({ run, calls, log }) => {
     assert.equal(run.status, 10, log);
     assert.match(run.stderr, /no published stable below 0\.2\.51 to compare with/);
-    assert.equal(calls.length, 2, calls.join("\n"));
-    assert.ok(calls.some((call) => /^curl .*https:\/\/api\.github\.com\/repos\/ardia-browser\/ardia\/releases\?per_page=60$/.test(call)), calls.join("\n"));
-    assert.ok(calls.some((call) => /stable-gate-previous\.mjs 0\.2\.51$/.test(call)), calls.join("\n"));
+    assert.deepEqual(calls.map((call) => call.replace(/^\S*\//, "")), ["stable-gate-previous.mjs 0.2.51"]);
   });
 });
 
@@ -214,4 +212,18 @@ test("the gate's phases and flags are ones native-bench runs on the GPUI app and
   const gate = readFileSync(join(here, "stable-gate.sh"), "utf8");
   assert.match(gate, /--only launch,session,windows --launch-runs 6 --runs 2/);
   assert.match(gate, /gate-verdict\.mjs" --control control --candidate candidate --launch-runs 6 --runs 2/);
+});
+
+test("the previous stable is found past whole pages of engine, Windows and Android releases", async () => {
+  const filler = (page) => Array.from({ length: PAGE_SIZE }, (_, i) => ({ tag_name: `engine-${page}-${i}`, draft: false, prerelease: true, assets: [] }));
+  const stable = { tag_name: "v0.2.50", draft: false, prerelease: false, assets: [{ name: "Ardia-0.2.50.dmg" }] };
+  const older = { tag_name: "v0.2.49", draft: false, prerelease: false, assets: [{ name: "Ardia-0.2.49.dmg" }] };
+  const pages = [filler(1), filler(2), [{ tag_name: "android-v1.0.3-nightly.2", prerelease: true, assets: [] }, stable, older, ...filler(3).slice(3)], []];
+  const asked = [];
+  const found = await findPreviousStable("0.2.51", async (page) => { asked.push(page); return pages[page - 1]; });
+  assert.equal(found, "0.2.50");
+  assert.deepEqual(asked, [1, 2, 3]);
+  assert.equal(await findPreviousStable("0.2.51", async (page) => (page === 1 ? filler(1) : [])), "");
+  assert.equal(await findPreviousStable("0.2.51", async () => filler(9), { maxPages: 3 }), "");
+  await assert.rejects(findPreviousStable("0.2.51", async () => ({ message: "API rate limit exceeded" })), /isn't a list/);
 });
