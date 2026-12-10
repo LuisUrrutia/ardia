@@ -1,10 +1,11 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Poll, Waker};
+use std::sync::{Arc, Weak};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
+use futures::task::AtomicWaker;
 use parking_lot::{Mutex, RwLock};
 
 type Reading = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -12,7 +13,7 @@ type Reading = Arc<dyn Fn() -> Instant + Send + Sync>;
 #[derive(Default)]
 struct Shared {
     reading: RwLock<Option<Reading>>,
-    sleepers: Mutex<Vec<Waker>>,
+    sleepers: Mutex<Vec<Weak<AtomicWaker>>>,
 }
 
 #[derive(Clone, Default)]
@@ -34,7 +35,9 @@ impl Clock {
     pub fn moved(&self) {
         let sleepers = std::mem::take(&mut *self.0.sleepers.lock());
         for sleeper in sleepers {
-            sleeper.wake();
+            if let Some(sleeper) = sleeper.upgrade() {
+                sleeper.wake();
+            }
         }
     }
 
@@ -47,20 +50,32 @@ impl Clock {
         name: &'static str,
         delay: Duration,
     ) -> impl Future<Output = Result<(), oneshot::Canceled>> + 'static {
+        self.sleep_until(name, self.now() + delay)
+    }
+
+    pub(crate) fn sleep_until(
+        &self,
+        name: &'static str,
+        due: Instant,
+    ) -> impl Future<Output = Result<(), oneshot::Canceled>> + 'static {
         let clock = self.clone();
-        let due = clock.now() + delay;
+        let mut sleeper = None;
         let mut timer: Option<oneshot::Receiver<()>> = None;
         std::future::poll_fn(move |cx| {
+            if clock.injected() {
+                let sleeper = sleeper.get_or_insert_with(|| Arc::new(AtomicWaker::new()));
+                sleeper.register(cx.waker());
+                let entry = Arc::downgrade(sleeper);
+                let mut sleepers = clock.0.sleepers.lock();
+                sleepers.retain(|existing| existing.strong_count() != 0);
+                if !sleepers.iter().any(|existing| existing.ptr_eq(&entry)) {
+                    sleepers.push(entry);
+                }
+            }
             loop {
                 let left = due.saturating_duration_since(clock.now());
                 if left.is_zero() {
                     return Poll::Ready(Ok(()));
-                }
-                if clock.injected() {
-                    let mut sleepers = clock.0.sleepers.lock();
-                    if !sleepers.iter().any(|w| w.will_wake(cx.waker())) {
-                        sleepers.push(cx.waker().clone());
-                    }
                 }
                 let armed = timer.get_or_insert_with(|| crate::counted::sleep_under(name, left));
                 match Pin::new(armed).poll(cx) {
@@ -83,7 +98,7 @@ impl std::fmt::Debug for Clock {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::task::Context;
+    use std::task::{Context, Waker};
 
     const BEYOND_ANY_STALL: Duration = Duration::from_secs(24 * 60 * 60);
 
