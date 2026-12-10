@@ -1784,6 +1784,26 @@ def push_lands_on_main(top, remote, refspec):
 
 
 SAME_NAME_PUSHES = ("--all", "--branches", "--mirror")
+DELETE_FLAGS = ("--delete", "-d")
+DRY_RUN_FLAGS = ("--dry-run", "-n")
+
+
+def main_delete_in_command(args):
+    if main_push_allowed() or not any(arg in DELETE_FLAGS for arg in args) or any(arg in DRY_RUN_FLAGS for arg in args):
+        return None
+    positionals = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            positionals.extend(args[index + 1 :])
+            break
+        index += 2 if arg in PUSH_VALUE_OPTIONS else 1
+        if not arg.startswith("-"):
+            positionals.append(arg)
+    if any(name.lstrip("+").lstrip(":") in ("main", MAIN_REF) for name in positionals[1:]):
+        return main_push_message(positionals[0], "a delete", None)
+    return None
 
 
 def main_push_in_command(top, remote, refspecs, args):
@@ -1844,6 +1864,9 @@ def unchecked_push():
     for subcommand, args, directories in commands:
         if subcommand != "push":
             continue
+        deleted = main_delete_in_command(args)
+        if deleted:
+            return deleted
         targets = push_targets(args)
         if targets is None:
             continue

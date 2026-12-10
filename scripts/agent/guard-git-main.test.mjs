@@ -52,7 +52,15 @@ test("a push that would land another branch on main is refused with how to push 
   const detached = mainCommandRun(side, `git push origin ${rustGit(side, "rev-parse", "HEAD")}:main`);
   assert.equal(detached.verdict, "blocked");
   assert.match(detached.message, /not a branch/);
-  assert.equal(mainCommandRun(side, "git push origin :main").verdict, "blocked");
+  for (const command of ["git push origin :main", "git push origin --delete main", "git push -d origin refs/heads/main", "git push --delete origin feat/x main"]) {
+    const { verdict, message } = mainCommandRun(side, command);
+    assert.equal(verdict, "blocked", command);
+    assert.match(message, /main from a delete/, command);
+  }
+  for (const command of ["git push origin --delete feat/test", "git push --dry-run origin --delete main"]) {
+    assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
+  }
+  assert.equal(mainCommandRun(side, "git push origin --delete main", { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }).verdict, "allowed");
 });
 
 test("a push under the branch's own name, or from main, is not held by the main rule", () => {
