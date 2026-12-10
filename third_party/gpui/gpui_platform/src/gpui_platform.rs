@@ -29,6 +29,48 @@ pub fn attached_macos_application() -> gpui::Application {
     gpui::Application::with_platform(gpui_macos::MacPlatform::new_attached())
 }
 
+#[cfg(target_os = "windows")]
+pub use gpui_windows::{
+    MSG as WindowsMessage, key_down_keystroke as windows_key_down_keystroke,
+    pre_translate_message as windows_pre_translate_message,
+};
+
+#[cfg(target_os = "windows")]
+pub fn attached_windows_application(
+    request_host_quit: impl Fn() + 'static,
+) -> anyhow::Result<gpui::Application> {
+    let platform = gpui_windows::WindowsPlatform::new_attached(request_host_quit)?;
+    Ok(gpui::Application::with_platform(Rc::new(platform)))
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+))]
+pub use gpui_linux::{
+    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, HostWaylandDisplay, NativeViewFrame,
+    NativeViewNotice,
+};
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos"),
+    feature = "wayland"
+))]
+pub use gpui_linux::{WaylandShellSurfaces, wayland_shell_surfaces};
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+))]
+pub fn attached_linux_application(
+    host_loop: Rc<dyn gpui_linux::HostLoop>,
+) -> anyhow::Result<gpui::Application> {
+    Ok(gpui::Application::with_platform(
+        gpui_linux::attached_linux_platform(host_loop)?,
+    ))
+}
+
 /// Returns a Linux app that may switch among `allowed_modes`.
 ///
 /// It starts windowed in the process's own environment, or headless if that names no allowed

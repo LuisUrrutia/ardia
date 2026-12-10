@@ -25,7 +25,15 @@ mod mac {
     const GROUP_EDIT_SETTLES_WITHIN: usize = 60;
     const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
     const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
+    const STRIP_PEEK_SETTLES_WITHIN: usize = 60;
+    const STRIP_PEEK_AT_X: f32 = 400.0;
+    const STRIP_PEEK_EDGE_Y: f32 = 2.0;
+    const STRIP_PEEK_AWAY_Y: f32 = 450.0;
     const FRAME: Duration = Duration::from_micros(8_333);
+    const QUIET_TAIL_FRAMES: usize = 60;
+    const SWIPE_STEPS: u32 = 30;
+    const SWIPE_STEP: f32 = 12.0;
+    const SWIPE_AT_X: f32 = 120.0;
 
     #[derive(Clone, Copy)]
     pub struct Shape {
@@ -36,6 +44,7 @@ mod mac {
         pub tiles: usize,
         pub pinned_rows: usize,
         pub auto_hide: bool,
+        pub tabs_on_top: bool,
     }
 
     impl Shape {
@@ -48,12 +57,21 @@ mod mac {
                 tiles: 12,
                 pinned_rows: 6,
                 auto_hide: false,
+                tabs_on_top: false,
             }
         }
 
         pub fn auto_hiding(self) -> Shape {
             Shape {
                 auto_hide: true,
+                ..self
+            }
+        }
+
+        pub fn on_top(self) -> Shape {
+            Shape {
+                auto_hide: true,
+                tabs_on_top: true,
                 ..self
             }
         }
@@ -67,6 +85,7 @@ mod mac {
                 tiles: self.tiles,
                 pinned_rows: self.pinned_rows * k,
                 auto_hide: self.auto_hide,
+                tabs_on_top: self.tabs_on_top,
             }
         }
     }
@@ -171,7 +190,10 @@ mod mac {
             "version": 11,
             "profiles": profiles,
             "profileOrder": order,
-            "settings": { "tabLayout": "sidebar", "autoHideTabs": shape.auto_hide },
+            "settings": {
+                "tabLayout": if shape.tabs_on_top { "top" } else { "sidebar" },
+                "autoHideTabs": shape.auto_hide,
+            },
             "windows": [{
                 "id": window,
                 "kind": "main",
@@ -211,6 +233,7 @@ mod mac {
         pub times: Vec<Duration>,
         pub max_layout_nodes: usize,
         pub last_demand: PendingFrameDemand,
+        pub went_quiet: bool,
         pub sites: std::collections::BTreeMap<String, usize>,
         pub same_turn_presents: usize,
         pub group_index_builds: u64,
@@ -232,6 +255,7 @@ mod mac {
             self.times.extend(later.times);
             self.max_layout_nodes = self.max_layout_nodes.max(later.max_layout_nodes);
             self.last_demand = later.last_demand;
+            self.went_quiet = later.went_quiet;
             for (site, n) in later.sites {
                 *self.sites.entry(site).or_default() += n;
             }
@@ -337,15 +361,26 @@ mod mac {
         }
 
         pub fn frames(&mut self, limit: usize, pace: bool) -> Frames {
+            self.frames_watching(limit, QUIET_TAIL_FRAMES, pace)
+        }
+
+        fn frames_watching(&mut self, limit: usize, quiet_tail: usize, pace: bool) -> Frames {
             let mut frames = Frames::default();
             gpui::take_frame_request_sites();
             gpui::take_animation_frame_requests();
+            let mut quiet = 0;
             for _ in 0..limit {
                 let demand = self.demand();
                 frames.last_demand = demand;
                 if !demand.wants_frame() {
-                    break;
+                    if quiet >= quiet_tail {
+                        break;
+                    }
+                    quiet += 1;
+                    self.tick();
+                    continue;
                 }
+                quiet = 0;
                 self.tick();
                 let started = Instant::now();
                 self.cx.simulate_display_frame(self.handle);
@@ -360,6 +395,8 @@ mod mac {
                     std::thread::sleep(FRAME.saturating_sub(took) + self.slow);
                 }
             }
+            frames.last_demand = self.demand();
+            frames.went_quiet = quiet >= quiet_tail && !frames.last_demand.wants_frame();
             frames
         }
 
@@ -368,7 +405,65 @@ mod mac {
         }
 
         pub fn idle(&mut self) -> Frames {
-            self.frames(IDLE_FRAMES, true)
+            self.frames_watching(IDLE_FRAMES, IDLE_FRAMES, true)
+        }
+
+        fn scroll(&mut self, phase: gpui::ScrollPhase, dx: f32, step: u32) {
+            self.cx
+                .update_window(self.handle, |_, window, cx| {
+                    let height = f32::from(window.viewport_size().height);
+                    let at = gpui::point(gpui::px(SWIPE_AT_X), gpui::px(height * 0.5));
+                    if phase == gpui::ScrollPhase::Began {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: at,
+                                pressed_button: None,
+                                modifiers: gpui::Modifiers::none(),
+                            }),
+                            cx,
+                        );
+                    }
+                    window.dispatch_event(
+                        gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                            position: at,
+                            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                                gpui::px(dx),
+                                gpui::px(0.0),
+                            )),
+                            gesture_phase: phase,
+                            timestamp: Some(FRAME * step),
+                            ..gpui::ScrollEvent::default()
+                        }),
+                        cx,
+                    );
+                })
+                .expect("the window is open");
+            self.cx.run_until_parked();
+        }
+
+        pub fn swipe_profile(&mut self, toward_next: bool) -> Frames {
+            let group_builds = ardia_state::groups::innermost_index_builds();
+            let table_builds = ardia_ui::sidebar::drag::drop_table_builds();
+            let dx = if toward_next { -SWIPE_STEP } else { SWIPE_STEP };
+            let mut frames = Frames::default();
+            self.scroll(gpui::ScrollPhase::Began, 0.0, 0);
+            for step in 1..=SWIPE_STEPS {
+                self.scroll(gpui::ScrollPhase::Changed, dx, step);
+                frames.absorb(self.frames_watching(1, 0, true));
+            }
+            self.scroll(gpui::ScrollPhase::Ended, 0.0, SWIPE_STEPS + 1);
+            frames.absorb(self.frames(SWIPE_FRAMES, true));
+            frames.group_index_builds =
+                ardia_state::groups::innermost_index_builds() - group_builds;
+            frames.drop_table_builds = ardia_ui::sidebar::drag::drop_table_builds() - table_builds;
+            frames
+        }
+
+        pub fn window_profile(&self) -> Option<ProfileId> {
+            let state = self.host.store().snapshot();
+            state
+                .window(self.window.as_str())
+                .map(|window| window.profile_id.clone())
         }
 
         pub fn steady(&mut self) -> Frames {
@@ -415,6 +510,7 @@ mod mac {
             gpui::take_frame_request_sites();
             gpui::take_animation_frame_requests();
             self.cx.take_presents(self.handle);
+            let before = self.demand().layout_nodes_last_frame;
             let started = Instant::now();
             self.cx.simulate_display_frame(self.handle);
             let took = started.elapsed();
@@ -423,7 +519,7 @@ mod mac {
             if frames.same_turn_presents > 0 {
                 frames.drawn = 1;
                 frames.times.push(took);
-                frames.max_layout_nodes = self.demand().layout_nodes_last_frame;
+                frames.max_layout_nodes = before.max(self.demand().layout_nodes_last_frame);
             }
             frames.note_sites();
             frames
@@ -474,6 +570,17 @@ mod mac {
             )
         }
 
+        pub fn point_at_top(&mut self, points: f32, linger: Duration) -> Frames {
+            let y_fraction = self
+                .cx
+                .update_window(self.handle, |_, window, _| {
+                    f32::from(ardia_ui::scale::px(points))
+                        / f32::from(window.viewport_size().height)
+                })
+                .expect("the window is open");
+            self.point_at(STRIP_PEEK_AT_X, y_fraction, linger)
+        }
+
         pub fn act(&mut self, action: Action) -> Frames {
             self.measured(|run| run.host.dispatch(action), Duration::ZERO)
         }
@@ -509,6 +616,94 @@ mod mac {
         });
     }
 
+    fn swipe_through(
+        run: &mut Run,
+        out: &mut Vec<Interaction>,
+        profiles: usize,
+        auto_hide: bool,
+        suffix: &str,
+    ) {
+        let swipes = profiles.saturating_sub(1);
+        if let Some(first) = run.profiles().first().cloned()
+            && run.window_profile().as_ref() != Some(&first)
+        {
+            let window = run.window.clone();
+            run.act(Action::SwitchProfile {
+                window,
+                profile: first,
+            });
+            run.settle();
+        }
+        for (n, toward_next) in (0..swipes)
+            .map(|_| true)
+            .chain((0..swipes).map(|_| false))
+            .enumerate()
+        {
+            if auto_hide {
+                run.point_at(1.0, 0.5, Duration::from_secs(2));
+                run.settle();
+            }
+            let before = run.window_profile();
+            let frames = run.swipe_profile(toward_next);
+            run.settle();
+            assert_ne!(
+                run.window_profile(),
+                before,
+                "profile swipe {n}{suffix} didn't change the window's profile; the swipe missed the sidebar"
+            );
+            out.push(Interaction {
+                name: format!("profile swipe {n}{suffix}"),
+                budget: SWIPE_STEPS as usize + SWIPE_SETTLES_WITHIN,
+                frames,
+            });
+        }
+    }
+
+    fn peek_strip(run: &mut Run, out: &mut Vec<Interaction>, suffix: &str) {
+        for n in 0..2 {
+            use ardia_ui::sidebar::tab_strip::{
+                PEEK_CLOSE_DELAY, PEEK_HEIGHT, PEEK_IN, PEEK_OUT, PEEK_TOP,
+            };
+            let at_least = |motion: Duration| (motion.as_micros() / FRAME.as_micros()) as usize;
+            let closed = run.demand().layout_nodes_last_frame;
+            let reveal = run.point_at_top(STRIP_PEEK_EDGE_Y, Duration::from_secs(2));
+            run.settle();
+            let open = run.demand().layout_nodes_last_frame;
+            assert!(
+                open > closed,
+                "strip peek reveal {n}{suffix} left {open} layout nodes on screen, no more than the {closed} before it; the peek isn't drawn"
+            );
+            assert!(
+                reveal.drawn >= at_least(PEEK_IN),
+                "strip peek reveal {n}{suffix} drew {} frames, fewer than its {} ms slide; the peek didn't open or skipped ahead",
+                reveal.drawn,
+                PEEK_IN.as_millis()
+            );
+            run.point_at_top(PEEK_TOP + PEEK_HEIGHT / 2.0, Duration::ZERO);
+            run.settle();
+            let hide = run.point_at_top(STRIP_PEEK_AWAY_Y, Duration::from_secs(2));
+            run.settle();
+            let left = run.demand().layout_nodes_last_frame;
+            assert!(
+                left < open,
+                "strip peek hide {n}{suffix} left {left} layout nodes on screen, as many as the open peek's {open}; the peek is still drawn"
+            );
+            assert!(
+                hide.drawn >= at_least(PEEK_CLOSE_DELAY + PEEK_OUT),
+                "strip peek hide {n}{suffix} drew {} frames, fewer than its {} ms delay and slide; the open peek didn't close from there or skipped ahead",
+                hide.drawn,
+                (PEEK_CLOSE_DELAY + PEEK_OUT).as_millis()
+            );
+            for (name, frames) in [("strip peek reveal", reveal), ("strip peek hide", hide)] {
+                out.push(Interaction {
+                    name: format!("{name} {n}{suffix}"),
+                    budget: STRIP_PEEK_SETTLES_WITHIN,
+                    frames,
+                });
+            }
+        }
+    }
+
     pub fn measure(label: &str, dir: &Path) -> Report {
         let mut run = Run::open(dir);
         let settle = run.settle();
@@ -525,20 +720,33 @@ mod mac {
                 Action::ActivateTab { tab },
             );
         }
+        let auto_hide = run
+            .host
+            .store()
+            .snapshot()
+            .auto_hides_tabs(run.window.as_str());
+        let tabs_on_top = run.host.store().snapshot().tab_layout(run.window.as_str())
+            == ardia_state::model::TabLayout::Top;
         let profiles = run.profiles();
-        for (n, profile) in profiles.iter().skip(1).chain(profiles.first()).enumerate() {
-            let window = run.window.clone();
-            interact(
-                &mut run,
-                &mut interactions,
-                format!("profile swipe {n}"),
-                SWIPE_SETTLES_WITHIN,
-                Action::SwitchProfile {
-                    window,
-                    profile: profile.clone(),
-                },
-            );
+        if tabs_on_top {
+            if auto_hide {
+                peek_strip(&mut run, &mut Vec::new(), "");
+                peek_strip(&mut run, &mut interactions, "");
+                run.slow = SLOWED_FRAME;
+                peek_strip(&mut run, &mut interactions, SLOWED);
+                run.slow = Duration::ZERO;
+            }
+            let report = Report {
+                label: label.to_owned(),
+                settle,
+                idle,
+                steady,
+                interactions,
+            };
+            report.print();
+            return report;
         }
+        swipe_through(&mut run, &mut interactions, profiles.len(), auto_hide, "");
         let edited = ardia_state::GroupId::new("g-0-0");
         if run
             .host
@@ -583,7 +791,6 @@ mod mac {
                 );
             }
         }
-        let auto_hide = run.host.store().snapshot().settings.auto_hide_tabs;
         for n in 0..2 {
             if auto_hide {
                 for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
@@ -607,19 +814,13 @@ mod mac {
             }
         }
         run.slow = SLOWED_FRAME;
-        for (n, profile) in profiles.iter().skip(1).chain(profiles.first()).enumerate() {
-            let window = run.window.clone();
-            interact(
-                &mut run,
-                &mut interactions,
-                format!("profile swipe {n}{SLOWED}"),
-                SWIPE_SETTLES_WITHIN,
-                Action::SwitchProfile {
-                    window,
-                    profile: profile.clone(),
-                },
-            );
-        }
+        swipe_through(
+            &mut run,
+            &mut interactions,
+            profiles.len(),
+            auto_hide,
+            SLOWED,
+        );
         for n in 0..2 {
             if auto_hide {
                 for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
@@ -697,22 +898,48 @@ mod mac {
         dir
     }
 
+    const SCALE_PARTS: &[&str] = &["owner", "auto-hiding-sidebar", "tabs-on-top"];
+
     pub fn main() {
         if let Some(dir) = std::env::var_os("ARDIA_SCALE_SESSION_DIR") {
             measure("session", Path::new(&dir));
             return;
         }
-        let small_dir = fixture(Shape::owner(), "1x");
-        let large_dir = fixture(Shape::owner().times(4), "4x");
-        let hiding_dir = fixture(Shape::owner().auto_hiding(), "1x-auto-hide");
-        let small = measure("owner-sized", &small_dir);
-        let large = measure("4x owner", &large_dir);
-        let hiding = measure("owner-sized, auto-hiding sidebar", &hiding_dir);
-        for dir in [&small_dir, &large_dir, &hiding_dir] {
-            let _ = std::fs::remove_dir_all(dir);
+        let part = std::env::var("ARDIA_SCALE_PART").ok();
+        let wanted = |name: &str| part.as_deref().is_none_or(|only| only == name);
+        if part
+            .as_deref()
+            .is_some_and(|only| !SCALE_PARTS.contains(&only))
+        {
+            eprintln!("FAIL ARDIA_SCALE_PART={part:?} is none of {SCALE_PARTS:?}");
+            std::process::exit(1);
+        }
+        let mut reports = Vec::new();
+        let mut sizes = None;
+        if wanted("owner") {
+            let small_dir = fixture(Shape::owner(), "1x");
+            let large_dir = fixture(Shape::owner().times(4), "4x");
+            let small = measure("owner-sized", &small_dir);
+            let large = measure("4x owner", &large_dir);
+            for dir in [&small_dir, &large_dir] {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            sizes = Some((reports.len(), reports.len() + 1));
+            reports.push(small);
+            reports.push(large);
+        }
+        if wanted("auto-hiding-sidebar") {
+            let hiding_dir = fixture(Shape::owner().auto_hiding(), "1x-auto-hide");
+            reports.push(measure("owner-sized, auto-hiding sidebar", &hiding_dir));
+            let _ = std::fs::remove_dir_all(&hiding_dir);
+        }
+        if wanted("tabs-on-top") {
+            let top_dir = fixture(Shape::owner().on_top(), "1x-top");
+            reports.push(measure("owner-sized, auto-hiding tabs on top", &top_dir));
+            let _ = std::fs::remove_dir_all(&top_dir);
         }
         let mut problems = Vec::new();
-        for report in [&small, &large, &hiding] {
+        for report in &reports {
             if report.idle.drawn > 0 {
                 problems.push(format!(
                     "{}: an idle window drew {} frames, requested by {}",
@@ -721,10 +948,24 @@ mod mac {
                     report.idle.top_sites()
                 ));
             }
-            if report.settle.drawn >= SETTLE_FRAMES {
+            if report.settle.drawn >= SETTLE_FRAMES || !report.settle.went_quiet {
                 problems.push(format!("{}: the window never settled", report.label));
             }
+            if !report.idle.went_quiet {
+                problems.push(format!(
+                    "{}: an idle window still wanted a frame at the end of its watch: {:?}",
+                    report.label, report.idle.last_demand
+                ));
+            }
             for interaction in &report.interactions {
+                if !interaction.frames.went_quiet {
+                    problems.push(format!(
+                        "{}: {} never went quiet for {QUIET_TAIL_FRAMES} frames; something keeps asking for redraws ({})",
+                        report.label,
+                        interaction.name,
+                        interaction.frames.top_sites()
+                    ));
+                }
                 if interaction.name == "tab switch" && interaction.frames.same_turn_presents == 0 {
                     problems.push(format!(
                         "{}: a tab switch didn't present its page in the same run-loop turn (no Window::draw_this_turn request, or the frame it asked for drew nothing); it waited for the next display frame",
@@ -781,13 +1022,16 @@ mod mac {
                 )
             })
         };
-        problems.extend(grow(
-            "redraw",
-            small.steady.max_layout_nodes,
-            large.steady.max_layout_nodes,
-        ));
-        for kind in ["tab switch", "profile swipe", "sidebar toggle"] {
-            problems.extend(grow(kind, small.nodes(kind), large.nodes(kind)));
+        if let Some((small, large)) = sizes {
+            let (small, large) = (&reports[small], &reports[large]);
+            problems.extend(grow(
+                "redraw",
+                small.steady.max_layout_nodes,
+                large.steady.max_layout_nodes,
+            ));
+            for kind in ["tab switch", "profile swipe", "sidebar toggle"] {
+                problems.extend(grow(kind, small.nodes(kind), large.nodes(kind)));
+            }
         }
         if !problems.is_empty() {
             for problem in &problems {

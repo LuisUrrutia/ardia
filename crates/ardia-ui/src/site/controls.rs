@@ -10,7 +10,7 @@ use gpui::{AnyElement, Hsla, IntoElement, ParentElement, SharedString, Styled, d
 
 use crate::msg::{FindMsg, MenuTarget, Msg};
 use crate::popovers::site_controls::reader_rows;
-use crate::primitives::appear::OriginX;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{
     PillButton, StepperButton, TextButton, TextLook, Toggle, glass_panel, tooltip,
 };
@@ -18,6 +18,7 @@ use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
 use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
+use crate::settings::SettingsDestination;
 use crate::settings::rows::Pane;
 use crate::site::menus::SiteMenu;
 use crate::site::model::{
@@ -26,9 +27,9 @@ use crate::site::model::{
 };
 use crate::site::parts::{
     self, Chip, Click, ExtensionCell, HIDDEN_ELEMENTS_WIDTH, PanelRow, SECTION_GAP, SECTION_TOP,
-    SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_WIDTH, action_tile, appear_from, caution,
-    chip_button, emit_click, extension_tile, grid_columns, more_button, panel_header,
-    panel_separator, section_label, setting_row, site_tokens, tile_grid, tile_row, well,
+    SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_WIDTH, action_tile, caution, chip_button,
+    emit_click, extension_tile, grid_columns, more_button, panel_header, panel_separator,
+    section_label, setting_row, site_tokens, tile_grid, tile_row, well,
 };
 use crate::site::prompts::PromptPlace;
 use crate::site::{Expanded, PageSurface, SiteMsg, SiteUi, page_surface_left};
@@ -250,16 +251,39 @@ pub fn zoom_stepper(c: &Chrome, tab: &Tab, percent: bool) -> AnyElement {
             this.child(
                 div()
                     .id("site-zoom-reset")
+                    .a11y_button(format!(
+                        "Reset Zoom to {}%",
+                        c.state.settings.page_zoom_percent()
+                    ))
+                    .aria_value(model::zoom_percent(tab.zoom))
+                    .debug_selector(|| "site-zoom-reset".into())
                     .w(px(44.))
+                    .h(px(20.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_center()
                     .text_size(px(type_size::small()))
-                    .text_color(if (tab.zoom - 1.0).abs() < f64::EPSILON {
+                    .font_features(crate::primitives::fade_label::tabular_digits())
+                    .text_color(if (tab.zoom - c.state.settings.page_zoom()).abs() < 0.001 {
                         p.text_secondary
                     } else {
                         p.text
                     })
+                    .hover({
+                        let fill = p.toolbar_hover;
+                        move |s| s.bg(fill)
+                    })
+                    .active({
+                        let fill = p.toolbar_pressed;
+                        move |s| s.bg(fill)
+                    })
                     .cursor_pointer()
-                    .tooltip(tooltip("Reset to 100%".into(), p))
+                    .tooltip(tooltip(
+                        format!("Reset to {}%", c.state.settings.page_zoom_percent()).into(),
+                        p,
+                    ))
                     .on_click(step(0))
                     .child(model::zoom_percent(tab.zoom)),
             )
@@ -495,20 +519,26 @@ fn site_extensions(c: &Chrome, tab: &Tab, columns: usize) -> Vec<AnyElement> {
         },
         close_then(c, vec![Msg::command("addExtension")]),
     ));
-    let manage = TextButton::new("site-extensions-manage", "Manage", c.p)
-        .look(TextLook::Link)
-        .pad(0.)
-        .pad_y(0.)
-        .height(crate::primitives::tokens::line_height::caption())
-        .text_size(ardia_theme::tokens::TypeSize::Caption)
-        .on_click({
-            let emit = c.emit.clone();
-            move |_, window, cx| {
-                emit.send(Msg::CloseOverlays, window, cx);
-                ardia_telemetry::counts::count("extensions_manage_opens_from_site_controls");
-                emit.send(Msg::command("manageExtensions"), window, cx);
-            }
-        })
+    let manage = div()
+        .debug_selector(|| "site-extensions-manage".into())
+        .child(
+            TextButton::new("site-extensions-manage", "Manage", c.p)
+                .look(TextLook::Link)
+                .pad(0.)
+                .pad_y(0.)
+                .height(crate::primitives::tokens::line_height::caption())
+                .text_size(ardia_theme::tokens::TypeSize::Caption)
+                .on_click({
+                    let emit = c.emit.clone();
+                    move |_, window, cx| {
+                        emit.send(Msg::CloseOverlays, window, cx);
+                        ardia_telemetry::counts::count(
+                            "extensions_manage_opens_from_site_controls",
+                        );
+                        emit.send(Msg::command("manageExtensions"), window, cx);
+                    }
+                }),
+        )
         .into_any_element();
     vec![
         section_label(c, "Extensions", SECTION_TOP, SECTION_GAP, Some(manage)),
@@ -597,7 +627,10 @@ pub fn site_controls_panel(
             "tv.and.mediabox",
             "Cast…",
             false,
-            close_then(c, vec![Msg::Cast(tab.id.clone())]),
+            close_then(
+                c,
+                vec![Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))],
+            ),
         ));
     }
     let columns = grid_columns(tiles.len());
@@ -672,11 +705,6 @@ pub fn site_controls_panel(
                 )),
             ));
         }
-        if let Some(plugins) = c.host.plugins() {
-            body.extend(crate::plugins::site_switches::site_switch_rows(
-                &plugins, &tab.id, url, p,
-            ));
-        }
         if engine_choice && switchable {
             let choice = crate::site::menus::EngineChoice::of(c.state, tab);
             body.push(setting_row(
@@ -687,6 +715,24 @@ pub fn site_controls_panel(
                 choice.opens_in(),
                 choice.rule.is_some(),
                 Some(engine_menu(c, &tab.id)),
+            ));
+        }
+        let auto_pip =
+            model::SiteAutoPip::of(settings.auto_picture_in_picture, data.settings.as_ref());
+        if !webkit_page
+            && !tab.profile_id.is_incognito()
+            && model::SiteAutoPip::offered_by(data.settings.as_ref())
+            && (video || auto_pip.site_off)
+        {
+            let current = auto_pip.current();
+            body.push(setting_row(
+                c,
+                "site-auto-pip",
+                "pip.fill",
+                "Automatic Picture in Picture",
+                current.label(),
+                current == model::AutoPip::On,
+                Some(site_menu_click(c, SiteMenu::AutoPip(tab.id.clone()))),
             ));
         }
         for permission in
@@ -738,7 +784,10 @@ pub fn site_controls_panel(
             body.push(
                 PanelRow::new("site-cast-row", "Cast…")
                     .icon("tv.and.mediabox")
-                    .on_click(close_then(c, vec![Msg::Cast(tab.id.clone())]))
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))],
+                    ))
                     .render(c),
             );
         }
@@ -755,6 +804,23 @@ pub fn site_controls_panel(
                     vec![Msg::Site(SiteMsg::TogglePageEngine(tab.id.clone()))],
                 ))
                 .render(c),
+            );
+        }
+        if origin.is_some()
+            && page_engine == ardia_state::model::PageEngine::Chromium
+            && !tab.profile_id.is_incognito()
+        {
+            body.push(
+                PanelRow::new("site-install-app", "Install Page as App…")
+                    .icon("square.and.arrow.down.on.square")
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Command(SharedString::from(format!(
+                            "installPageAsApp:{}",
+                            tab.id
+                        )))],
+                    ))
+                    .render(c),
             );
         }
         if origin.is_some() {
@@ -776,7 +842,10 @@ pub fn site_controls_panel(
                         .render(c),
                 );
             }
-            if page_engine == ardia_state::model::PageEngine::Chromium {
+            if let Some(origin) = origin
+                .as_ref()
+                .filter(|_| page_engine == ardia_state::model::PageEngine::Chromium)
+            {
                 body.push(
                     PanelRow::new("site-settings", "Site Settings…")
                         .icon("slider.horizontal.3")
@@ -784,7 +853,10 @@ pub fn site_controls_panel(
                             c,
                             vec![
                                 Msg::Count("site_settings_opens_from_site_controls"),
-                                Msg::SettingsAt(Pane::SiteSettings),
+                                Msg::SettingsTo(SettingsDestination::site(
+                                    tab.profile_id.clone(),
+                                    origin.clone(),
+                                )),
                             ],
                         ))
                         .render(c),
@@ -873,12 +945,7 @@ pub fn site_controls_panel(
         .absolute()
         .left(px(place.left))
         .top(px(place.top))
-        .child(appear_from(
-            gpui::ElementId::Name(format!("site-controls-in:{}", tab.id).into()),
-            panel,
-            origin_of(&place),
-            false,
-        ))
+        .child(panel)
         .into_any_element()
 }
 
@@ -923,6 +990,17 @@ fn engine_menu(c: &Chrome, tab: &TabId) -> Click {
                 MenuTarget::Site(SiteMenu::Engine(tab.clone())),
                 event.position(),
             ))),
+            window,
+            cx,
+        )
+    })
+}
+
+fn site_menu_click(c: &Chrome, menu: SiteMenu) -> Click {
+    let emit = c.emit.clone();
+    Rc::new(move |event, window, cx| {
+        emit.send(
+            Msg::Menu(Some((MenuTarget::Site(menu.clone()), event.position()))),
             window,
             cx,
         )
@@ -980,7 +1058,7 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
                 },
             )),
         );
-    let panel = glass_panel("site-zoom-panel", false, panel::RADIUS, p)
+    let panel = glass_panel("site-zoom-panel", p.glass, panel::RADIUS, p)
         .debug_selector(|| "site-zoom-panel".into())
         .w(px(ZOOM_WIDTH))
         .text_color(p.text)
@@ -990,7 +1068,7 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
         .absolute()
         .left(px(place.left))
         .top(px(place.top))
-        .child(appear_from("site-zoom-in", panel, origin_of(&place), false))
+        .child(panel)
         .into_any_element()
 }
 
@@ -1096,21 +1174,8 @@ pub fn hidden_elements_panel(
         .absolute()
         .left(px(place.left))
         .top(px(place.top))
-        .child(appear_from(
-            "site-hidden-in",
-            panel,
-            origin_of(&place),
-            false,
-        ))
+        .child(panel)
         .into_any_element()
-}
-
-fn origin_of(place: &PanelPlace) -> OriginX {
-    if place.from_right {
-        OriginX::Right
-    } else {
-        OriginX::Left
-    }
 }
 
 pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {

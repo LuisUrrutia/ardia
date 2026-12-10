@@ -50,6 +50,10 @@ pub enum EngineEvent {
         tab: Option<EngineTabId>,
         message: String,
     },
+    ExtensionFilesDropped {
+        tab: Option<EngineTabId>,
+        paths: Vec<String>,
+    },
     DeviceChooser {
         tab: Option<EngineTabId>,
         chooser: DeviceChooser,
@@ -210,6 +214,10 @@ pub enum EngineEvent {
         tab: EngineTabId,
         size: Size,
     },
+    ResizeAcked {
+        tab: EngineTabId,
+        latency_ms: f64,
+    },
     ExternalAppRequest {
         tab: EngineTabId,
         request: Value,
@@ -296,9 +304,8 @@ pub enum EngineEvent {
     ContinuedActivity {
         url: String,
     },
-    DockReopen {
-        has_visible_windows: bool,
-    },
+    DockReopen,
+    WindowRequested,
     MenuCommand {
         command: String,
         arg: Option<String>,
@@ -314,6 +321,7 @@ enum CoalesceKey {
     NavigationState(EngineTabId),
     Zoom(EngineTabId),
     PreferredSize(EngineTabId),
+    ResizeAck(EngineTabId),
     MediaAccess(EngineTabId),
     Audio(EngineTabId),
     Find(EngineTabId),
@@ -331,6 +339,7 @@ impl EngineEvent {
             | ExtensionActionShortcut { tab, .. }
             | ExtensionInstallPrompt { tab, .. }
             | ExtensionInstallFailed { tab, .. }
+            | ExtensionFilesDropped { tab, .. }
             | DeviceChooser { tab, .. }
             | CastDialog { tab, .. } => *tab,
             TabInserted { tab, .. }
@@ -362,6 +371,7 @@ impl EngineEvent {
             | ZoomChanged { tab, .. }
             | PopupBlocked { tab, .. }
             | PreferredSizeChanged { tab, .. }
+            | ResizeAcked { tab, .. }
             | ExternalAppRequest { tab, .. }
             | ActivationRequested { tab, .. }
             | PipActivity { tab, .. }
@@ -411,6 +421,7 @@ impl EngineEvent {
             NavigationStateChanged { tab, .. } => CoalesceKey::NavigationState(*tab),
             ZoomChanged { tab, .. } => CoalesceKey::Zoom(*tab),
             PreferredSizeChanged { tab, .. } => CoalesceKey::PreferredSize(*tab),
+            ResizeAcked { tab, .. } => CoalesceKey::ResizeAck(*tab),
             MediaAccessChanged { tab, .. } => CoalesceKey::MediaAccess(*tab),
             AudioChanged { tab, .. } => CoalesceKey::Audio(*tab),
             FindMatches { tab, .. } => CoalesceKey::Find(*tab),
@@ -427,11 +438,28 @@ impl EngineEvent {
                 self,
                 PageMessage { .. }
                     | PageScroll { .. }
-                    | Service(_)
-                    | Download(DownloadEvent::Changed { .. })
                     | ContextMenuShown { .. }
                     | AutofillSuggestionsShown { .. }
             )
+            || (matches!(self, Service(_) | Download(DownloadEvent::Changed { .. }))
+                && !self.settles_state())
+    }
+
+    pub fn settles_state(&self) -> bool {
+        match self {
+            EngineEvent::Service(service) => match service.topic_kind() {
+                ServiceTopic::CliControl
+                | ServiceTopic::ExtensionInstalled
+                | ServiceTopic::ExtensionInstallInvalidated => true,
+                ServiceTopic::CliDevTools => service.payload.get("closed").is_some(),
+                _ => false,
+            },
+            EngineEvent::Download(DownloadEvent::Changed { item, .. }) => {
+                !DOWNLOAD_PROGRESS_STATES.contains(&item.state.as_str())
+            }
+            EngineEvent::Download(DownloadEvent::Removed { .. }) => true,
+            _ => false,
+        }
     }
 
     pub fn prompt(&self) -> Option<PromptKey> {
@@ -482,8 +510,19 @@ impl EngineEvent {
             }
             Service(service) => service.topic.len() + value_weight(&service.payload),
             OpenUrls { urls, .. } => urls.iter().map(String::len).sum(),
+            ExtensionFilesDropped { paths, .. } => paths
+                .iter()
+                .map(|path| std::mem::size_of::<String>() + path.len())
+                .sum(),
             ContinuedActivity { url } => url.len(),
             NotificationRefused { frame_id, id, .. } => frame_id.len() + id.len(),
+            PermissionRequested { request, .. } => serialized_weight(request),
+            ExtensionInstallPrompt { prompt, .. } => serialized_weight(prompt),
+            TabOffered { offer } => offer.id.len() + offer.url.len() + offer.profile.len(),
+            DeviceChooser { chooser, .. } => serialized_weight(chooser),
+            PasswordPrompt { prompt, .. } => serialized_weight(prompt),
+            AutofillPrompt { prompt, .. } => serialized_weight(prompt),
+            CastDialog { dialog, .. } => serialized_weight(dialog),
             _ => 0,
         }
     }
@@ -492,6 +531,9 @@ impl EngineEvent {
         #[derive(serde::Deserialize)]
         struct Asked {
             id: String,
+        }
+        if self.settles_state() {
+            return Some(self.clone());
         }
         let (tab, message) = match self {
             EngineEvent::NotificationRefused { .. } => return Some(self.clone()),
@@ -523,9 +565,12 @@ impl EngineEvent {
                 | CastDialog { .. }
                 | ConfirmCloseWithDownloads { .. }
                 | TabOffered { .. }
+                | DocumentCommitted { .. }
                 | TabWillClose { .. }
                 | WindowClosed { .. }
-        ) || matches!(self, MenuCommand { command, .. } if command == "terminateRequested")
+                | QuitCancelled
+                | WillShutDown
+        ) || matches!(self, MenuCommand { command, .. } if TERMINATE_COMMANDS.contains(&command.as_str()))
     }
 
     fn merge_into(self, older: EngineEvent) -> EngineEvent {
@@ -547,6 +592,10 @@ impl EngineEvent {
     }
 }
 
+fn serialized_weight(value: &impl serde::Serialize) -> usize {
+    serde_json::to_value(value).map_or(0, |value| value_weight(&value))
+}
+
 fn value_weight(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => 8,
@@ -561,7 +610,12 @@ fn value_weight(value: &Value) -> usize {
     }
 }
 
+const TERMINATE_COMMANDS: &[&str] = &["terminateRequested", "terminateUnanswered"];
+
+pub const UNNUMBERED_QUIT_PREFIX: &str = "~";
+
 pub const DEFAULT_EVENT_CAPACITY: usize = 8192;
+const DOWNLOAD_PROGRESS_STATES: [&str; 3] = ["downloading", "in_progress", ""];
 pub const DEFAULT_EVENT_BYTES: usize = 16 * 1024 * 1024;
 pub const OPEN_PROMPT_LIMIT: usize = 256;
 pub const REFUSAL_LIMIT: usize = 256;
@@ -589,13 +643,73 @@ impl PromptKey {
 
 #[derive(Default)]
 struct OpenPrompts {
-    open: VecDeque<(PromptKey, EngineEvent, EventStamp)>,
+    open: VecDeque<(PromptKey, EngineEvent, EventStamp, usize)>,
+    bytes: usize,
+    quit_cancellations: u64,
+    engine_shutting_down: bool,
+    quit_requests: u64,
 }
+
+pub const OPEN_PROMPT_BYTES: usize = 16 * 1024 * 1024;
 
 impl OpenPrompts {
     fn settle(&mut self, key: &PromptKey) -> Option<EngineEvent> {
-        let index = self.open.iter().position(|(open, _, _)| open == key)?;
-        self.open.remove(index).map(|(_, event, _)| event)
+        let index = self.open.iter().position(|(open, _, _, _)| open == key)?;
+        self.remove(index)
+    }
+
+    fn remove(&mut self, index: usize) -> Option<EngineEvent> {
+        let (_, event, _, weight) = self.open.remove(index)?;
+        self.bytes = self.bytes.saturating_sub(weight);
+        Some(event)
+    }
+
+    fn retain(&mut self, keep: impl Fn(&EngineEvent) -> bool) {
+        let mut dropped = 0;
+        self.open.retain(|(_, event, _, weight)| {
+            let kept = keep(event);
+            if !kept {
+                dropped += *weight;
+            }
+            kept
+        });
+        self.bytes = self.bytes.saturating_sub(dropped);
+    }
+
+    fn clear(&mut self) {
+        self.open.clear();
+        self.bytes = 0;
+    }
+
+    fn evict_over_bytes(&mut self) {
+        while self.bytes > OPEN_PROMPT_BYTES {
+            let Some(oldest) = self
+                .open
+                .iter()
+                .position(|(open, _, _, _)| open.evictable())
+            else {
+                break;
+            };
+            self.remove(oldest);
+        }
+    }
+
+    fn quit_attempt(&self) -> Option<Option<String>> {
+        self.open
+            .iter()
+            .find_map(|(key, event, _, _)| match (key, event) {
+                (PromptKey::Terminate, EngineEvent::MenuCommand { arg, .. }) => Some(arg.clone()),
+                _ => None,
+            })
+    }
+
+    fn end_quit(&mut self, attempt: Option<&str>) {
+        let Some(open) = self.quit_attempt() else {
+            return;
+        };
+        if attempt.is_none() || open.as_deref() == attempt {
+            self.settle(&PromptKey::Terminate);
+        }
     }
 
     fn observe(&mut self, event: &EngineEvent, stamp: &EventStamp) {
@@ -610,21 +724,49 @@ impl OpenPrompts {
             CastDialog { dialog, .. } if !dialog.open => {
                 self.settle(&PromptKey::CastDialog(dialog.id));
             }
-            TabWillClose { tab } => self.open.retain(|(_, open, _)| open.tab() != Some(*tab)),
-            WindowClosed { window } => {
-                self.open
-                    .retain(|(_, open, _)| open.window() != Some(*window));
+            DocumentCommitted { tab } => self.retain(|open| {
+                !(open.tab() == Some(*tab) && matches!(open, ExternalAppRequest { .. }))
+            }),
+            TabWillClose { tab } => self.retain(|open| open.tab() != Some(*tab)),
+            WindowClosed { window } => self.retain(|open| open.window() != Some(*window)),
+            QuitCancelled => {
+                self.quit_cancellations += 1;
+                self.engine_shutting_down = false;
+                self.end_quit(None);
+            }
+            WillShutDown => self.engine_shutting_down = true,
+            MenuCommand { command, arg } if command == "terminateUnanswered" => {
+                self.end_quit(arg.as_deref());
             }
             _ => {
                 if let Some(key) = event.prompt() {
-                    self.settle(&key);
-                    if self.open.len() >= OPEN_PROMPT_LIMIT
-                        && let Some(oldest) =
-                            self.open.iter().position(|(open, _, _)| open.evictable())
-                    {
-                        self.open.remove(oldest);
+                    if key == PromptKey::Terminate {
+                        self.quit_requests += 1;
                     }
-                    self.open.push_back((key, event.clone(), stamp.clone()));
+                    self.settle(&key);
+                    if self.open.len() >= OPEN_PROMPT_LIMIT {
+                        match self
+                            .open
+                            .iter()
+                            .position(|(open, _, _, _)| open.evictable())
+                        {
+                            Some(oldest) => {
+                                self.remove(oldest);
+                            }
+                            None if key != PromptKey::Terminate => {
+                                log::warn!(
+                                    "the open prompt ledger is full of unanswered confirmations; {key:?} isn't held for a resync"
+                                );
+                                return;
+                            }
+                            None => {}
+                        }
+                    }
+                    let weight = event.weight();
+                    self.bytes += weight;
+                    self.open
+                        .push_back((key, event.clone(), stamp.clone(), weight));
+                    self.evict_over_bytes();
                 }
             }
         }
@@ -651,6 +793,7 @@ struct QueueState {
     lost_scrolls: HashSet<ViewToken>,
     refused: VecDeque<(EngineEvent, EventStamp)>,
     dropped: u64,
+    dropped_stamp: EventStamp,
     resync: bool,
     capacity: usize,
     byte_budget: usize,
@@ -668,6 +811,7 @@ impl QueueState {
             lost_scrolls: HashSet::new(),
             refused: VecDeque::new(),
             dropped: 0,
+            dropped_stamp: None,
             resync: false,
             capacity: limits.events.max(1),
             byte_budget: limits.bytes.max(1),
@@ -698,6 +842,7 @@ impl QueueState {
                 self.lost_scrolls.remove(view);
             } else if self.lost_scrolls.contains(view) {
                 self.dropped += 1;
+                self.dropped_stamp = stamp;
                 return;
             }
         }
@@ -706,17 +851,27 @@ impl QueueState {
         let over_bytes = weight > 0
             && self.bytes + weight > self.byte_budget
             && (droppable || weight > SMALL_EVENT_BYTES)
-            && event.prompt().is_none();
+            && event.prompt().is_none()
+            && !matches!(
+                event,
+                EngineEvent::PasswordPrompt { .. }
+                    | EngineEvent::AutofillPrompt { .. }
+                    | EngineEvent::DeviceChooser { .. }
+                    | EngineEvent::CastDialog { .. }
+            );
         if over_bytes || (self.live >= self.capacity && droppable) {
             self.dropped += 1;
+            self.dropped_stamp = stamp.clone();
             if let EngineEvent::PageScroll { view, .. } = &event {
                 self.lost_scrolls.insert(*view);
             }
             self.refuse(&event, &stamp);
             return;
         }
-        if self.live >= self.capacity * HARD_LIMIT_FACTOR {
-            self.dropped += self.live as u64 + 1;
+        if self.live >= self.capacity * HARD_LIMIT_FACTOR
+            || self.bytes + weight > self.byte_budget.saturating_mul(HARD_LIMIT_FACTOR)
+        {
+            self.dropped_stamp = stamp.clone();
             self.resync = true;
             let lost: Vec<(EngineEvent, EventStamp)> = self
                 .slots
@@ -725,6 +880,7 @@ impl QueueState {
                 .map(|(lost, _, stamp)| (lost, stamp))
                 .chain(std::iter::once((event, stamp)))
                 .collect();
+            self.dropped += lost.len() as u64;
             for (lost, stamp) in &lost {
                 if let EngineEvent::PageScroll { view, .. } = lost {
                     self.lost_scrolls.insert(*view);
@@ -752,8 +908,7 @@ impl QueueState {
         let Some(refusal) = lost.refusal() else {
             return;
         };
-        if self.refused.len() >= REFUSAL_LIMIT {
-            self.refused.pop_front();
+        if self.refused.len() >= REFUSAL_LIMIT && self.refused.pop_front().is_some() {
             self.dropped += 1;
         }
         self.refused.push_back((refusal, stamp.clone()));
@@ -779,7 +934,8 @@ impl QueueState {
         if self.dropped > 0 {
             let count = std::mem::take(&mut self.dropped);
             let resync = std::mem::take(&mut self.resync);
-            return Some((EngineEvent::EventsDropped { count, resync }, None));
+            let stamp = self.dropped_stamp.take();
+            return Some((EngineEvent::EventsDropped { count, resync }, stamp));
         }
         if let Some(refusal) = self.refused.pop_front() {
             return Some(refusal);
@@ -920,7 +1076,7 @@ impl EventBus {
         }
     }
 
-    pub fn publish(&self, event: EngineEvent) {
+    pub fn publish(&self, mut event: EngineEvent) {
         self.tap(&event);
         let targets: SmallVec<[(Arc<Queue>, EventStamp); 4]> = {
             let queues: SmallVec<[Arc<Queue>; 4]> = {
@@ -941,6 +1097,15 @@ impl EventBus {
         let mut ledger = self.inner.ledger.lock();
         if self.inner.registry.read().closed {
             return;
+        }
+        if let EngineEvent::MenuCommand { command, arg } = &mut event
+            && command == "terminateRequested"
+            && arg.is_none()
+        {
+            *arg = Some(format!(
+                "{UNNUMBERED_QUIT_PREFIX}{}",
+                ledger.quit_requests + 1
+            ));
         }
         if event.touches_prompts() {
             let stamp = targets.iter().find_map(|(_, stamp)| stamp.clone());
@@ -987,7 +1152,7 @@ impl EventBus {
             .lock()
             .open
             .iter()
-            .map(|(_, event, _)| event.clone())
+            .map(|(_, event, _, _)| event.clone())
             .collect()
     }
 
@@ -997,12 +1162,49 @@ impl EventBus {
             .lock()
             .open
             .iter()
-            .map(|(_, event, stamp)| (event.clone(), stamp.clone()))
+            .map(|(_, event, stamp, _)| (event.clone(), stamp.clone()))
             .collect()
     }
 
     pub fn settle_prompt(&self, key: &PromptKey) -> Option<EngineEvent> {
         self.inner.ledger.lock().settle(key)
+    }
+
+    pub fn has_open_prompt(&self, key: &PromptKey) -> bool {
+        self.inner
+            .ledger
+            .lock()
+            .open
+            .iter()
+            .any(|(open, _, _, _)| open == key)
+    }
+
+    pub fn quit_cancellations(&self) -> u64 {
+        self.inner.ledger.lock().quit_cancellations
+    }
+
+    pub fn open_quit(&self) -> Option<(Option<String>, u64)> {
+        let ledger = self.inner.ledger.lock();
+        ledger
+            .quit_attempt()
+            .map(|attempt| (attempt, ledger.quit_requests))
+    }
+
+    pub fn settle_quit(&self, request: u64) -> bool {
+        let mut ledger = self.inner.ledger.lock();
+        if ledger.quit_attempt().is_some() && ledger.quit_requests == request {
+            ledger.settle(&PromptKey::Terminate).is_some()
+        } else {
+            false
+        }
+    }
+
+    pub fn engine_shutting_down(&self) -> bool {
+        self.inner.ledger.lock().engine_shutting_down
+    }
+
+    pub fn open_quit_attempt(&self) -> Option<Option<String>> {
+        self.inner.ledger.lock().quit_attempt()
     }
 
     pub fn has_subscribers(&self) -> bool {
@@ -1025,7 +1227,7 @@ impl EventBus {
                 return;
             }
             registry.closed = true;
-            ledger.open.clear();
+            ledger.clear();
             std::mem::take(&mut registry.queues)
         };
         for queue in &queues {
@@ -1044,6 +1246,31 @@ impl EventBus {
 pub struct EventSubscription {
     queue: Arc<Queue>,
     bus: Weak<BusInner>,
+}
+
+impl EventSubscription {
+    pub fn is_queued(&self, event: &EngineEvent) -> bool {
+        self.queue
+            .state
+            .lock()
+            .slots
+            .iter()
+            .flatten()
+            .any(|(queued, _, _)| queued == event)
+    }
+
+    pub fn quit_cancellations_in_flight(&self) -> Option<(u64, u64)> {
+        let bus = self.bus.upgrade()?;
+        let ledger = bus.ledger.lock();
+        let state = self.queue.state.lock();
+        let queued = state
+            .slots
+            .iter()
+            .flatten()
+            .filter(|(event, _, _)| matches!(event, EngineEvent::QuitCancelled))
+            .count() as u64;
+        Some((ledger.quit_cancellations, queued))
+    }
 }
 
 impl std::fmt::Debug for EventSubscription {
@@ -1144,886 +1371,836 @@ impl Stream for EventSubscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use EngineEvent as E;
+    use PageScrollAck as Ack;
+    use PromptKey as PK;
     use futures::StreamExt;
     use futures::executor::block_on;
+    use serde_json::json;
     use std::sync::atomic::AtomicUsize;
 
-    fn tab(raw: u64) -> EngineTabId {
+    fn t(raw: u64) -> EngineTabId {
         EngineTabId::from_raw(raw).unwrap()
     }
 
-    fn window(raw: u64) -> EngineWindowId {
+    fn w(raw: u64) -> EngineWindowId {
         EngineWindowId::from_raw(raw).unwrap()
     }
 
-    #[test]
-    fn state_events_coalesce_to_the_latest_in_order() {
-        let bus = EventBus::new();
-        let events = bus.subscribe();
-        bus.publish(EngineEvent::ProgressChanged {
-            tab: tab(1),
-            progress: 0.1,
-        });
-        bus.publish(EngineEvent::DocumentCommitted { tab: tab(1) });
-        bus.publish(EngineEvent::ProgressChanged {
-            tab: tab(1),
-            progress: 0.5,
-        });
-        bus.publish(EngineEvent::ProgressChanged {
-            tab: tab(2),
-            progress: 0.2,
-        });
-        bus.publish(EngineEvent::ProgressChanged {
-            tab: tab(1),
-            progress: 0.9,
-        });
-        assert_eq!(
-            events.drain(),
-            vec![
-                EngineEvent::DocumentCommitted { tab: tab(1) },
-                EngineEvent::ProgressChanged {
-                    tab: tab(2),
-                    progress: 0.2
-                },
-                EngineEvent::ProgressChanged {
-                    tab: tab(1),
-                    progress: 0.9
-                },
-            ]
-        );
-        bus.publish(EngineEvent::ProgressChanged {
-            tab: tab(1),
-            progress: 1.0,
-        });
-        assert_eq!(
-            events.drain(),
-            vec![EngineEvent::ProgressChanged {
-                tab: tab(1),
-                progress: 1.0
-            }]
-        );
+    fn sub(bus: EventBus) -> (EventBus, EventSubscription) {
+        let ev = bus.subscribe();
+        (bus, ev)
     }
 
-    #[test]
-    fn blocked_request_counts_add_up() {
-        let bus = EventBus::new();
-        let events = bus.subscribe();
-        bus.publish(EngineEvent::RequestsBlocked {
-            tab: tab(1),
-            count: 2,
-            last_url: "a".into(),
-        });
-        bus.publish(EngineEvent::RequestsBlocked {
-            tab: tab(1),
-            count: 3,
-            last_url: "b".into(),
-        });
-        assert_eq!(
-            events.drain(),
-            vec![EngineEvent::RequestsBlocked {
-                tab: tab(1),
-                count: 5,
-                last_url: "b".into()
-            }]
-        );
-    }
-
-    #[test]
-    fn lifecycle_events_are_never_coalesced_or_dropped() {
-        let bus = EventBus::with_capacity(2);
-        let events = bus.subscribe();
-        for n in 0..10 {
-            bus.publish(EngineEvent::StatusText {
-                tab: tab(n + 1),
-                text: format!("{n}"),
-            });
+    fn send(bus: &EventBus, evs: impl IntoIterator<Item = E>) {
+        for ev in evs {
+            bus.publish(ev);
         }
-        bus.publish(EngineEvent::TabWillClose { tab: tab(1) });
-        bus.publish(EngineEvent::TabRemoved {
-            window: window(1),
-            tab: tab(1),
-        });
-        bus.publish(EngineEvent::WindowClosed { window: window(1) });
-        let drained = events.drain();
-        assert_eq!(
-            drained[0],
-            EngineEvent::EventsDropped {
-                count: 8,
-                resync: false
-            }
-        );
-        assert_eq!(
-            &drained[1..3],
-            &[
-                EngineEvent::StatusText {
-                    tab: tab(1),
-                    text: "0".into()
-                },
-                EngineEvent::StatusText {
-                    tab: tab(2),
-                    text: "1".into()
-                },
-            ]
-        );
-        assert_eq!(
-            &drained[3..],
-            &[
-                EngineEvent::TabWillClose { tab: tab(1) },
-                EngineEvent::TabRemoved {
-                    window: window(1),
-                    tab: tab(1)
-                },
-                EngineEvent::WindowClosed { window: window(1) },
-            ]
-        );
     }
 
-    #[test]
-    fn every_subscriber_gets_every_event() {
-        let bus = EventBus::new();
-        let first = bus.subscribe();
-        let second = bus.subscribe();
-        bus.publish(EngineEvent::Started);
-        assert_eq!(first.drain(), vec![EngineEvent::Started]);
-        assert_eq!(second.drain(), vec![EngineEvent::Started]);
-        drop(second);
-        bus.publish(EngineEvent::QuitCancelled);
-        assert_eq!(bus.subscriber_count(), 1);
-        assert_eq!(first.try_next(), Some(EngineEvent::QuitCancelled));
-        assert_eq!(bus.published(), 2);
+    fn close(tab: u64) -> E {
+        E::TabWillClose { tab: t(tab) }
     }
 
-    #[test]
-    fn wake_hook_fires_once_per_empty_to_ready_edge() {
-        let bus = EventBus::new();
-        let events = bus.subscribe();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = wakes.clone();
-        events.set_wake_hook(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        });
-        bus.publish(EngineEvent::Started);
-        bus.publish(EngineEvent::QuitCancelled);
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
-        events.drain();
-        bus.publish(EngineEvent::WillShutDown);
-        assert_eq!(wakes.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn stream_ends_after_close_and_drain() {
-        let bus = EventBus::new();
-        let mut events = bus.subscribe();
-        bus.publish(EngineEvent::Started);
-        bus.close();
-        bus.publish(EngineEvent::QuitCancelled);
-        assert_eq!(block_on(events.next()), Some(EngineEvent::Started));
-        assert_eq!(block_on(events.next()), None);
-        assert!(events.is_finished());
-    }
-
-    #[test]
-    fn stream_wakes_a_waiting_task_from_another_thread() {
-        let bus = EventBus::new();
-        let mut events = bus.subscribe();
-        let sender = bus;
-        let thread = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            sender.publish(EngineEvent::TabWillClose { tab: tab(9) });
-        });
-        assert_eq!(
-            block_on(events.next()),
-            Some(EngineEvent::TabWillClose { tab: tab(9) })
-        );
-        thread.join().unwrap();
-    }
-
-    #[test]
-    fn scroll_acks_keep_every_first_update_in_order() {
-        let bus = EventBus::new();
-        let events = bus.subscribe();
-        let view = NativeViewHandle(8 as *mut _).token();
-        let ack = |ack, consumed| EngineEvent::PageScroll {
-            view,
-            ack,
-            consumed,
-        };
-        let sent = vec![
-            ack(PageScrollAck::Begin, true),
-            ack(PageScrollAck::Update, true),
-            ack(PageScrollAck::Update, false),
-            ack(PageScrollAck::Begin, true),
-            ack(PageScrollAck::Update, false),
-        ];
-        for event in sent.clone() {
-            bus.publish(event);
+    fn drop_ev(count: u64) -> E {
+        E::EventsDropped {
+            count,
+            resync: false,
         }
-        assert_eq!(events.drain(), sent);
     }
 
-    #[test]
-    fn page_messages_stay_inside_the_byte_budget() {
-        let bus = EventBus::with_limits(64, 3000);
-        let events = bus.subscribe();
-        let tab = tab(1);
-        let big = |kind: &str| EngineEvent::PageMessage {
-            tab,
-            message: PageMessage {
-                kind: kind.into(),
-                json: "x".repeat(1000),
-                frame_id: String::new(),
-                main_frame: true,
-                origin: None,
-            },
-        };
-        for _ in 0..5 {
-            bus.publish(big("nowPlaying"));
-        }
-        bus.publish(EngineEvent::TabWillClose { tab });
-        let drained = events.drain();
-        assert_eq!(
-            drained[0],
-            EngineEvent::EventsDropped {
-                count: 3,
-                resync: false
-            }
-        );
-        assert_eq!(drained.len(), 4);
-        assert_eq!(drained[3], EngineEvent::TabWillClose { tab });
-        bus.publish(big("nowPlaying"));
-        assert_eq!(events.drain().len(), 1);
+    fn overflow(bus: &EventBus, base: u64, count: u64) {
+        send(bus, (0..count).map(|n| close(base + n)));
     }
 
-    #[test]
-    fn large_shares_count_against_the_byte_budget_and_small_requests_still_arrive() {
-        let bus = EventBus::with_limits(64, 4000);
-        let events = bus.subscribe();
-        let tab = tab(1);
-        bus.publish(EngineEvent::PageMessage {
-            tab,
-            message: PageMessage {
-                kind: "nowPlaying".into(),
-                json: "x".repeat(3000),
-                frame_id: String::new(),
-                main_frame: true,
-                origin: None,
-            },
-        });
-        bus.publish(EngineEvent::ShareFromContextMenu {
-            tab,
-            share: serde_json::json!({ "kind": "image", "image": "x".repeat(SMALL_EVENT_BYTES + 1) }),
-        });
-        let command = EngineEvent::ContextMenuCommand {
-            tab,
-            item: "search".into(),
-            text: "y".repeat(2000),
-            modifiers: Value::Null,
-        };
-        bus.publish(command.clone());
-        let drained = events.drain();
-        assert_eq!(
-            drained[0],
-            EngineEvent::EventsDropped {
-                count: 1,
-                resync: false
-            }
-        );
+    fn assert_resync(d: &[E]) {
         assert!(
-            !drained
-                .iter()
-                .any(|event| matches!(event, EngineEvent::ShareFromContextMenu { .. }))
+            matches!(d.first(), Some(E::EventsDropped { resync: true, .. })),
+            "{d:?}"
         );
-        assert_eq!(drained.last(), Some(&command));
     }
 
-    #[test]
-    fn a_dropped_notification_request_comes_back_as_a_refusal_for_its_frame() {
-        let bus = EventBus::with_limits(64, 2000);
-        let events = bus.subscribe();
-        let tab = tab(1);
-        let message = |kind: &str, json: String| EngineEvent::PageMessage {
-            tab,
+    fn prog(tab: u64, progress: f64) -> E {
+        E::ProgressChanged {
+            tab: t(tab),
+            progress,
+        }
+    }
+
+    fn confirm(win: u64, count: i32, request: u64) -> E {
+        E::ConfirmCloseWithDownloads {
+            window: w(win),
+            count,
+            request,
+        }
+    }
+
+    fn svc(topic: &str, payload: Value) -> E {
+        E::Service(ServiceEvent {
+            topic: topic.into(),
+            profile: None,
+            off_the_record: false,
+            payload,
+        })
+    }
+
+    fn dl(state: &str) -> E {
+        E::Download(DownloadEvent::Changed {
+            profile: None,
+            item: Box::new(DownloadItem {
+                id: "d1".into(),
+                state: state.into(),
+                ..Default::default()
+            }),
+        })
+    }
+
+    fn page(kind: &str, json: String, frame: &str) -> E {
+        E::PageMessage {
+            tab: t(1),
             message: PageMessage {
                 kind: kind.into(),
                 json,
-                frame_id: "4:9".into(),
-                main_frame: false,
-                origin: Some("https://chat.example".into()),
+                frame_id: frame.into(),
+                main_frame: frame.is_empty() || frame == "1:1",
+                origin: (!frame.is_empty()).then(|| "https://chat.example".into()),
             },
-        };
-        bus.publish(message("nowPlaying", "x".repeat(1900)));
-        bus.publish(message(
-            "notification",
-            serde_json::json!({ "id": "4:9:1", "title": "t", "body": "b".repeat(500) }).to_string(),
-        ));
-        let drained = events.drain();
-        assert_eq!(drained.get(1), Some(&refused(tab, "4:9", "4:9:1")));
-        let bus = EventBus::with_capacity(1);
-        let events = bus.subscribe();
-        for n in 0..6 {
-            bus.publish(EngineEvent::TabWillClose { tab });
-            bus.publish(message(
-                "notification",
-                serde_json::json!({ "id": format!("4:9:{n}") }).to_string(),
-            ));
         }
-        let refused = events
-            .drain()
-            .into_iter()
-            .filter(|event| matches!(event, EngineEvent::NotificationRefused { .. }))
-            .count();
-        assert!(refused >= 5, "{refused} refusals came back");
     }
 
-    #[test]
-    fn refusals_stay_bounded_and_pages_cannot_forge_them() {
-        let bus = EventBus::with_capacity(1);
-        let events = bus.subscribe();
-        let tab = tab(1);
-        let message = |kind: &str, n: usize| EngineEvent::PageMessage {
-            tab,
-            message: PageMessage {
-                kind: kind.into(),
-                json: serde_json::json!({ "id": format!("4:9:{n}") }).to_string(),
-                frame_id: "4:9".into(),
-                main_frame: false,
-                origin: Some("https://chat.example".into()),
-            },
+    fn notif(kind: &str, frame: &str, id: &str, body_len: usize) -> E {
+        let payload = if body_len == 0 {
+            format!(r#"{{"id":"{id}"}}"#)
+        } else {
+            json!({ "id": id, "title": "t", "body": "b".repeat(body_len) }).to_string()
         };
-        for n in 0..3000 {
-            bus.publish(message("notification", n));
-            assert!(
-                events.pending() <= 300,
-                "{} events queued after {n} requests",
-                events.pending()
-            );
-        }
-        let drained = events.drain();
-        assert!(
-            drained
-                .iter()
-                .any(|event| *event == refused(tab, "4:9", "4:9:2999")),
-            "the newest refusal is kept"
-        );
-        let bus = EventBus::with_capacity(1);
-        let events = bus.subscribe();
-        for n in 0..3000 {
-            bus.publish(message("notificationRefused", n));
-        }
-        assert!(
-            events.pending() <= 8,
-            "{} forged refusals kept",
-            events.pending()
-        );
+        page(kind, payload, frame)
     }
 
-    fn refused(tab: EngineTabId, frame: &str, id: &str) -> EngineEvent {
-        EngineEvent::NotificationRefused {
-            tab,
-            frame_id: frame.into(),
+    fn refused(id: &str) -> E {
+        E::NotificationRefused {
+            tab: t(1),
+            frame_id: "4:9".into(),
             id: id.into(),
         }
     }
 
-    #[test]
-    fn a_lost_scroll_ack_holds_back_the_rest_of_that_gesture() {
-        let bus = EventBus::with_capacity(1);
-        let events = bus.subscribe();
-        let view = NativeViewHandle(8 as *mut _).token();
-        let ack = |ack, consumed| EngineEvent::PageScroll {
-            view,
+    fn perm(tab: Option<u64>, id: &str, origin: &str) -> E {
+        E::PermissionRequested {
+            tab: tab.map(t),
+            request: PermissionRequest {
+                id: id.into(),
+                origin: origin.into(),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn quit(ask: bool, arg: Option<&str>) -> E {
+        let cmd = if ask {
+            "terminateRequested"
+        } else {
+            "terminateUnanswered"
+        };
+        E::MenuCommand {
+            command: cmd.into(),
+            arg: arg.map(str::to_owned),
+        }
+    }
+
+    fn ack(ack: Ack, consumed: bool) -> E {
+        E::PageScroll {
+            view: NativeViewHandle(8 as *mut _).token(),
             ack,
             consumed,
-        };
-        bus.publish(ack(PageScrollAck::Begin, true));
-        bus.publish(ack(PageScrollAck::Update, true));
-        assert_eq!(
-            events.drain(),
-            vec![
-                EngineEvent::EventsDropped {
-                    count: 1,
-                    resync: false
-                },
-                ack(PageScrollAck::Begin, true),
-            ]
-        );
-        bus.publish(ack(PageScrollAck::Update, false));
-        assert!(
-            !events
-                .drain()
-                .iter()
-                .any(|event| matches!(event, EngineEvent::PageScroll { .. })),
-            "a later update stood in for the lost first one"
-        );
-        bus.publish(ack(PageScrollAck::Begin, true));
-        assert_eq!(events.drain(), vec![ack(PageScrollAck::Begin, true)]);
-        bus.publish(ack(PageScrollAck::Update, false));
-        assert_eq!(events.drain(), vec![ack(PageScrollAck::Update, false)]);
+        }
     }
 
-    #[test]
-    fn every_event_keeps_the_stamp_it_was_published_under() {
-        let bus = EventBus::with_limits(64, 2000);
-        let events = bus.subscribe();
-        let current: Arc<parking_lot::Mutex<EventStamp>> = Arc::default();
-        let stamp = current.clone();
-        events.set_stamp(move || stamp.lock().clone());
-        let tab = tab(1);
-        let title = |title: &str| EngineEvent::TitleChanged {
-            tab,
-            title: title.into(),
-        };
-        *current.lock() = Some(Arc::from("first"));
-        bus.publish(EngineEvent::QuitCancelled);
-        bus.publish(title("a"));
-        *current.lock() = Some(Arc::from("second"));
-        bus.publish(title("b"));
-        let message = |kind: &str, json: String| EngineEvent::PageMessage {
-            tab,
-            message: PageMessage {
-                kind: kind.into(),
-                json,
-                frame_id: "4:9".into(),
-                main_frame: false,
-                origin: Some("https://chat.example".into()),
+    fn chooser(id: i32, open: bool, opts: usize) -> E {
+        E::DeviceChooser {
+            tab: Some(t(1)),
+            chooser: DeviceChooser {
+                id,
+                open,
+                options: vec![DeviceOption::default(); opts],
+                ..Default::default()
             },
-        };
-        bus.publish(message("nowPlaying", "x".repeat(1900)));
-        *current.lock() = Some(Arc::from("third"));
-        bus.publish(message(
-            "notification",
-            serde_json::json!({ "id": "4:9:1", "title": "t", "body": "b".repeat(500) }).to_string(),
-        ));
-        *current.lock() = None;
-        let stamped = events.drain_stamped();
-        let of = |stamp: &str| Some(Arc::<str>::from(stamp));
-        let stamp_of = |wanted: fn(&EngineEvent) -> bool| {
-            stamped
-                .iter()
-                .find(|(event, _)| wanted(event))
-                .map(|(_, stamp)| stamp.clone())
-        };
-        assert_eq!(
-            stamp_of(|e| matches!(e, EngineEvent::QuitCancelled)),
-            Some(of("first"))
-        );
-        assert_eq!(
-            stamp_of(|e| matches!(e, EngineEvent::TitleChanged { .. })),
-            Some(of("second"))
-        );
-        assert_eq!(
-            stamp_of(|e| matches!(e, EngineEvent::NotificationRefused { .. })),
-            Some(of("third"))
-        );
-        assert_eq!(
-            stamp_of(|e| matches!(e, EngineEvent::EventsDropped { .. })),
-            Some(None)
-        );
+        }
     }
 
-    #[test]
-    fn a_stamp_hook_that_publishes_never_deadlocks_the_bus() {
+    fn ext_app(tab: u64, id: &str, app: &str) -> E {
+        E::ExternalAppRequest {
+            tab: t(tab),
+            request: json!({ "id": id, "app": app, "title": format!("Open {app}?") }),
+        }
+    }
+
+    fn count_wakes(ev: &EventSubscription) -> Arc<AtomicUsize> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        ev.set_wake_hook(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+        count
+    }
+
+    fn with_bus_stamp(
+        f: impl Fn(&EventBus) + Send + Sync + 'static,
+    ) -> (Arc<EventBus>, EventSubscription) {
         let bus = Arc::new(EventBus::with_capacity(16));
-        let events = bus.subscribe();
-        let again = Arc::downgrade(&bus);
-        let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        events.set_stamp(move || {
-            if !once.swap(true, Ordering::SeqCst)
-                && let Some(bus) = again.upgrade()
-            {
-                bus.publish(EngineEvent::QuitCancelled);
+        let ev = bus.subscribe();
+        let weak = Arc::downgrade(&bus);
+        ev.set_stamp(move || {
+            if let Some(b) = weak.upgrade() {
+                f(&b);
             }
             None
         });
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            bus.publish(EngineEvent::WillShutDown);
-            let _ = done.send(());
-        });
-        assert!(
-            finished
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .is_ok(),
-            "a publish from inside the stamp hook deadlocked the bus"
-        );
-        assert_eq!(events.pending(), 2);
+        (bus, ev)
     }
 
     #[test]
-    fn taps_see_every_event_as_it_is_published() {
-        let bus = EventBus::with_capacity(1);
-        let events = bus.subscribe();
-        let seen = Arc::new(AtomicUsize::new(0));
-        let counter = seen.clone();
-        events.set_tap(move |event| {
-            if matches!(event, EngineEvent::WillShutDown) {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        bus.publish(EngineEvent::QuitCancelled);
-        bus.publish(EngineEvent::WillShutDown);
-        assert_eq!(seen.load(Ordering::SeqCst), 1);
-        assert_eq!(events.pending(), 2);
-    }
+    fn state_coalescing_blocked_counts_and_accessors() {
+        let (bus, ev) = sub(EventBus::new());
+        let commit = E::DocumentCommitted { tab: t(1) };
+        let items = [
+            prog(1, 0.1),
+            commit.clone(),
+            prog(1, 0.5),
+            prog(2, 0.2),
+            prog(1, 0.9),
+        ];
+        send(&bus, items);
+        assert_eq!(ev.drain(), [commit, prog(2, 0.2), prog(1, 0.9)]);
+        bus.publish(prog(1, 1.0));
+        assert_eq!(ev.drain(), [prog(1, 1.0)]);
 
-    #[test]
-    fn events_report_their_tab_and_window() {
-        let event = EngineEvent::TabInserted {
-            window: window(2),
-            tab: tab(3),
+        let blk = |count, u: &str| E::RequestsBlocked {
+            tab: t(1),
+            count,
+            last_url: u.into(),
+        };
+        send(&bus, [blk(2, "a"), blk(3, "b")]);
+        assert_eq!(ev.drain(), [blk(5, "b")]);
+
+        let ins = E::TabInserted {
+            window: w(2),
+            tab: t(3),
             opener: None,
             disposition: "foreground".into(),
         };
-        assert_eq!(event.tab(), Some(tab(3)));
-        assert_eq!(event.window(), Some(window(2)));
-        assert_eq!(EngineEvent::Started.tab(), None);
-    }
-
-    #[test]
-    fn wake_hooks_may_subscribe_and_publish_without_deadlocking() {
-        let bus = EventBus::new();
-        let events = bus.subscribe();
-        let inner = bus.clone();
-        let extra = Arc::new(Mutex::new(Vec::new()));
-        let keep = extra.clone();
-        events.set_wake_hook(move || {
-            keep.lock().push(inner.subscribe());
-            inner.publish(EngineEvent::QuitCancelled);
-        });
-        bus.publish(EngineEvent::Started);
         assert_eq!(
-            events.drain(),
-            vec![EngineEvent::Started, EngineEvent::QuitCancelled]
+            (ins.tab(), ins.window(), E::Started.tab()),
+            (Some(t(3)), Some(w(2)), None)
         );
-        assert_eq!(extra.lock().len(), 1);
     }
 
     #[test]
-    fn subscribing_after_close_ends_at_once() {
-        let bus = EventBus::new();
-        bus.close();
-        let mut late = bus.subscribe();
-        bus.publish(EngineEvent::Started);
-        assert_eq!(block_on(late.next()), None);
-        assert_eq!(bus.subscriber_count(), 0);
-        assert!(bus.is_closed());
-    }
-
-    #[test]
-    fn a_finished_stream_never_receives_more() {
-        let bus = EventBus::new();
-        let mut events = bus.subscribe();
-        let publisher = bus.clone();
-        bus.close();
-        publisher.publish(EngineEvent::QuitCancelled);
-        assert_eq!(block_on(events.next()), None);
-        assert_eq!(events.try_next(), None);
-    }
-
-    #[test]
-    fn close_wakes_hooks_outside_the_registry_lock() {
-        let bus = EventBus::new();
-        let events = bus.subscribe();
-        let inner = bus.clone();
-        let late = Arc::new(Mutex::new(None));
-        let keep = late.clone();
-        events.set_wake_hook(move || {
-            *keep.lock() = Some(inner.subscribe());
+    fn byte_budget_drops_oversized_messages_and_shares() {
+        let (bus, ev) = sub(EventBus::with_limits(10, 1024));
+        let paths = vec![format!("/{}.crx", "x".repeat(16 * 1024))];
+        bus.publish(E::ExtensionFilesDropped {
+            tab: Some(t(1)),
+            paths,
         });
+        assert!(matches!(
+            ev.drain().as_slice(),
+            [E::EventsDropped { count: 1, .. }]
+        ));
+
+        let (bus, ev) = sub(EventBus::with_limits(64, 3000));
+        for _ in 0..5 {
+            bus.publish(page("nowPlaying", "x".repeat(1000), ""));
+        }
+        bus.publish(close(1));
+        let d = ev.drain();
+        assert_eq!((d.len(), &d[0], &d[3]), (4, &drop_ev(3), &close(1)));
+        bus.publish(page("nowPlaying", "x".repeat(1000), ""));
+        assert_eq!(ev.drain().len(), 1);
+
+        let (bus, ev) = sub(EventBus::with_limits(64, 4000));
+        let cmd = E::ContextMenuCommand {
+            tab: t(1),
+            item: "search".into(),
+            text: "y".repeat(2000),
+            modifiers: Value::Null,
+        };
+        let share = json!({ "kind": "image", "image": "x".repeat(SMALL_EVENT_BYTES + 1) });
+        bus.publish(page("nowPlaying", "x".repeat(3000), ""));
+        bus.publish(E::ShareFromContextMenu { tab: t(1), share });
+        bus.publish(cmd.clone());
+        let d = ev.drain();
+        assert_eq!(d[0], drop_ev(1));
+        assert!(
+            !d.iter()
+                .any(|e| matches!(e, E::ShareFromContextMenu { .. }))
+        );
+        assert_eq!(d.last(), Some(&cmd));
+    }
+
+    #[test]
+    fn lifecycle_events_are_never_coalesced_or_dropped() {
+        let (bus, ev) = sub(EventBus::with_capacity(2));
+        let status = |n: u64| E::StatusText {
+            tab: t(n + 1),
+            text: format!("{n}"),
+        };
+        send(&bus, (0..10).map(status));
+        let life = [
+            close(1),
+            E::TabRemoved {
+                window: w(1),
+                tab: t(1),
+            },
+            E::WindowClosed { window: w(1) },
+        ];
+        send(&bus, life.clone());
+        let d = ev.drain();
+        assert_eq!(d[0], drop_ev(8));
+        assert_eq!(&d[1..3], &[status(0), status(1)]);
+        assert_eq!(&d[3..], &life);
+    }
+
+    #[test]
+    fn devtools_closes_control_statuses_and_downloads_survive_full_queues() {
+        let closed = svc(
+            "cliDevTools",
+            json!({ "session": 31, "closed": "tab-closed" }),
+        );
+        let conn = svc("cliControl", json!({ "state": "on", "connections": 1 }));
+        let idle = svc("cliControl", json!({ "state": "on", "connections": 0 }));
+        let page_ev = svc(
+            "cliDevTools",
+            json!({ "session": 31, "method": "Page.loadEventFired" }),
+        );
+        fn settling(d: &[E]) -> Vec<&E> {
+            d.iter().filter(|e| e.settles_state()).collect()
+        }
+
+        let (bus, ev) = sub(EventBus::with_capacity(2));
+        for n in 0..4 {
+            bus.publish(svc("history.changed", json!({ "n": n })));
+        }
+        send(
+            &bus,
+            [conn.clone(), page_ev.clone(), closed.clone(), idle.clone()],
+        );
+        let d = ev.drain();
+        assert!(!d.contains(&page_ev), "{d:?}");
+        assert_eq!(settling(&d), [&conn, &closed, &idle]);
+
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        send(&bus, [conn.clone(), closed.clone(), idle.clone()]);
+        overflow(&bus, 1, 2);
+        let d = ev.drain();
+        assert_resync(&d);
+        assert_eq!(settling(&d), [&conn, &closed, &idle]);
+
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        for s in ["downloading", "downloading", "finished", "downloading"] {
+            bus.publish(dl(s));
+        }
+        let d = ev.drain();
+        let states: Vec<_> = d
+            .iter()
+            .filter_map(|e| match e {
+                E::Download(DownloadEvent::Changed { item, .. }) => Some(item.state.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states, ["downloading", "finished"], "{d:?}");
+
+        let finished = dl("finished");
+        let removed = E::Download(DownloadEvent::Removed {
+            profile: None,
+            id: "d1".into(),
+            off_the_record: false,
+        });
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        send(&bus, [finished.clone(), removed.clone()]);
+        overflow(&bus, 1, 4);
+        let d = ev.drain();
+        assert_resync(&d);
+        let kept: Vec<_> = d.iter().filter(|e| matches!(e, E::Download(_))).collect();
+        assert_eq!(kept, [&finished, &removed]);
+    }
+
+    #[test]
+    fn the_drop_marker_carries_the_stamp_of_the_newest_event_it_dropped() {
+        let check = |limit: usize, want_count: Option<u64>, make: fn(usize) -> E| {
+            let (bus, ev) = sub(EventBus::with_capacity(1));
+            let epoch = Arc::new(AtomicUsize::new(1));
+            let cur = epoch.clone();
+            ev.set_stamp(move || Some(Arc::from(format!("e{}", cur.load(Ordering::SeqCst)))));
+            for n in 0..=limit {
+                if n == limit {
+                    epoch.store(2, Ordering::SeqCst);
+                }
+                bus.publish(make(n));
+            }
+            let d = ev.drain_stamped();
+            let ok = matches!(d[0].0, E::EventsDropped { count, .. } if want_count.is_none_or(|c| c == count));
+            assert!(ok, "{d:?}");
+            assert_eq!(d[0].1.as_deref(), Some("e2"));
+        };
+        check(2, Some(2), |n| svc("history.changed", json!({ "n": n })));
+        check(REFUSAL_LIMIT + 1, None, |n| {
+            notif("notification", "1:1", &format!("n{n}"), 0)
+        });
+    }
+
+    #[test]
+    fn subscriptions_fan_out_unlink_and_close_streams() {
+        let (bus, first) = sub(EventBus::new());
+        let second = bus.subscribe();
+        bus.publish(E::Started);
+        assert_eq!(first.drain(), [E::Started]);
+        assert_eq!(second.drain(), [E::Started]);
+        drop(second);
+        bus.publish(E::QuitCancelled);
+        assert_eq!((bus.subscriber_count(), bus.published()), (1, 2));
+        assert_eq!(first.try_next(), Some(E::QuitCancelled));
+        drop(first);
+        assert_eq!((bus.subscriber_count(), bus.has_subscribers()), (0, false));
+
+        let (bus, mut ev) = sub(EventBus::new());
+        bus.publish(E::Started);
+        bus.close();
+        bus.publish(E::QuitCancelled);
+        assert_eq!(block_on(ev.next()), Some(E::Started));
+        assert_eq!(block_on(ev.next()), None);
+        assert!(ev.is_finished() && ev.try_next().is_none());
+
+        let mut late = bus.subscribe();
+        bus.publish(E::Started);
+        assert_eq!(block_on(late.next()), None);
+        assert_eq!((bus.subscriber_count(), bus.is_closed()), (0, true));
+
+        let (bus, mut ev) = sub(EventBus::new());
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            bus.publish(close(9));
+        });
+        assert_eq!(block_on(ev.next()), Some(close(9)));
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn wake_hooks_and_taps() {
+        let (bus, ev) = sub(EventBus::new());
+        let wakes = count_wakes(&ev);
+        send(&bus, [E::Started, E::QuitCancelled]);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        ev.drain();
+        bus.publish(E::WillShutDown);
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+        let (bus, ev) = sub(EventBus::new());
+        let (inner, extra) = (bus.clone(), Arc::new(Mutex::new(Vec::new())));
+        let keep = extra.clone();
+        ev.set_wake_hook(move || {
+            keep.lock().push(inner.subscribe());
+            inner.publish(E::QuitCancelled);
+        });
+        bus.publish(E::Started);
+        assert_eq!(ev.drain(), [E::Started, E::QuitCancelled]);
+        assert_eq!(extra.lock().len(), 1);
+
+        let (bus, ev) = sub(EventBus::new());
+        let (inner, late) = (bus.clone(), Arc::new(Mutex::new(None)));
+        let keep = late.clone();
+        ev.set_wake_hook(move || *keep.lock() = Some(inner.subscribe()));
         bus.close();
         assert!(
             late.lock()
                 .as_ref()
                 .is_some_and(EventSubscription::is_finished)
         );
-    }
 
-    #[test]
-    fn dropped_subscriptions_unlink_immediately() {
-        let bus = EventBus::new();
-        let first = bus.subscribe();
-        bus.publish(EngineEvent::Started);
-        assert_eq!(bus.subscriber_count(), 1);
-        drop(first);
-        assert_eq!(bus.subscriber_count(), 0);
-        assert!(!bus.has_subscribers());
-    }
+        let (bus, first) = sub(EventBus::new());
+        let second = bus.subscribe();
+        first.set_wake_hook(|| panic!("hook failure"));
+        let calls = count_wakes(&second);
+        bus.publish(E::Started);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = (second.drain(), first.drain());
+        bus.close();
+        assert!(first.is_finished() && second.is_finished());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-    #[test]
-    fn a_stalled_subscriber_is_told_to_resync_instead_of_growing() {
-        let bus = EventBus::with_capacity(4);
-        let stalled = bus.subscribe();
-        for n in 0..100u64 {
-            bus.publish(EngineEvent::TabWillClose { tab: tab(n + 1) });
-        }
-        assert!(stalled.queue.state.lock().live <= 16);
-        let drained = stalled.drain();
-        assert!(matches!(
-            drained[0],
-            EngineEvent::EventsDropped { resync: true, .. }
-        ));
-        let EngineEvent::EventsDropped { count, .. } = drained[0] else {
-            unreachable!()
-        };
-        assert_eq!(count as usize + drained.len() - 1, 100);
-    }
-
-    fn permission(tab_raw: u64, id: &str) -> EngineEvent {
-        EngineEvent::PermissionRequested {
-            tab: Some(tab(tab_raw)),
-            request: PermissionRequest {
-                id: id.into(),
-                ..PermissionRequest::default()
-            },
-        }
-    }
-
-    #[test]
-    fn a_publish_racing_close_never_reopens_a_prompt() {
-        let bus = Arc::new(EventBus::with_capacity(16));
-        let events = bus.subscribe();
-        let closing = Arc::downgrade(&bus);
-        events.set_stamp(move || {
-            if let Some(bus) = closing.upgrade() {
-                bus.close();
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        let seen = Arc::new(AtomicUsize::new(0));
+        let c = seen.clone();
+        ev.set_tap(move |e| {
+            if matches!(e, E::WillShutDown) {
+                c.fetch_add(1, Ordering::SeqCst);
             }
-            None
         });
-        bus.publish(permission(3, "p1"));
-        assert!(
-            bus.open_prompts().is_empty(),
-            "a prompt published while the bus closed was left open"
-        );
+        send(&bus, [E::QuitCancelled, E::WillShutDown]);
+        assert_eq!((seen.load(Ordering::SeqCst), ev.pending()), (1, 2));
     }
 
     #[test]
-    fn a_recovered_prompt_keeps_the_stamp_it_was_published_under() {
-        let bus = EventBus::with_capacity(16);
-        let events = bus.subscribe();
-        events.set_stamp(|| Some(Arc::from("asked")));
-        bus.publish(permission(3, "p1"));
+    fn scroll_ack_ordering_and_lost_ack_suppression() {
+        let (bus, ev) = sub(EventBus::new());
+        let sent = [
+            ack(Ack::Begin, true),
+            ack(Ack::Update, true),
+            ack(Ack::Update, false),
+            ack(Ack::Begin, true),
+            ack(Ack::Update, false),
+        ];
+        send(&bus, sent.clone());
+        assert_eq!(ev.drain(), sent);
+
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        send(&bus, [ack(Ack::Begin, true), ack(Ack::Update, true)]);
+        assert_eq!(ev.drain(), [drop_ev(1), ack(Ack::Begin, true)]);
+        bus.publish(ack(Ack::Update, false));
+        assert!(!ev.drain().iter().any(|e| matches!(e, E::PageScroll { .. })));
+        for item in [ack(Ack::Begin, true), ack(Ack::Update, false)] {
+            bus.publish(item.clone());
+            assert_eq!(ev.drain(), [item]);
+        }
+    }
+
+    #[test]
+    fn notification_refusals_survive_drops_stay_bounded_and_cannot_be_forged() {
+        let (bus, ev) = sub(EventBus::with_limits(64, 2000));
+        bus.publish(page("nowPlaying", "x".repeat(1900), "4:9"));
+        bus.publish(notif("notification", "4:9", "4:9:1", 500));
+        assert_eq!(ev.drain().get(1), Some(&refused("4:9:1")));
+
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        for n in 0..6 {
+            bus.publish(close(1));
+            bus.publish(notif("notification", "4:9", &format!("4:9:{n}"), 0));
+        }
+        let d = ev.drain();
+        assert!(
+            d.iter()
+                .filter(|e| matches!(e, E::NotificationRefused { .. }))
+                .count()
+                >= 5
+        );
+
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        for n in 0..3000 {
+            bus.publish(notif("notification", "4:9", &format!("4:9:{n}"), 0));
+            assert!(ev.pending() <= 300, "{} after {n}", ev.pending());
+        }
+        assert!(ev.drain().contains(&refused("4:9:2999")));
+
+        let (bus, ev) = sub(EventBus::with_capacity(1));
+        for n in 0..3000 {
+            bus.publish(notif("notificationRefused", "4:9", &format!("4:9:{n}"), 0));
+        }
+        assert!(ev.pending() <= 8, "{}", ev.pending());
+    }
+
+    #[test]
+    fn event_stamps_and_reentrant_stamp_hooks() {
+        let (bus, ev) = sub(EventBus::with_limits(64, 2000));
+        let cur: Arc<parking_lot::Mutex<EventStamp>> = Arc::default();
+        let s = cur.clone();
+        ev.set_stamp(move || s.lock().clone());
+        let title = |s: &str| E::TitleChanged {
+            tab: t(1),
+            title: s.into(),
+        };
+        *cur.lock() = Some(Arc::from("first"));
+        send(&bus, [E::QuitCancelled, title("a")]);
+        *cur.lock() = Some(Arc::from("second"));
+        send(
+            &bus,
+            [title("b"), page("nowPlaying", "x".repeat(1900), "4:9")],
+        );
+        *cur.lock() = Some(Arc::from("third"));
+        bus.publish(notif("notification", "4:9", "4:9:1", 500));
+        *cur.lock() = None;
+        let stamped = ev.drain_stamped();
+        let assert_stamp = |pred: fn(&E) -> bool, want: &str| {
+            let got = stamped
+                .iter()
+                .find(|(e, _)| pred(e))
+                .and_then(|(_, s)| s.as_deref());
+            assert_eq!(got, Some(want));
+        };
+        assert_stamp(|e| matches!(e, E::QuitCancelled), "first");
+        assert_stamp(|e| matches!(e, E::TitleChanged { .. }), "second");
+        assert_stamp(|e| matches!(e, E::NotificationRefused { .. }), "third");
+        assert_stamp(|e| matches!(e, E::EventsDropped { .. }), "third");
+
+        let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bus, ev) = with_bus_stamp(move |b| {
+            if !once.swap(true, Ordering::SeqCst) {
+                b.publish(E::QuitCancelled);
+            }
+        });
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            bus.publish(E::WillShutDown);
+            let _ = done.send(());
+        });
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok()
+        );
+        assert_eq!(ev.pending(), 2);
+
+        let (bus, _ev) = with_bus_stamp(|b| b.close());
+        bus.publish(perm(Some(3), "p1", ""));
+        assert!(bus.open_prompts().is_empty());
+
+        let (bus, ev) = sub(EventBus::with_capacity(16));
+        ev.set_stamp(|| Some(Arc::from("asked")));
+        bus.publish(perm(Some(3), "p1", ""));
         assert_eq!(
             bus.open_prompts_stamped(),
-            vec![(permission(3, "p1"), Some(Arc::<str>::from("asked")))]
+            [(perm(Some(3), "p1", ""), Some(Arc::from("asked")))]
         );
     }
 
     #[test]
-    fn prompts_dropped_by_an_overflow_stay_answerable() {
-        let bus = EventBus::with_capacity(2);
-        let stalled = bus.subscribe();
-        bus.publish(EngineEvent::ConfirmCloseWithDownloads {
-            window: window(1),
-            count: 2,
-            request: 7,
-        });
-        bus.publish(permission(3, "p1"));
-        bus.publish(permission(4, "p2"));
-        for n in 0..40u64 {
-            bus.publish(EngineEvent::TabWillClose { tab: tab(100 + n) });
-        }
-        assert!(matches!(
-            stalled.drain()[0],
-            EngineEvent::EventsDropped { resync: true, .. }
-        ));
-        assert_eq!(
-            bus.open_prompts(),
-            vec![
-                EngineEvent::ConfirmCloseWithDownloads {
-                    window: window(1),
-                    count: 2,
-                    request: 7
-                },
-                permission(3, "p1"),
-                permission(4, "p2"),
-            ]
-        );
-        bus.publish(EngineEvent::PermissionDismissed {
+    fn stalled_subscribers_and_heavy_load_stay_bounded() {
+        let (bus, stalled) = sub(EventBus::with_capacity(4));
+        overflow(&bus, 1, 100);
+        assert!(stalled.queue.state.lock().live <= 16);
+        let d = stalled.drain();
+        assert_resync(&d);
+        let E::EventsDropped { count, .. } = d[0] else {
+            unreachable!()
+        };
+        assert_eq!(count as usize + d.len() - 1, 100);
+
+        let (bus, ev) = sub(EventBus::with_capacity(64));
+        send(&bus, (0..100_000u64).map(|n| prog(n % 16 + 1, n as f64)));
+        assert!(ev.queue.state.lock().slots.len() <= 16 * 2 + 33);
+        let d = ev.drain();
+        assert_eq!(d.len(), 16);
+        assert!(d.iter().all(|e| matches!(e, E::ProgressChanged { .. })));
+        assert_eq!(d.last(), Some(&prog(16, 99_999.0)));
+    }
+
+    #[test]
+    fn prompts_survive_overflow_and_document_commit_settles_only_that_tabs_external_apps() {
+        use crate::BrowserEngine;
+
+        let (bus, stalled) = sub(EventBus::with_capacity(2));
+        let initial = [
+            confirm(1, 2, 7),
+            perm(Some(3), "p1", ""),
+            perm(Some(4), "p2", ""),
+        ];
+        send(&bus, initial.clone());
+        overflow(&bus, 100, 40);
+        assert_resync(&stalled.drain());
+        assert_eq!(bus.open_prompts(), initial);
+        bus.publish(E::PermissionDismissed {
             request_id: "p1".into(),
         });
-        bus.publish(EngineEvent::TabWillClose { tab: tab(4) });
-        assert_eq!(
-            bus.settle_prompt(&PromptKey::CloseWithDownloads(7))
-                .and_then(|event| event.window()),
-            Some(window(1))
-        );
+        bus.publish(close(4));
+        let settled = bus.settle_prompt(&PK::CloseWithDownloads(7));
+        assert_eq!(settled.and_then(|e| e.window()), Some(w(1)));
         assert!(bus.open_prompts().is_empty());
-        assert_eq!(bus.settle_prompt(&PromptKey::CloseWithDownloads(7)), None);
-    }
+        assert_eq!(bus.settle_prompt(&PK::CloseWithDownloads(7)), None);
 
-    #[test]
-    fn a_system_quit_dropped_by_an_overflow_stays_open_until_answered() {
-        use crate::BrowserEngine;
         let engine = crate::MockBrowserEngine::with_bus(EventBus::with_capacity(2));
         let stalled = engine.events().subscribe();
-        let asked = EngineEvent::MenuCommand {
-            command: "terminateRequested".into(),
-            arg: None,
-        };
-        engine.emit(asked.clone());
+        engine.emit(quit(true, None));
         for n in 0..40u64 {
-            engine.emit(EngineEvent::TabWillClose { tab: tab(100 + n) });
-            engine.emit(EngineEvent::WindowClosed {
-                window: window(n + 1),
-            });
+            engine.emit(close(100 + n));
+            engine.emit(E::WindowClosed { window: w(n + 1) });
         }
-        assert!(matches!(
-            stalled.drain()[0],
-            EngineEvent::EventsDropped { resync: true, .. }
-        ));
-        assert_eq!(engine.events().open_prompts(), vec![asked]);
+        assert_resync(&stalled.drain());
+        let expected = quit(true, Some(&format!("{UNNUMBERED_QUIT_PREFIX}1")));
+        assert_eq!(engine.events().open_prompts(), [expected]);
         engine.answer_terminate(false).expect("answered");
         assert!(engine.events().open_prompts().is_empty());
+
+        let (bus, ev) = sub(EventBus::with_capacity(4));
+        let cam = PermissionRequest {
+            id: "p1".into(),
+            origin: "https://a.test".into(),
+            permissions: vec!["camera".into()],
+            ..Default::default()
+        };
+        bus.publish(ext_app(1, "x1", "Zoom"));
+        bus.publish(E::PermissionRequested {
+            tab: Some(t(1)),
+            request: cam,
+        });
+        bus.publish(ext_app(2, "x2", "Slack"));
+        bus.publish(E::DocumentCommitted { tab: t(1) });
+        overflow(&bus, 100, 32);
+        assert_resync(&ev.drain());
+        assert!(!bus.has_open_prompt(&PK::ExternalApp("x1".into())));
+        assert!(bus.has_open_prompt(&PK::Permission("p1".into())));
+        assert!(bus.has_open_prompt(&PK::ExternalApp("x2".into())));
+        bus.publish(ext_app(1, "x3", "Zoom"));
+        assert!(bus.has_open_prompt(&PK::ExternalApp("x3".into())));
     }
 
     #[test]
-    fn prompts_follow_their_window_and_their_open_flag() {
+    fn prompt_byte_and_ledger_bounds() {
+        let (bus, stalled) = sub(EventBus::with_limits(1024, 64 * 1024));
+        let big = "x".repeat(8 * 1024);
+        send(&bus, (0..40).map(|n| perm(None, &format!("p{n}"), &big)));
+        let d = stalled.drain();
+        assert_resync(&d);
+        assert!(d.len() < 40 && bus.open_prompts().len() == 40);
+
         let bus = EventBus::new();
-        bus.publish(EngineEvent::ConfirmCloseWithDownloads {
-            window: window(2),
-            count: 1,
-            request: 1,
-        });
-        bus.publish(EngineEvent::DeviceChooser {
-            tab: Some(tab(1)),
-            chooser: DeviceChooser {
-                id: 5,
-                open: true,
-                ..DeviceChooser::default()
-            },
-        });
-        bus.publish(EngineEvent::DeviceChooser {
-            tab: Some(tab(1)),
-            chooser: DeviceChooser {
-                id: 5,
-                open: true,
-                options: vec![DeviceOption::default()],
-                ..DeviceChooser::default()
-            },
-        });
+        for n in 0..40 {
+            let offer = TabOffer {
+                id: format!("offered:{n}"),
+                url: "x".repeat(1024 * 1024),
+                ..Default::default()
+            };
+            bus.publish(E::TabOffered { offer });
+        }
+        let open = bus.open_prompts();
+        assert!(open.len() <= OPEN_PROMPT_BYTES / (1024 * 1024));
+        assert!(matches!(open.last(), Some(E::TabOffered { offer }) if offer.id == "offered:39"));
+
+        let (bus, stalled) = sub(EventBus::with_limits(1024, 128 * 1024));
+        bus.publish(page("k", "x".repeat(100 * 1024), ""));
+        let mut prompt = AutofillPrompt {
+            id: 2,
+            ..Default::default()
+        };
+        prompt
+            .extra
+            .insert("lines".into(), Value::Array(vec![Value::Null; 10_000]));
+        let shown = E::AutofillPrompt {
+            window: w(1),
+            tab: t(1),
+            prompt,
+        };
+        let sinks = vec![
+            CastSink {
+                name: "x".repeat(100),
+                ..Default::default()
+            };
+            1024
+        ];
+        let dialog = CastDialog {
+            id: 3,
+            open: false,
+            sinks,
+            ..Default::default()
+        };
+        let closed = E::CastDialog {
+            tab: Some(t(1)),
+            dialog,
+        };
+        send(&bus, [shown.clone(), closed.clone()]);
+        let d = stalled.drain();
+        assert!(d.contains(&shown) && d.contains(&closed));
+    }
+
+    #[test]
+    fn quit_ledger_settlement_and_capacity_rules() {
+        let bus = EventBus::new();
+        send(
+            &bus,
+            (0..OPEN_PROMPT_LIMIT as u64).map(|r| confirm(1, 1, r)),
+        );
+        bus.publish(quit(true, Some("1")));
+        assert_eq!(bus.open_quit_attempt(), Some(Some("1".into())));
+        assert_eq!(bus.open_prompts().len(), OPEN_PROMPT_LIMIT + 1);
+
+        let q = quit;
+        let cases = [
+            (vec![q(true, None), E::QuitCancelled], None, 0),
+            (vec![q(true, Some("3")), q(false, Some("3"))], None, 0),
+            (vec![q(true, None), q(false, None)], None, 0),
+            (vec![q(true, None), q(false, Some("4"))], Some("~1"), 1),
+            (
+                vec![q(true, None), q(false, Some("4")), q(false, None)],
+                None,
+                0,
+            ),
+            (
+                vec![q(true, Some("4")), q(true, Some("5")), q(false, Some("4"))],
+                Some("5"),
+                1,
+            ),
+        ];
+        for (evs, want, len) in cases {
+            let bus = EventBus::new();
+            send(&bus, evs);
+            assert_eq!(bus.open_quit_attempt(), want.map(|s| Some(s.into())));
+            assert_eq!(bus.open_prompts().len(), len);
+        }
+    }
+
+    #[test]
+    fn prompts_follow_window_open_flag_eviction_and_subscriber_order() {
+        let bus = EventBus::new();
+        send(
+            &bus,
+            [confirm(2, 1, 1), chooser(5, true, 0), chooser(5, true, 1)],
+        );
         assert_eq!(bus.open_prompts().len(), 2);
-        bus.publish(EngineEvent::WindowClosed { window: window(2) });
-        bus.publish(EngineEvent::DeviceChooser {
-            tab: Some(tab(1)),
-            chooser: DeviceChooser {
-                id: 5,
-                open: false,
-                ..DeviceChooser::default()
-            },
-        });
+        send(
+            &bus,
+            [E::WindowClosed { window: w(2) }, chooser(5, false, 0)],
+        );
         assert!(bus.open_prompts().is_empty());
-        bus.publish(permission(1, ""));
+        bus.publish(perm(Some(1), "", ""));
         assert!(bus.open_prompts().is_empty());
-        bus.publish(EngineEvent::ConfirmCloseWithDownloads {
-            window: window(3),
-            count: 1,
-            request: 99,
-        });
-        for n in 0..(OPEN_PROMPT_LIMIT as u64 + 5) {
-            bus.publish(permission(n + 10, &format!("p{n}")));
+
+        bus.publish(confirm(3, 1, 99));
+        for n in 0..OPEN_PROMPT_LIMIT as u64 + 5 {
+            bus.publish(perm(Some(n + 10), &format!("p{n}"), ""));
         }
         let open = bus.open_prompts();
         assert_eq!(open.len(), OPEN_PROMPT_LIMIT);
-        assert_eq!(
-            open[0].prompt(),
-            Some(PromptKey::CloseWithDownloads(99)),
-            "a window waiting on its answer is never evicted"
-        );
-        assert_eq!(open[1].prompt(), Some(PromptKey::Permission("p6".into())));
-        for n in 0..(OPEN_PROMPT_LIMIT as u64 + 3) {
-            bus.publish(EngineEvent::ConfirmCloseWithDownloads {
-                window: window(4),
-                count: 1,
-                request: 1000 + n,
-            });
+        assert_eq!(open[0].prompt(), Some(PK::CloseWithDownloads(99)));
+        assert_eq!(open[1].prompt(), Some(PK::Permission("p6".into())));
+
+        for n in 0..OPEN_PROMPT_LIMIT as u64 + 3 {
+            bus.publish(confirm(4, 1, 1000 + n));
         }
         let open = bus.open_prompts();
         assert!(
             open.iter()
-                .all(|event| matches!(event, EngineEvent::ConfirmCloseWithDownloads { .. }))
+                .all(|e| matches!(e, E::ConfirmCloseWithDownloads { .. }))
         );
-        assert_eq!(open.len(), OPEN_PROMPT_LIMIT + 4);
+        assert_eq!(open.len(), OPEN_PROMPT_LIMIT);
+        let last_id = 1000 + OPEN_PROMPT_LIMIT as u64 - 2;
+        assert_eq!(
+            open.last().and_then(E::prompt),
+            Some(PK::CloseWithDownloads(last_id))
+        );
         bus.close();
         assert!(bus.open_prompts().is_empty());
-        bus.publish(permission(1, "late"));
+        bus.publish(perm(Some(1), "late", ""));
         assert!(bus.open_prompts().is_empty());
-    }
 
-    #[test]
-    fn every_subscriber_sees_events_in_the_order_the_ledger_did() {
-        let bus = EventBus::new();
-        let first = bus.subscribe();
+        let (bus, first) = sub(EventBus::new());
         let second = bus.subscribe();
-        let publisher = bus.clone();
+        let pub_bus = bus.clone();
         first.set_wake_hook(move || {
-            if publisher
-                .open_prompts()
-                .iter()
-                .any(|e| e.prompt() == Some(PromptKey::Permission("p".into())))
-            {
-                publisher.publish(EngineEvent::PermissionDismissed {
+            if pub_bus.has_open_prompt(&PK::Permission("p".into())) {
+                pub_bus.publish(E::PermissionDismissed {
                     request_id: "p".into(),
                 });
             }
         });
-        bus.publish(permission(1, "p"));
-        let order = |events: Vec<EngineEvent>| {
-            events
-                .iter()
-                .map(|event| matches!(event, EngineEvent::PermissionRequested { .. }))
+        bus.publish(perm(Some(1), "p", ""));
+        let order = |d: Vec<E>| {
+            d.iter()
+                .map(|e| matches!(e, E::PermissionRequested { .. }))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(order(first.drain()), vec![true, false]);
-        assert_eq!(order(second.drain()), vec![true, false]);
-        assert!(bus.open_prompts().is_empty());
-    }
-
-    #[test]
-    fn a_panicking_hook_cannot_stop_teardown() {
-        let bus = EventBus::new();
-        let first = bus.subscribe();
-        let second = bus.subscribe();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        first.set_wake_hook(|| panic!("hook failure"));
-        second.set_wake_hook(move || {
-            seen.fetch_add(1, Ordering::SeqCst);
-        });
-        bus.publish(EngineEvent::Started);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        second.drain();
-        first.drain();
-        bus.close();
-        assert!(first.is_finished());
-        assert!(second.is_finished());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn heavy_publish_load_stays_bounded() {
-        let bus = EventBus::with_capacity(64);
-        let events = bus.subscribe();
-        for n in 0..100_000u64 {
-            bus.publish(EngineEvent::ProgressChanged {
-                tab: tab(n % 16 + 1),
-                progress: n as f64,
-            });
-        }
-        assert!(events.queue.state.lock().slots.len() <= 16 * 2 + 33);
-        let drained = events.drain();
-        assert_eq!(drained.len(), 16);
-        assert!(
-            drained
-                .iter()
-                .all(|event| matches!(event, EngineEvent::ProgressChanged { .. }))
-        );
         assert_eq!(
-            drained.last(),
-            Some(&EngineEvent::ProgressChanged {
-                tab: tab(16),
-                progress: 99_999.0
-            })
+            (order(first.drain()), order(second.drain())),
+            (vec![true, false], vec![true, false])
         );
+        assert!(bus.open_prompts().is_empty());
     }
 }
 

@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use ardia_engine::AutofillPrompt;
+use ardia_engine::{AutofillPrompt, AutofillPromptAction};
 use ardia_state::TabId;
-use ardia_state::actions::NewTab;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
@@ -940,22 +939,19 @@ impl AppCoordinator {
         };
         if row.id == MANAGE_ROW {
             self.webkit_close_autofill(tab);
-            let url = match target.kind {
-                Kind::Address => "ardia://settings/addresses",
-                Kind::Card => "ardia://settings/payments",
-            };
             let state = self.store().snapshot();
             if let Some(listed) = state.tab(tab.as_str()) {
-                self.dispatch_quietly(ardia_state::Action::NewTab {
-                    window: listed.window_id.clone(),
-                    tab: NewTab {
-                        url: Some(url.into()),
-                        profile: Some(listed.profile_id.clone()),
-                        opener: Some(tab.clone()),
-                        background: false,
-                        ..NewTab::default()
-                    },
-                });
+                let destination = match target.kind {
+                    Kind::Address => ardia_ui::settings::SettingsDestination::addresses(
+                        listed.profile_id.clone(),
+                    ),
+                    Kind::Card => {
+                        ardia_ui::settings::SettingsDestination::cards(listed.profile_id.clone())
+                    }
+                };
+                self.effect(crate::coordinator::ShellEffect::OpenSettings(Some(
+                    destination,
+                )));
             }
             return;
         }
@@ -1251,7 +1247,7 @@ impl AppCoordinator {
         &self,
         tab: &TabId,
         prompt_id: i64,
-        action: &str,
+        action: AutofillPromptAction,
     ) -> bool {
         if !crate::webkit::page::has(tab) {
             return false;
@@ -1264,7 +1260,7 @@ impl AppCoordinator {
             return true;
         };
         match action {
-            "accept" => {
+            AutofillPromptAction::Accept => {
                 with_book(|book| book.strikes.remove(&offer.strike_key));
                 let counted = if offer.kind == "card" {
                     "autofillCardSave"
@@ -1317,10 +1313,10 @@ impl AppCoordinator {
                     }
                 }
             }
-            "decline" => {
+            AutofillPromptAction::Decline => {
                 with_book(|book| *book.strikes.entry(offer.strike_key.clone()).or_default() += 1)
             }
-            _ => {}
+            AutofillPromptAction::Dismiss => {}
         }
         self.webkit_close_autofill_prompt(tab, prompt_id);
         self.webkit_show_next_offer(tab);

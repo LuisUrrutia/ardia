@@ -160,7 +160,7 @@ iPhone (iOS Simulator on the Mac, T3 device host mac)
        ssh mac 'cd <a checkout at the commit with node_modules and Pods> &&
          ARDIA_APK_DIR=/tmp/perfhc-ios ARDIA_SIM_CACHE=/tmp/perfhc-ios/.sim-native \
          apps/phone/scripts/build-sim-app perfhc-<sha9> --commit <sha>'
-     build-sim-app is docs/phone.md's xcodebuild line under scripts/agent/locked xcodebuild, with ARDIA_TEST_BUILD=YES
+     build-sim-app is apps/phone/ARCHITECTURE.md's xcodebuild line under scripts/agent/locked xcodebuild, with ARDIA_TEST_BUILD=YES
      and the bundle exported with EXPO_PUBLIC_ARDIA_LAB=true, so the app logs its PAGELAB frame probe.
   2. A simulator of your own: create one (xcrun simctl create PerfHillclimb-iPhone17Pro
      com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0, then boot it),
@@ -199,3 +199,5 @@ When the layout moves
   "Long Read" card); its swipes are coordinates in points for a 402 x 874 iPhone 17 Pro. When a redesign moves one,
   read the screen with agentos screen (or agent-device snapshot), change the value, and say so in the run's label:
   numbers taken with different input aren't compared.
+  The typing echo boxes (TYPING_BOXES: the address field and the suggestion rows, as shares of the frame) move the
+  same way; a typing part whose field box shows an echo for under half its keystrokes is flagged in summary.md.

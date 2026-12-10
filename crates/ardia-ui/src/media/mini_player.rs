@@ -16,6 +16,7 @@ use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::marquee::marquee;
 use crate::media::session::{MediaAction, Session, format_time, transport_icons};
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::theme_bridge::hsla;
@@ -412,7 +413,7 @@ pub fn time_bar(
 
 pub fn artwork(c: &Chrome, tab: &Tab, session: &Session) -> Option<Arc<gpui::Image>> {
     let url = session.now.artwork.as_deref()?;
-    c.host.favicon_image(&tab.profile_id, url)
+    c.host.media_artwork(&tab.profile_id, url)
 }
 
 fn art_fade(url: &str) -> f32 {
@@ -455,8 +456,12 @@ fn transport(
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let side = width.max(size + 4.0);
+    let selector = id.clone();
+    let optical_x = if name == "play.fill" { 1.0 } else { 0.0 };
     div()
         .id(gpui::SharedString::from(id))
+        .a11y_button(tip)
+        .debug_selector(move || selector)
         .absolute()
         .left(px(left - (side - width) / 2.0))
         .top(px(9.0))
@@ -477,14 +482,14 @@ fn transport(
             cx.stop_propagation();
             run(window, cx);
         })
-        .child(symbol(
+        .child(div().relative().left(px(optical_x)).child(symbol(
             c.host.as_ref(),
             name,
             size,
             side,
             SymbolWeight::Regular,
             tokens.label,
-        ))
+        )))
         .into_any_element()
 }
 
@@ -503,6 +508,7 @@ pub fn mini_player(
     let text_width = WIDTH - TEXT_X - CONTROLS_WIDTH - 8.0 - INSET;
     let controls_x = WIDTH - INSET - CONTROLS_WIDTH;
     let tracks = session.now.has_track_controls();
+    let call = session.now.is_call(c.host.media_access(&tab.id));
     let icons = transport_icons(&session.now);
     let title = if session.now.title.is_empty() {
         tab.display_title()
@@ -556,39 +562,64 @@ pub fn mini_player(
                             .color(tokens.secondary),
                     ),
             )
-            .child(transport(
-                c,
-                format!("{key}:back"),
-                controls_x,
-                16.0,
-                icons.back,
-                side_size,
-                icons.back_tip,
-                tokens,
-                act(MediaAction::Back),
-            ))
-            .child(transport(
-                c,
-                format!("{key}:play"),
-                controls_x + 32.0,
-                24.0,
-                if playing { "pause.fill" } else { "play.fill" },
-                24.0,
-                if playing { "Pause" } else { "Play" },
-                tokens,
-                act(MediaAction::Toggle),
-            ))
-            .child(transport(
-                c,
-                format!("{key}:ahead"),
-                controls_x + 72.0,
-                16.0,
-                icons.ahead,
-                side_size,
-                icons.ahead_tip,
-                tokens,
-                act(MediaAction::Ahead),
-            ))
+            .map(|this| {
+                if call {
+                    let host = Arc::clone(c.host);
+                    let call_tab = tab.clone();
+                    this.child(transport(
+                        c,
+                        format!("{key}:call-mute"),
+                        controls_x + 32.0,
+                        24.0,
+                        if muted(c, tab) {
+                            "speaker.slash.fill"
+                        } else {
+                            "speaker.wave.2.fill"
+                        },
+                        17.0,
+                        mute_title(c, tab),
+                        tokens,
+                        move |_, _| {
+                            ardia_telemetry::counts::count("media_card_call_mutes");
+                            toggle_mute(&host, &call_tab)
+                        },
+                    ))
+                } else {
+                    this.child(transport(
+                        c,
+                        format!("{key}:back"),
+                        controls_x,
+                        16.0,
+                        icons.back,
+                        side_size,
+                        icons.back_tip,
+                        tokens,
+                        act(MediaAction::Back),
+                    ))
+                    .child(transport(
+                        c,
+                        format!("{key}:play"),
+                        controls_x + 32.0,
+                        24.0,
+                        if playing { "pause.fill" } else { "play.fill" },
+                        24.0,
+                        if playing { "Pause" } else { "Play" },
+                        tokens,
+                        act(MediaAction::Toggle),
+                    ))
+                    .child(transport(
+                        c,
+                        format!("{key}:ahead"),
+                        controls_x + 72.0,
+                        16.0,
+                        icons.ahead,
+                        side_size,
+                        icons.ahead_tip,
+                        tokens,
+                        act(MediaAction::Ahead),
+                    ))
+                }
+            })
             .child(
                 div()
                     .absolute()
@@ -621,27 +652,31 @@ pub fn hover_player(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
         emit.send(crate::msg::Msg::SwitchToTab(id.clone()), window, cx);
     })?;
     Some(
-        div()
-            .w(px(WIDTH))
-            .h(px(HEIGHT))
-            .rounded(px(radius::panel()))
-            .bg(hsla(theme.roles.panel))
-            .shadow(vec![crate::primitives::controls::shadow(
-                Hsla::black().opacity(shadow_alpha),
-                6.,
-                32.,
-            )])
-            .relative()
-            .child(body)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(radius::panel()))
-                    .border(px(0.5))
-                    .border_color(hsla(theme.roles.panel_border)),
-            )
-            .into_any_element(),
+        if c.p.glass {
+            crate::primitives::glass::liquid_glass_shell(radius::panel(), c.p.glass_panel_tint)
+        } else {
+            div()
+                .rounded(px(radius::panel()))
+                .bg(hsla(theme.roles.panel))
+                .shadow(vec![crate::primitives::controls::shadow(
+                    Hsla::black().opacity(shadow_alpha),
+                    6.,
+                    32.,
+                )])
+                .relative()
+        }
+        .w(px(WIDTH))
+        .h(px(HEIGHT))
+        .child(body)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius::panel()))
+                .border(px(0.5))
+                .border_color(hsla(theme.roles.panel_border)),
+        )
+        .into_any_element(),
     )
 }
 
