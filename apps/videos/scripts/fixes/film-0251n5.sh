@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd)
-export FIXES_SCRATCH=${FIXES_SCRATCH:-$HOME/ardia-scratch/film-0251n5}
+export FIXES_SCRATCH=${FIXES_SCRATCH:-$HOME/ardia-scratch/video-fixes}
 export BEFORE_APP=${BEFORE_APP:-$FIXES_SCRATCH/before/Ardia.app}
 export AFTER_APP=${AFTER_APP:-$FIXES_SCRATCH/after/Ardia.app}
 node "$REPO/apps/videos/scripts/fixes/sessions-0251n5.mjs" "$FIXES_SCRATCH"
