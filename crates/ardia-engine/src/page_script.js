@@ -74,6 +74,7 @@
   let displaySeq = 0;
   let displayMediaShim = null;
   let nativeGetDisplayMedia = null;
+  let displayMediaAnswered = false;
   const controllerTracks = new WeakMap();
   const usedControllers = new WeakSet();
   let zoomLevelsShim = null;
@@ -155,7 +156,7 @@
       (policy && allowsFeature && !apply(allowsFeature, policy, ["display-capture"]));
     displayMediaShim = asNative(nativeGetDisplayMedia, (target, self, args) => {
       const constraints = args[0];
-      if (nativeRejects(self, constraints)) return apply(target, self, args);
+      if (!displayMediaAnswered || nativeRejects(self, constraints)) return apply(target, self, args);
       let controller;
       try {
         controller = constraints !== undefined && constraints !== null ? constraints.controller : undefined;
@@ -203,14 +204,18 @@
     };
   };
   installDisplayMedia();
+  const answerDisplayMedia = (picker) => {
+    displayMediaAnswered = !!picker;
+    if (displayMediaAnswered) installDisplayMedia();
+    else restoreDisplayMedia();
+  };
 
   const receive = (kind, json) => {
     const handler = handlers[kind];
     if (handler) guard(handler)(fromJSON(json));
   };
+  handlers.displayMediaPicker = (config) => answerDisplayMedia(config.displayMediaPicker);
   if (!web) {
-    const configureDisplayMedia = (config) => (config.displayMediaPicker ? installDisplayMedia() : restoreDisplayMedia());
-    handlers.config = configureDisplayMedia;
     send("displayMediaHello", {});
     return receive;
   }
@@ -2238,8 +2243,7 @@
       send("pipTrace", { event: "setActionHandler", action: "enterpictureinpicture", set: pipHandlerSet });
     if (blockAutoplay)
       noteAutoplayBlocked(pauseUnasked([...playingMedia, ...document.querySelectorAll("video, audio")], askedToPlay()));
-    if (config.displayMediaPicker) installDisplayMedia();
-    else restoreDisplayMedia();
+    answerDisplayMedia(config.displayMediaPicker);
     if (config.fieldTiming) setFieldTiming(true);
     if (typeof config.selectionPopover === "boolean" && handlers.selectionPopover) handlers.selectionPopover(config.selectionPopover);
     if (config.fieldProvider !== undefined) handlers.fieldProvider(config.fieldProvider);

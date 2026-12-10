@@ -145,12 +145,12 @@ impl AppCoordinator {
 
     fn share_page_message(&self, tab: &TabId, message: &PageMessage) {
         match message.kind.as_str() {
-            "displayMediaHello" => {
+            "hello" | "displayMediaHello" => {
                 self.ensure_page_picker();
                 self.call_frame(
                     tab,
                     &message.frame_id,
-                    "config",
+                    "displayMediaPicker",
                     json!({ "displayMediaPicker": true }).to_string(),
                 );
             }
