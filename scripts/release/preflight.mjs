@@ -15,6 +15,8 @@ network request (the published appcast):
   and its frontmatter reads; ARDIA_VERSION, ARDIA_BUILD and ARDIA_MIN_MACOS each
   have exactly one value in version.env and ARDIA_VERSION is <version>; the GPUI
   app's Info.plist template takes both from the build;
+  apps/browser/official-plugins-history.json has v<version>'s entry for each plugin
+  the pin's macOS artifact names (a candidate only notes a missing one);
   and tarball, and the committed .SRCINFO matches its PKGBUILD; the build number
   is above every build in the feed, stable and nightly.
 
@@ -42,6 +44,8 @@ const MODES = new Set(["release", "dry-run", "candidate"]);
 const FETCH_TIMEOUT_MS = 4_000;
 const PARSE_TIMEOUT_MS = 3_000;
 const MAX_FEED_BYTES = 8 * 1024 * 1024;
+const PIN_NAME = "apps/browser/official-plugins.json";
+const HISTORY_NAME = "apps/browser/official-plugins-history.json";
 
 export function channelOf(version) {
   if (/^\d+\.\d+\.\d+-nightly\.\d+$/.test(version)) return "nightly";
@@ -232,6 +236,27 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
   if (shortVersion !== "@VERSION@") fail(`the GPUI app's Info.plist has CFBundleShortVersionString ${shortVersion}, not @VERSION@`);
   if (bundleVersion !== "@BUILD@") fail(`the GPUI app's Info.plist has CFBundleVersion ${bundleVersion}, not @BUILD@`);
   if (shortVersion === "@VERSION@" && bundleVersion === "@BUILD@") pass("the GPUI app's Info.plist takes its version and build from the build");
+
+  const tag = `v${version}`;
+  let pin = null;
+  let history = null;
+  try {
+    pin = JSON.parse(readFileSync(join(root, PIN_NAME), "utf8"));
+    history = JSON.parse(readFileSync(join(root, HISTORY_NAME), "utf8"));
+  } catch (error) {
+    fail(`${PIN_NAME} or ${HISTORY_NAME} can't be read: ${error.message}`);
+  }
+  for (const plugin of pin?.plugins ?? []) {
+    const artifact = plugin.artifacts?.["macos-arm64"]?.sha256;
+    if (!artifact || !history) continue;
+    const entry = (history.plugins?.[plugin.name] ?? []).find((recorded) => recorded.release === tag);
+    let problem = null;
+    if (!entry) problem = `${HISTORY_NAME} has no ${tag} entry for ${plugin.name} ${plugin.version}: add { "release": "${tag}", "version": "${plugin.version}", "artifact": "${artifact}" } to plugins.${plugin.name} and commit it with the release`;
+    else if (entry.version !== plugin.version || entry.artifact !== artifact) problem = `${HISTORY_NAME}'s ${tag} entry for ${plugin.name} says ${entry.version} ${entry.artifact}, the pin is ${plugin.version} ${artifact}`;
+    if (!problem) pass(`${HISTORY_NAME} records ${tag}'s ${plugin.name} ${plugin.version}`);
+    else if (mode === "candidate") note(problem);
+    else fail(problem);
+  }
 
   let alreadyReleased = "none";
   const source = feed ?? process.env.APPCAST_BASE ?? DEFAULT_FEED;

@@ -11,6 +11,7 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/preflight.mjs");
 const VERSION_FILE = "version.env";
 const PLIST = "crates/ardia-app/resources/Info.plist";
+const CLI_SHA = "a".repeat(64);
 
 function feed(items) {
   const body = items
@@ -36,7 +37,7 @@ const LIVE = feed([
   ["1.2.3-nightly.1", 39, "nightly"],
 ]);
 
-function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0", notes = "---\ndate: 2026-11-22\nheadline: A test release.\n---\n\n- A fix.\n", plistVersion = "@VERSION@", plistBuild = "@BUILD@" } = {}) {
+function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0", notes = "---\ndate: 2026-11-22\nheadline: A test release.\n---\n\n- A fix.\n", plistVersion = "@VERSION@", plistBuild = "@BUILD@", recorded = [{ release: `v${version}`, version: "0.9.0", artifact: CLI_SHA }] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-preflight-"));
   const marketing = versions ?? [version];
   writeFileSync(
@@ -50,6 +51,9 @@ function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0"
   );
   mkdirSync(join(dir, "apps/site/src/content/release-notes"), { recursive: true });
   if (notes !== null) writeFileSync(join(dir, `apps/site/src/content/release-notes/${version}.md`), notes);
+  mkdirSync(join(dir, "apps/browser"), { recursive: true });
+  writeFileSync(join(dir, "apps/browser/official-plugins.json"), JSON.stringify({ plugins: [{ name: "cli", version: "0.9.0", artifacts: { "macos-arm64": { sha256: CLI_SHA } } }] }));
+  writeFileSync(join(dir, "apps/browser/official-plugins-history.json"), JSON.stringify({ version: 1, plugins: { cli: recorded } }));
   return dir;
 }
 
@@ -152,6 +156,19 @@ test("an Info.plist with a hard-coded version fails", async () => {
   const result = await run({ version: "1.2.3", root: fixture({ plistVersion: "1.2.3", plistBuild: "42" }), mode: "dry-run" });
   assert.match(result.fails.join("\n"), /CFBundleShortVersionString 1.2.3, not @VERSION@/);
   assert.match(result.fails.join("\n"), /CFBundleVersion 42, not @BUILD@/);
+});
+
+test("a release whose pinned official plugin has no history entry for its tag stops before the build, and a candidate only notes it", async () => {
+  const stale = { release: "v1.2.3", version: "0.8.0", artifact: "b".repeat(64) };
+  for (const mode of ["release", "dry-run"]) {
+    const missing = await run({ version: "1.2.3", root: fixture({ recorded: [{ ...stale, release: "v1.2.2" }] }), mode });
+    assert.match(missing.fails.join("\n"), /official-plugins-history\.json has no v1\.2\.3 entry for cli 0\.9\.0: add \{ "release": "v1\.2\.3", "version": "0\.9\.0", "artifact": "a{64}" \}/, mode);
+    const wrong = await run({ version: "1.2.3", root: fixture({ recorded: [stale] }), mode });
+    assert.match(wrong.fails.join("\n"), /v1\.2\.3 entry for cli says 0\.8\.0 b{64}, the pin is 0\.9\.0 a{64}/, mode);
+  }
+  const candidate = await run({ version: "1.2.3", root: fixture({ recorded: [] }), mode: "candidate" });
+  assert.deepEqual(candidate.fails, []);
+  assert.match(candidate.notes.join("\n"), /has no v1\.2\.3 entry for cli/);
 });
 
 test("an already released nightly that is still the newest build only warns in a dry run, and stops a real release", async () => {
