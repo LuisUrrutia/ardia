@@ -288,6 +288,16 @@ void SetWaylandNativeKeyboard(gfx::NativeWindow native, bool wanted) {
 #endif
 }
 
+void DetachWaylandNative(gfx::NativeWindow native) {
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+  const gfx::AcceleratedWidget widget = WidgetOfNative(native);
+  if (widget != gfx::kNullAcceleratedWidget) {
+    ui::ArdiaWaylandHostedSetKeyboard(widget, false);
+    ui::ArdiaWaylandHostedDetach(widget);
+  }
+#endif
+}
+
 bool WaylandPageAttachedTo(BrowserWindowInterface* browser, uint64_t parent) {
 #if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
   const std::optional<WaylandHostWindow> host = WaylandHostOf(parent);

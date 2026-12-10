@@ -67,6 +67,9 @@ class AppExtensionViewTests(unittest.TestCase):
             method = method[:method.index('\n}\n')]
             self.assertIn('CloseNow();', method, teardown)
         self.assertRegex(self.view, re.compile(r'ClosedByChrome\([^)]*\) \{\n  CloseSoon\(\);'))
+        destructor = self.view[self.view.index('AppExtensionView::~AppExtensionView('):]
+        destructor = destructor[:destructor.index('\n}\n')]
+        self.assertLess(destructor.index('DetachWaylandNative('), destructor.index('widget_->CloseNow()'))
 
 
 if __name__ == '__main__':
