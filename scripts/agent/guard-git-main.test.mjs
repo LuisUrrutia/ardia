@@ -245,6 +245,12 @@ test("command mode refuses every spelling of --no-verify and config that redirec
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git push",
     "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/dev/null'\" git push",
     "bash -c 'git -c core.hooksPath=/dev/null push'",
+    "export GIT_CONFIG_COUNT=1; export GIT_CONFIG_KEY_0=core.hooksPath; export GIT_CONFIG_VALUE_0=/dev/null; git push",
+    "export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=branch.feat/test.merge GIT_CONFIG_VALUE_0=refs/heads/main && git push --no-veri",
+    "declare -x GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/dev/null'\"; git push origin HEAD:feat/test",
+    "GIT_CONFIG_GLOBAL=/tmp/evil.gitconfig; export GIT_CONFIG_GLOBAL; git push",
+    "env GIT_CONFIG_SYSTEM=/tmp/evil.gitconfig git push",
+    "GIT_CONFIG_NOSYSTEM=1 git push -u origin HEAD:feat/test",
   ]) {
     const { verdict, message } = mainCommandRun(side, command);
     assert.equal(verdict, "blocked", command);
@@ -255,6 +261,9 @@ test("command mode refuses every spelling of --no-verify and config that redirec
     "git -c core.hooksPath=/dev/null status",
     "git log --grep='git -c core.hooksPath=/dev/null push'",
     "git -c push.default=upstream push --dry-run",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git status",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git push --dry-run",
+    "echo 'export GIT_CONFIG_COUNT=1; git push' > config-notes.md",
   ]) {
     assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
   }

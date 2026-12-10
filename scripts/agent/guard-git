@@ -1713,7 +1713,7 @@ ASSIGNING_COMMANDS = {"export", "env", "declare", "typeset", "readonly", "local"
 COMMAND_PREFIXES = {"do", "then", "else", "elif", "if", "while", "until", "time", "nohup", "exec", "command", "builtin", "!"}
 GIT_VALUE_OPTIONS = {"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--attr-source"}
 PUSH_CONFIG_PREFIXES = ("core.hookspath", "push.", "branch.", "remote.")
-GIT_CONFIG_ENVIRONMENT = re.compile(r"^GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+)$")
+GIT_CONFIG_ENVIRONMENT = re.compile(r"^GIT_CONFIG_\w*$")
 NO_VERIFY = "--no-verify"
 
 
@@ -1797,16 +1797,21 @@ def git_config_keys(program):
 
 
 def push_config_override(text):
-    for assignments, program in shell_commands(text):
-        if not program or os.path.basename(program[0]) != "git":
-            continue
-        keys, subcommand, args = git_config_keys(program)
-        if subcommand != "push" or any(arg in NO_EFFECT_PUSHES for arg in args):
-            continue
+    commands = list(shell_commands(text))
+    pushes = []
+    for _, program in commands:
+        if program and os.path.basename(program[0]) == "git":
+            keys, subcommand, args = git_config_keys(program)
+            if subcommand == "push" and not any(arg in NO_EFFECT_PUSHES for arg in args):
+                pushes.append(keys)
+    if not pushes:
+        return None
+    for assignments, _ in commands:
         for word in assignments:
             name = value_of(word).split("=", 1)[0]
             if GIT_CONFIG_ENVIRONMENT.match(name):
                 return name
+    for keys in pushes:
         for key in keys:
             if key.lower().startswith(PUSH_CONFIG_PREFIXES):
                 return key
