@@ -1038,6 +1038,39 @@ mod tests {
     }
 
     #[test]
+    fn rows_laid_out_for_a_captured_page_record_where_the_page_draws_them() {
+        let window = "captured-page";
+        let at = |y: f32| {
+            Bounds::new(
+                point(gpui::px(9.), gpui::px(y)),
+                gpui::size(gpui::px(200.), gpui::px(30.)),
+            )
+        };
+        let page = point(gpui::px(190.), gpui::px(86.));
+        let card = point(gpui::px(0.), gpui::px(12.));
+        PASSES.with(|passes| passes.borrow_mut().insert(window.to_owned(), 3));
+        let row = |name: &str| (window.to_owned(), TabId::from(name));
+        drawn_from(page, || {
+            observe(&row("captured"), "p", at(0.), false, false);
+            drawn_from(card, || observe(&row("nested"), "p", at(0.), false, false));
+        });
+        observe(&row("live"), "p", at(40.), false, false);
+        assert_eq!(row_top(window, &TabId::from("captured")), Some(86.));
+        assert_eq!(row_top(window, &TabId::from("nested")), Some(98.));
+        assert_eq!(
+            row_top(window, &TabId::from("live")),
+            Some(40.),
+            "rows laid out after the capture record their own bounds"
+        );
+        let lefts: Vec<f32> = row_frames(window)
+            .into_iter()
+            .filter(|(tab, ..)| tab == &TabId::from("captured"))
+            .map(|(_, _, left, _)| left)
+            .collect();
+        assert_eq!(lefts, vec![199.]);
+    }
+
+    #[test]
     fn opened_rows_and_a_list_change_landing_mid_slide_are_counted() {
         let sharing = crate::tests::sharing::on("list-motion-counts");
         let window = "list-motion-counts";
