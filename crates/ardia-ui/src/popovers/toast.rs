@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::msg::Msg;
 use crate::popovers::toast_motion::{self, IconMotion, Pose};
-use crate::primitives::a11y::Accessible;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::icons::{Icon, IconElement, symbol_icon};
 use crate::primitives::sheets::{
     TOAST_ICON, TOAST_ICON_BOX, chip_button, chip_button_focusable, toast_capsule,
@@ -1008,6 +1008,10 @@ fn toast_card(
                 )
             })
         })
+        .when_some(
+            hinted_keys(toast).map(|keys| format!("{} {keys}", toast.message)),
+            |card, label| card.a11y_raw(Role::Status, label),
+        )
         .when_some(opened, |card, tab| {
             let command = SharedString::from(format!("{NEW_TAB_ACTION}{tab}"));
             card.a11y_button(NEW_TAB_LABEL)

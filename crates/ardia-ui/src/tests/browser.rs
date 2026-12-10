@@ -569,6 +569,28 @@ fn a_new_tab_command_bar_that_replaces_the_copied_one_still_hints(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_shortcut_hint_reads_its_message_and_keys_to_assistive_tech(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    close_bar(&b, cx);
+    let keys = crate::keybindings::hint(&b.state(), "copyUrl").expect("Copy URL has a shortcut");
+    super::a11y_scenes::frames(&b, cx, 400);
+    let nodes = super::a11y_scenes::tree(cx, b.handle.into());
+    let hint = nodes
+        .iter()
+        .find(|node| node.label == format!("{COPY_URL_HINT} {keys}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the hint in the tree: {:?}",
+                nodes.iter().map(|n| &n.label).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(hint.role, gpui::accesskit::Role::Status);
+    assert!(!hint.presses, "the hint is not a button");
+}
+
+#[gpui::test]
 fn closing_the_bar_without_copying_shows_no_shortcut_hint(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.keys(cx, "cmd-l");
