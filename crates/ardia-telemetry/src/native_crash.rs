@@ -1400,6 +1400,17 @@ mod tests {
     }
 
     #[test]
+    fn a_note_with_no_appearance_writes_or_notices_sends_zero_not_missing() {
+        let report = browser_crash_with_note(
+            "ardia-layout-writes traffic=3 glass=40 effect=0 page=1 appearance=0 appearance_changes=0",
+        );
+        let (props, _) = properties(&report, 0);
+        let props = crate::sanitize::clean_properties(&props);
+        assert_eq!(props["crash_layout_writes_appearance"], 0);
+        assert_eq!(props["crash_appearance_changes"], 0);
+    }
+
+    #[test]
     fn a_note_from_before_the_appearance_counts_sends_them_as_missing() {
         let report =
             browser_crash_with_note("ardia-layout-writes traffic=3 glass=40 effect=0 page=1");
