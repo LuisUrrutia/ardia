@@ -881,12 +881,14 @@ fn copied_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) ->
 
 fn idea_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) -> Vec<AnyElement> {
     let frame = toast_motion::idea_frame(age);
-    let glyph =
-        symbol_icon(symbol, fallback, TOAST_ICON, color).in_pieces(Rc::new(move |placed| {
-            toast_motion::idea_pieces(placed, frame)
-        }));
     vec![
-        layer(glyph),
+        toast_glyph(symbol_icon(symbol, fallback, TOAST_ICON, color))
+            .absolute()
+            .left_0()
+            .top_0()
+            .opacity(frame.opacity())
+            .scale(frame.scale())
+            .into_any_element(),
         burst(move |window, drawn| toast_motion::paint_idea_rays(window, drawn, age, color)),
     ]
 }

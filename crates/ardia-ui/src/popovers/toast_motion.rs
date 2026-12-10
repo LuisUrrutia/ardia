@@ -416,13 +416,6 @@ pub fn new_tab_pieces(placed: &PlacedGlyph, frame: NewTabFrame) -> Vec<GlyphPiec
     pieces
 }
 
-pub fn idea_pieces(placed: &PlacedGlyph, frame: IdeaFrame) -> Vec<GlyphPiece> {
-    if frame.bulb <= 0.0 {
-        return Vec::new();
-    }
-    vec![piece(glyph_area(placed), frame.opacity(), frame.scale())]
-}
-
 pub fn sweep_column(edge_device_px: f32) -> (f32, f32) {
     let column = edge_device_px.floor();
     (column, edge_device_px - column)
