@@ -130,10 +130,10 @@ pub fn cookie_fingerprint(cookie: &PageCookie) -> String {
     format!("{}|{expiry}", fingerprint_of(&cookie.value))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SourceWins {
     pub(super) one_side_missing: bool,
-    pub(super) both_present: bool,
+    pub(super) both_present_within: Vec<String>,
 }
 
 impl SourceWins {
@@ -141,15 +141,14 @@ impl SourceWins {
     pub(super) fn when_one_side_missing(wins: bool) -> Self {
         Self {
             one_side_missing: wins,
-            both_present: false,
+            both_present_within: Vec::new(),
         }
     }
 
-    fn decides(self, source: Option<&PageCookie>, dest: Option<&PageCookie>) -> bool {
-        if source.is_some() && dest.is_some() {
-            self.both_present
-        } else {
-            self.one_side_missing
+    fn decides(&self, source: Option<&PageCookie>, dest: Option<&PageCookie>) -> bool {
+        match (source, dest) {
+            (Some(source), Some(_)) => covered_by(&source.domain, &self.both_present_within),
+            _ => self.one_side_missing,
         }
     }
 }
@@ -161,10 +160,21 @@ pub(super) enum CarryCause {
 }
 
 impl CarryCause {
-    fn source_wins(self, newer: bool, to: PageEngine, open_in_dest: bool) -> SourceWins {
+    fn source_wins(
+        self,
+        newer: bool,
+        to: PageEngine,
+        open_in_dest: bool,
+        site: &str,
+    ) -> SourceWins {
+        let moving_in = self == Self::PageMove && to == PageEngine::Webkit && !open_in_dest;
         SourceWins {
             one_side_missing: newer,
-            both_present: self == Self::PageMove && to == PageEngine::Webkit && !open_in_dest,
+            both_present_within: if moving_in {
+                vec![bare_domain(site)]
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -2889,7 +2899,7 @@ impl AppCoordinator {
         let open_source = self.open_in(profile, site, from);
         let open_dest = self.open_in(profile, site, to);
         let wins = source_is_newer(Some(&entry), to, open_source, open_dest);
-        let source_wins = cause.source_wins(wins, to, open_dest);
+        let source_wins = cause.source_wins(wins, to, open_dest, site);
         let current_origins = self.webkit_origins_with_checked_data(profile);
         super::site_sync::retain_unchanged_grants(&mut webkit_origins.cookies, &current_origins);
         super::site_sync::retain_unchanged_grants(&mut webkit_origins.storage, &current_origins);
@@ -2921,7 +2931,7 @@ impl AppCoordinator {
             dest_cookies,
             &cookie_base,
             now_seconds,
-            source_wins,
+            source_wins.clone(),
             to,
             |key| {
                 let domain = domain_of_key(key);
@@ -2931,7 +2941,7 @@ impl AppCoordinator {
                         .any(|host| cookie_reaches_host(domain, host))
             },
         );
-        if source_wins.both_present {
+        if !source_wins.both_present_within.is_empty() {
             note_moved_page_values(&cookies, dest_cookies, &cookie_base, now_seconds);
         }
         let mut conflicts = cookies.conflicts;
@@ -5621,7 +5631,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_page_moving_into_webkit_with_no_webkit_copy_open_replaces_a_value_both_jars_hold() {
+    fn only_a_page_moving_into_webkit_with_no_webkit_copy_open_replaces_its_own_site_values() {
         use CarryCause::{PageMove, Sync};
         for (cause, to, open_in_dest, replaces) in [
             (PageMove, Webkit, false, true),
@@ -5631,13 +5641,45 @@ mod tests {
             (Sync, Chromium, false, false),
         ] {
             for newer in [false, true] {
-                let wins = cause.source_wins(newer, to, open_in_dest);
+                let wins = cause.source_wins(newer, to, open_in_dest, "app.test");
+                let within = if replaces {
+                    vec!["app.test".to_owned()]
+                } else {
+                    vec![]
+                };
                 assert_eq!(
-                    wins.both_present, replaces,
+                    wins.both_present_within, within,
                     "{cause:?} {to:?} {open_in_dest}"
                 );
                 assert_eq!(wins.one_side_missing, newer);
             }
+        }
+
+        let wins = PageMove.source_wins(false, Webkit, false, "app.test");
+        let on = |d: &str, v: &str| domain_cookie(d, "sid", v);
+        for (domain, carried) in [
+            ("app.test", true),
+            (".app.test", true),
+            ("www.app.test", true),
+            ("accounts.hop.test", false),
+            (".hop.test", false),
+        ] {
+            let (chromium, webkit) = (on(domain, "signed-in"), on(domain, "signed-out"));
+            let m = merge_site_cookies(
+                from_ref(&chromium),
+                from_ref(&webkit),
+                &Base::new(),
+                now_ms() / 1000.0,
+                wins.clone(),
+                Webkit,
+                |_| false,
+            );
+            let put = if carried {
+                vec![(cookie_key(&chromium), chromium)]
+            } else {
+                vec![]
+            };
+            assert_eq!((m.put, m.conflicts), (put, 1), "{domain}");
         }
     }
 
