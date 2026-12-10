@@ -41,9 +41,8 @@ fi
 [ -s "$dmg" ] || { echo "nightly-gate: no DMG to gate" >&2; exit 10; }
 dmg_sha="$(shasum -a 256 "$dmg" | awk '{ print $1 }')"
 if [ -z "$previous" ]; then
-  previous="$(gh api --paginate "repos/ardia-browser/ardia/releases?per_page=100" --jq ".[] | select((.draft | not) and (.tag_name | test(\"-nightly\\\\.\")) and .tag_name != \"v$version\") | .tag_name" | awk 'NR == 1')" ||
-    { echo "nightly-gate: couldn't list the published nightlies" >&2; exit 10; }
-  previous="${previous#v}"
+  previous="$(GH_TOKEN="${GH_TOKEN:-$(gh auth token 2>/dev/null)}" node "$root/scripts/benchmarks/desktop/quick-gate-previous.mjs" "$version")" ||
+    { echo "nightly-gate: couldn't list the published nightlies (above)" >&2; exit 10; }
   [ -n "$previous" ] || { echo "nightly-gate: no published nightly other than $version to compare with" >&2; exit 10; }
 fi
 prev_id="${previous//[^A-Za-z0-9._-]/_}"
