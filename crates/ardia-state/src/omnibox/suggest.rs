@@ -726,10 +726,13 @@ fn saved_without_anchor<'i>(index: &'i SuggestionIndex, c: &Candidate) -> Option
         return None;
     }
     let plain = with_root_slash(&c.url[..c.url.find('#')?]);
-    index
-        .visits_at
-        .get(&plain)
-        .or_else(|| index.marks_at.get(&plain))
+    let other_slash = match plain.strip_suffix('/') {
+        Some(bare) => bare.to_owned(),
+        None => format!("{plain}/"),
+    };
+    [plain, other_slash]
+        .iter()
+        .find_map(|at| index.visits_at.get(at).or_else(|| index.marks_at.get(at)))
 }
 
 fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
@@ -2113,6 +2116,22 @@ mod tests {
             vec![],
         );
         assert_eq!(unsaved.completion, "pine/");
+
+        let mut slashed = saved("https://example.com/alpha#overview", "Alpha overview", None);
+        slashed.visits = 100;
+        let slashed = suggest_from(
+            "example.com/al",
+            vec![
+                slashed,
+                saved("https://example.com/alpine/team", "Team", None),
+            ],
+            vec![saved("https://example.com/alpha/", "Alpha", None)],
+        );
+        assert_eq!(slashed.completion, "pha");
+        assert_eq!(
+            page(&slashed.items[0]),
+            ("https://example.com/alpha/", "Alpha", None, true, false)
+        );
     }
 
     #[test]
