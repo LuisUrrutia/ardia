@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "ardia/linux/ac_linux_popup_geometry.h"
+#include "ardia/linux/ac_linux_wayland_host.h"
 #include "base/functional/bind.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/extensions/extension_view_host.h"
@@ -103,6 +104,9 @@ AppExtensionView::~AppExtensionView() {
     web_view_ = nullptr;
   }
   if (widget_) {
+    if (IsRunningOnWayland()) {
+      DetachWaylandNative(widget_->GetNativeWindow());
+    }
     widget_->CloseNow();
     widget_.reset();
   }

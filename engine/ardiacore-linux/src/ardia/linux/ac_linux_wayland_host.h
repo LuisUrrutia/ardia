@@ -57,6 +57,7 @@ bool PlaceWaylandNative(gfx::NativeWindow native,
                         double scale,
                         uint64_t seq);
 void SetWaylandNativeKeyboard(gfx::NativeWindow native, bool wanted);
+void DetachWaylandNative(gfx::NativeWindow native);
 void HideWaylandPage(BrowserWindowInterface* browser, bool detach);
 void SetWaylandPageKeyboard(BrowserWindowInterface* browser, bool wanted);
 bool WaylandPageHasKeyboard(BrowserWindowInterface* browser);
