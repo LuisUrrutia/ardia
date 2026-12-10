@@ -42,10 +42,15 @@ test("a framework from the bundle loaded before main() fails, weak or not, unles
   assert.deepEqual(premainVerdict(parseLoadCommands(SYSTEM + load("LC_LOAD_DYLIB", "/opt/homebrew/lib/libfoo.dylib"))).unexpected.length, 1);
 });
 
-test("the Swift runtime through @rpath is the OS's only while every rpath is in the OS", () => {
-  const bundled = SYSTEM + command("LC_RPATH", "path", "@executable_path/../Frameworks");
-  assert.deepEqual(premainVerdict(parseLoadCommands(bundled)).unexpected, [{ command: "LC_LOAD_DYLIB", name: "@rpath/libswift_Concurrency.dylib" }]);
-  assert.deepEqual(premainVerdict(parseLoadCommands(load("LC_LOAD_DYLIB", "@rpath/libswift_Concurrency.dylib"))).unexpected.length, 1);
+test("the Swift runtime through @rpath is the OS's while the first rpath dyld tries is in the OS", () => {
+  const swift = load("LC_LOAD_DYLIB", "@rpath/libswift_Concurrency.dylib");
+  const bundleRpath = command("LC_RPATH", "path", "@executable_path/../Frameworks");
+  const afterWeakLoadDropped = premainVerdict(parseLoadCommands(SYSTEM + bundleRpath));
+  assert.deepEqual(afterWeakLoadDropped.unexpected, []);
+  assert.deepEqual(afterWeakLoadDropped.unused, ["chromium-framework-weak"]);
+  const bundleFirst = premainVerdict(parseLoadCommands(swift + bundleRpath + command("LC_RPATH", "path", "/usr/lib/swift")));
+  assert.deepEqual(bundleFirst.unexpected, [{ command: "LC_LOAD_DYLIB", name: "@rpath/libswift_Concurrency.dylib" }]);
+  assert.deepEqual(premainVerdict(parseLoadCommands(swift)).unexpected.length, 1);
 });
 
 test("each architecture of a universal binary is read, and a load named twice counts once", () => {

@@ -22,7 +22,7 @@ export const PREMAIN_ALLOWED = [
     id: "swift-runtime",
     name: /^@rpath\/libswift_[A-Za-z]+\.dylib$/,
     systemRpathOnly: true,
-    why: "the Swift runtime of the translation shim, found through LC_RPATH /usr/lib/swift, which is in the OS",
+    why: "the Swift runtime of the translation shim; dyld tries LC_RPATHs in order and the first, /usr/lib/swift, is the OS's",
   },
   {
     id: "chromium-framework-weak",
@@ -53,7 +53,7 @@ export function parseLoadCommands(otool) {
 const isSystem = (path) => SYSTEM_PREFIXES.some((prefix) => path.startsWith(prefix));
 
 export function premainVerdict({ loads, rpaths }, allowed = PREMAIN_ALLOWED) {
-  const systemRpaths = rpaths.length > 0 && rpaths.every(isSystem);
+  const systemRpathFirst = rpaths.length > 0 && isSystem(rpaths[0]);
   const used = new Set();
   const unexpected = [];
   const seen = new Set();
@@ -62,7 +62,7 @@ export function premainVerdict({ loads, rpaths }, allowed = PREMAIN_ALLOWED) {
     if (seen.has(key)) continue;
     seen.add(key);
     if (isSystem(load.name)) continue;
-    const entry = allowed.find((a) => a.name.test(load.name) && (!a.commands || a.commands.includes(load.command)) && (!a.systemRpathOnly || systemRpaths));
+    const entry = allowed.find((a) => a.name.test(load.name) && (!a.commands || a.commands.includes(load.command)) && (!a.systemRpathOnly || systemRpathFirst));
     if (entry) used.add(entry.id);
     else unexpected.push(load);
   }
