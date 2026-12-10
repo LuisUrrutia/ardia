@@ -160,37 +160,57 @@ const alive = (pid) => {
   }
 };
 
+const LOCKED_STUB = `#!/bin/bash
+while [ "$1" != -- ]; do shift; done
+shift
+"$@" &
+child=$!
+trap 'kill -INT "$child"; wait "$child"; exit 130' INT
+trap 'kill -TERM "$child"; wait "$child"; exit 143' TERM
+wait "$child"
+`;
+
 test("INT or TERM from the lock stops the running round's whole group, sweeps its app instances and only then exits", macOnly, async () => {
   for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
     const scratch = mkdtempSync("/tmp/qgs-");
+    let gate;
+    let bench;
     try {
       const repo = join(scratch, "repo");
       const script = join(repo, "scripts/benchmarks/desktop/quick-gate.sh");
       mkdirSync(dirname(script), { recursive: true });
       copyFileSync(join(here, "quick-gate.sh"), script);
       executable(join(repo, "scripts/agent/unregister-builds"), "#!/bin/sh\nexit 0\n");
+      executable(join(repo, "scripts/agent/locked"), LOCKED_STUB);
       execFileSync("git", ["init", "-q", repo]);
       executable(join(scratch, "bin", "node"), BENCH_STUB);
       const candidate = fakeApp(join(scratch, "candidate"), "0.2.51-nightly.2");
       const control = fakeApp(join(scratch, "control"), "0.2.51-nightly.1");
       const sweeps = join(scratch, "sweeps");
       const roundPid = join(scratch, "round.pid");
-      const gate = spawn("bash", [script, candidate, "--control", control, "--out", join(scratch, "o")], {
-        env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, QUICK_GATE_LOCKED: "1", QG_ARGS: join(scratch, "bench-args"), QG_BENCH_STATUS: "0", QG_SWEEPS: sweeps, QG_ROUND_PID: roundPid },
+      gate = spawn("bash", [script, candidate, "--control", control, "--out", join(scratch, "o")], {
+        detached: true,
+        env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, QG_ARGS: join(scratch, "bench-args"), QG_BENCH_STATUS: "0", QG_SWEEPS: sweeps, QG_ROUND_PID: roundPid },
       });
       let stderr = "";
       gate.stderr.on("data", (d) => (stderr += d));
       const exited = new Promise((resolve) => gate.on("exit", (status) => resolve(status)));
       for (let i = 0; i < 200 && !existsSync(roundPid); i++) await new Promise((r) => setTimeout(r, 100));
       assert.ok(existsSync(roundPid), `${signal}: round 1 never started: ${stderr}`);
-      const bench = Number(readFileSync(roundPid, "utf8").trim());
+      bench = Number(readFileSync(roundPid, "utf8").trim());
       assert.ok(alive(bench), `${signal}: the bench isn't running`);
       gate.kill(signal);
-      assert.equal(await exited, code, `${signal}: ${stderr}`);
+      const status = await Promise.race([exited, new Promise((r) => setTimeout(() => r("still running 10 s after the signal"), 10_000).unref())]);
+      assert.equal(status, code, `${signal}: ${stderr}`);
       assert.ok(!alive(bench), `${signal}: the bench (pid ${bench}) still runs after the gate exited`);
       assert.match(stderr, new RegExp(`stopped by ${signal}; the bench and its app instances are gone`));
       assert.equal(readFileSync(sweeps, "utf8"), `${join(dirname(script), "bench-sweep.mjs")} stop --under ${join(realpathSync(scratch), "o")}\n`);
     } finally {
+      for (const leftover of [-gate?.pid, bench].filter(Boolean)) {
+        try {
+          process.kill(leftover, "SIGKILL");
+        } catch {}
+      }
       rmSync(scratch, { recursive: true, force: true });
     }
   }
