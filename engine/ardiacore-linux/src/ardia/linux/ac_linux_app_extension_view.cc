@@ -116,6 +116,8 @@ void AppExtensionView::BuildWidget(const char* wayland_app_id) {
       [](views::Widget* widget) -> std::unique_ptr<views::FrameView> {
         return std::make_unique<views::NativeFrameView>(widget);
       }));
+  web_view_ = delegate_->SetContentsView(
+      std::make_unique<views::WebView>(host_->browser_context()));
   widget_ = std::make_unique<views::Widget>();
   views::Widget::InitParams params(
       views::Widget::InitParams::CLIENT_OWNS_WIDGET,
@@ -131,8 +133,6 @@ void AppExtensionView::BuildWidget(const char* wayland_app_id) {
     params.wayland_app_id = wayland_app_id;
   }
   widget_->Init(std::move(params));
-  web_view_ = widget_->SetContentsView(
-      std::make_unique<views::WebView>(host_->browser_context()));
   web_view_->SetWebContents(contents());
 }
 
