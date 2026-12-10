@@ -388,8 +388,8 @@ def typing_echo(inputs, times, field, rows, end):
         start = event["rec_s"]
         following = inputs[index + 1] if index + 1 < len(inputs) else None
         limit = following.get("request_s", following["rec_s"]) if following else end
-        echo = next((at for at, count in zip(times, field) if start <= at < limit and count >= TYPING_FIELD_POINTS), None)
-        listed = next((at for at, count in zip(times, rows) if start <= at < limit and count >= TYPING_ROWS_POINTS), None)
+        echo = next((at for at, count in zip(times, field) if start <= at <= limit and (following is None or at < limit) and count >= TYPING_FIELD_POINTS), None)
+        listed = next((at for at, count in zip(times, rows) if start <= at <= limit and (following is None or at < limit) and count >= TYPING_ROWS_POINTS), None)
         found.append({"at_s": round(start, 3), "echo_ms": round((echo - start) * 1000) if echo is not None else None,
                       "suggestions_ms": round((listed - start) * 1000) if listed is not None else None})
     echoes = sorted(entry["echo_ms"] for entry in found if entry["echo_ms"] is not None)
@@ -1734,7 +1734,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 15
+ANALYSIS_VERSION = 16
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
@@ -2154,11 +2154,14 @@ def build_bundle(platform, label):
             earlier = next((e for e in analysed.get(name, []) if e.get("part") == part.get("part") and part.get("capture_id") and e.get("capture_id") == part.get("capture_id")), None)
             frames_dir = out / "frames" / name / part["part"]
             cached = (earlier or {}).get("recording_analysis") or {}
+            typing_expected = platform in TYPING_BOXES and any(entry["kind"].startswith("keystroke")
+                                                                    for entry in (cached.get("inputs") or []) + (part.get("inputs_epoch") or []))
             stills = len(list(frames_dir.glob("*.jpg"))) if frames_dir.is_dir() else -1
             telemetry = (out / part["recording"]).with_name(f"{Path(part['recording']).stem}.gesture-telemetry.json")
             if (cached.get("analysis_version") == ANALYSIS_VERSION and cached.get("capture_id") == part.get("capture_id") and cached.get("frames_extracted") == stills
                     and cached.get("gesture_telemetry_sha1") == file_sha1(telemetry) and not str(cached.get("gesture_telemetry_sha1")).startswith("unreadable")
-                    and "error" not in cached):
+                    and "error" not in cached and "error" not in (cached.get("typing_echo") or {})
+                    and (not typing_expected or cached.get("typing_echo"))):
                 part["recording_analysis"] = cached
                 part["clock"] = earlier.get("clock")
                 part["frames"] = earlier.get("frames")
