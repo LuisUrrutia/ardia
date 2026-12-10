@@ -1870,6 +1870,7 @@ struct CarryWrite {
     cookies: Merged<PageCookie>,
     storage_merges: Vec<(String, Base, Merged<String>)>,
     conflicts: u64,
+    moved_page_values: u64,
     writing: bool,
     present: Vec<PageCookie>,
     still: Option<StillWanted>,
@@ -2941,9 +2942,11 @@ impl AppCoordinator {
                         .any(|host| cookie_reaches_host(domain, host))
             },
         );
-        if !source_wins.both_present_within.is_empty() {
-            note_moved_page_values(&cookies, dest_cookies, &cookie_base, now_seconds);
-        }
+        let moved_page_values = if source_wins.both_present_within.is_empty() {
+            0
+        } else {
+            moved_page_values(&cookies, dest_cookies, &cookie_base, now_seconds)
+        };
         let mut conflicts = cookies.conflicts;
         let mut held = cookies.held;
         let mut storage: BTreeMap<String, StorageChange> = BTreeMap::new();
@@ -3027,6 +3030,7 @@ impl AppCoordinator {
             cookies,
             storage_merges,
             conflicts,
+            moved_page_values,
             writing,
             present: chromium.cookies.clone(),
             still: Some(wanted),
@@ -3109,6 +3113,7 @@ impl AppCoordinator {
             cookies,
             storage_merges,
             conflicts,
+            moved_page_values,
             writing,
             still,
             write,
@@ -3164,6 +3169,9 @@ impl AppCoordinator {
         }
         if write.expired.get() || !binding.store_is_current(&self) {
             return carry;
+        }
+        if cookies_landed && moved_page_values > 0 {
+            ardia_telemetry::counts::add("site_data_moved_page_values_carried", moved_page_values);
         }
         if to == PageEngine::Chromium {
             telemetry::note_site_data_chromium_writes(SiteDataChromiumWrites {
@@ -3345,24 +3353,21 @@ struct CarryRoute {
     cause: CarryCause,
 }
 
-fn note_moved_page_values(
+fn moved_page_values(
     cookies: &Merged<PageCookie>,
     dest: &[PageCookie],
     base: &Base,
     now_seconds: f64,
-) {
+) -> u64 {
     let dest = cookie_map(dest, now_seconds);
-    let replaced = cookies
+    cookies
         .put
         .iter()
         .filter(|(key, _)| {
             dest.get(key)
                 .is_some_and(|d| base.get(key) != Some(&cookie_fingerprint(d)))
         })
-        .count() as u64;
-    if replaced > 0 {
-        ardia_telemetry::counts::add("site_data_moved_page_values_carried", replaced);
-    }
+        .count() as u64
 }
 
 fn finish_sign_in_carry(
@@ -3843,6 +3848,7 @@ mod tests {
                 cookies,
                 storage_merges: vec![],
                 conflicts: 0,
+                moved_page_values: 0,
                 writing: true,
                 present,
                 still,
@@ -5592,6 +5598,9 @@ mod tests {
 
     #[test]
     fn moving_a_signed_in_page_to_webkit_replaces_the_signed_out_copy_webkit_kept() {
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let take = || ardia_telemetry::counts::take(consent_now().as_ref());
+        let _ = take();
         let h = Harness::new("move-sign-in-over-webkit-copy");
         let (session, secure) = signed_out_webkit_copy();
         h.set_cookies(vec![session.clone(), secure]);
@@ -5599,8 +5608,15 @@ mod tests {
         let move_page = h
             .app
             .carry_sign_in(&h.tab, "https://app.test", Webkit, None);
-        let carried = block_on(move_page);
+        let carried = block_on(ardia_telemetry::counts::counting_in(
+            consent_now(),
+            move_page,
+        ));
         assert_eq!(carried, 2);
+        assert_eq!(
+            take()["site_data_moved_page_values_carried"].as_u64(),
+            Some(1)
+        );
         let values: BTreeMap<String, String> = sent
             .borrow()
             .iter()
