@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("hillclimb", HERE / "hillclimb.py")
@@ -688,6 +689,26 @@ class WindowRefusals(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not your turn"):
             self.phone.stop_recording(handle, self.folder / "main.mp4")
         self.assertIsNotNone(handle[0].poll())
+
+    def test_a_refused_teardown_survives_local_wait_failures(self):
+        for problem in (subprocess.TimeoutExpired("screenrecord", 15), OSError("wait failed")):
+            with self.subTest(problem=type(problem).__name__):
+                handle = self.phone.start_recording("idle-baseline-main")
+                process = handle[0]
+                os.environ["STUB_REFUSE"] = "pkill"
+                try:
+                    with patch.object(process, "wait", side_effect=problem) as wait, patch.object(process, "kill", wraps=process.kill) as kill:
+                        with self.assertRaisesRegex(SystemExit, "not your turn") as refusal:
+                            self.phone.stop_recording(handle, self.folder / "main.mp4")
+                        self.assertEqual(refusal.exception.code, self.phone.refusal)
+                        kill.assert_called_once_with()
+                        wait.assert_called_once_with(timeout=15)
+                    self.assertIsNotNone(process.wait(timeout=5))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+                    process.stderr.close()
 
     def test_a_refusal_in_the_frame_poller_stops_the_window(self):
         os.environ["STUB_REFUSE"] = "framestats"
