@@ -161,6 +161,7 @@ test("publish.sh refuses a tag that official-plugins-history.json has no entry f
   assert.notEqual(result.status, 0);
   assert.match(result.err, /no v0\.2\.52-nightly\.1 entry matching the pin[\s\S]*cli \S+: add \{ "release": "v0\.2\.52-nightly\.1", "version": "\S+", "artifact": "[0-9a-f]{64}" \} to plugins\.cli/);
   assert.deepEqual(result.commands, []);
+  assert.equal(result.gh, "");
 });
 
 test("the first Intel nightly starts appcast-x86_64.xml and joins the Apple Silicon release, without touching its assets", (t) => {

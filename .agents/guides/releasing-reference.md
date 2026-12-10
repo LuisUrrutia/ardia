@@ -211,7 +211,7 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 2. Write `apps/site/src/content/release-notes/<version>.md` from `git log v<previous>..HEAD` (`apps/site/src/content/release-notes/README.md`)
    and check it on the site: `pnpm -C apps/site build && pnpm -C apps/site preview`, then
    `http://localhost:4321/release-notes#<version>`.
-3. Commit both ("Release <version>" or "Nightly <version>"), push, and dispatch the Release workflow ("CI releases"
+3. Commit both, with the `v<version>` entry in `apps/browser/official-plugins-history.json` for each pinned official plugin ("Release <version>" or "Nightly <version>"), push, and dispatch the Release workflow ("CI releases"
    below), which runs the rest. Or run it here: `scripts/release.sh <version>` (a `-nightly.<n>`
    version is a nightly). It starts with `scripts/release/preflight.mjs <version>` (about a second, one request for the
    published appcast, which release.sh then builds the new feed on): it stops if the version fits no channel, the notes
@@ -427,7 +427,8 @@ the engine if `engine/` changed (below).
   above every other build in the merged feed, and a stable whose version isn't above the
   latest stable release, so a stale build never moves `latest` backward (locally too). It also refuses a `v<version>` that
   `apps/browser/official-plugins-history.json` has no matching entry for, for each official plugin the pin's macOS artifact
-  names (`official-plugins.py release-check`, which prints the line to commit). Local and CI publishes share one
+  names (`official-plugins.py release-check`, which prints the line to commit; CI's preflight job runs it before the build,
+  so the publish jobs skip it with `PUBLISH_HISTORY_CHECKED=1`). Local and CI publishes share one
   lock, the branch `release-lock` (created atomically through GitHub's API, its commit message naming the holder and
   the time): `publish.sh` takes it before it reads the latest release and the feeds and gives it back on exit, so two
   publishes can't build on the same snapshot. A second publish meanwhile stops, naming the holder; a lock older than

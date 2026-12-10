@@ -206,10 +206,14 @@ the release is odd (no digest, a version mismatch): keep the old pin and say so 
 
 ```bash
 sed -i '' 's/^ARDIA_VERSION=.*/ARDIA_VERSION=<version>/; s/^ARDIA_BUILD=.*/ARDIA_BUILD=<n+1>/' version.env
-git add apps/site/src/content/release-notes/<version>.md version.env
+git add apps/site/src/content/release-notes/<version>.md version.env apps/browser/official-plugins-history.json
 git commit -m "Release <version>"
 scripts/release.sh <version>     # ~15–25 min with notarization; run it in the background and wait
 ```
+
+The same commit carries `apps/browser/official-plugins-history.json`'s `v<version>` entry for each official plugin the pin's
+macOS artifact names: `python3 -I scripts/release/official-plugins.py release-check v<version>` prints any missing one, and
+`publish.sh` and the Release workflow's preflight refuse the tag without it.
 
 For a nightly, set `ARDIA_VERSION` in `version.env` to `<version>` (`0.2.37-nightly.1`) the same way, commit as "Nightly <version>",
 and run `scripts/release.sh <version>`: the version alone makes it a nightly.

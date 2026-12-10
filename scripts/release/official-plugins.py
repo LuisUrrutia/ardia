@@ -313,8 +313,11 @@ def release_check(pin, history, tag):
     problems = []
     for plugin in macos_plugins(pin):
         sha = plugin["artifacts"]["macos-arm64"]["sha256"]
-        if release_entry(history["plugins"], tag, plugin["name"], plugin["version"], sha)[1]:
+        entry, problem = release_entry(history["plugins"], tag, plugin["name"], plugin["version"], sha)
+        if entry is None:
             problems.append(f'{plugin["name"]} {plugin["version"]}: add {{ "release": "{tag}", "version": "{plugin["version"]}", "artifact": "{sha}" }} to plugins.{plugin["name"]}')
+        elif problem:
+            problems.append(problem)
     if problems:
         fail(f"official-plugins-history.json has no {tag} entry matching the pin; commit it with the release:\n  " + "\n  ".join(problems))
     print(f"history: {tag} records each pinned official plugin")
