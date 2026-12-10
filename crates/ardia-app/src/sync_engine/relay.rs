@@ -221,6 +221,7 @@ pub struct Relay {
     device_id: String,
     signing_key: SigningKey,
     state: Mutex<CursorState>,
+    ws_connected: AtomicBool,
 }
 
 impl Relay {
@@ -265,7 +266,12 @@ impl Relay {
                 inline_cache: HashMap::new(),
                 relay_url: base_url.trim_end_matches('/').to_owned(),
             }),
+            ws_connected: AtomicBool::new(false),
         }
+    }
+
+    pub fn ws_connected(&self) -> bool {
+        self.ws_connected.load(Ordering::Acquire)
     }
 
     pub fn public_key_b64(&self) -> String {
@@ -596,14 +602,13 @@ impl Relay {
         let stop_bg = Arc::clone(&stop);
         let notify_bg = Arc::clone(&notify);
         let relay = Arc::clone(self);
-        let session_id = uuid::Uuid::new_v4().to_string();
         runtime.spawn(async move {
             let mut backoff_ms = 500u64;
             while !stop_bg.load(Ordering::Acquire) {
                 let relay_step = Arc::clone(&relay);
                 let stop_step = Arc::clone(&stop_bg);
                 let wake_step = Arc::clone(&on_wake);
-                let session_step = session_id.clone();
+                let session_step = uuid::Uuid::new_v4().to_string();
                 let outcome = tokio::task::spawn_blocking(move || {
                     run_ws_session(&relay_step, &stop_step, &wake_step, &session_step)
                 })
@@ -733,10 +738,20 @@ enum WsOutcome {
 }
 
 async fn wait_or_stop(notify: &tokio::sync::Notify, stop: &AtomicBool, duration: Duration) {
+    let mut notified = std::pin::pin!(notify.notified());
+    notified.as_mut().enable();
     if stop.load(Ordering::Acquire) {
         return;
     }
-    let _ = tokio::time::timeout(duration, notify.notified()).await;
+    let _ = tokio::time::timeout(duration, notified).await;
+}
+
+struct ConnectedGuard<'a>(&'a AtomicBool);
+
+impl Drop for ConnectedGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 fn run_ws_session(
@@ -751,6 +766,8 @@ fn run_ws_session(
     let Ok(mut ws) = connect_ws(relay, &base, &path, &query) else {
         return WsOutcome::ConnectFailed;
     };
+    relay.ws_connected.store(true, Ordering::Release);
+    let _connected = ConnectedGuard(&relay.ws_connected);
     let mut last_ping = Instant::now();
     while !stop.load(Ordering::Acquire) {
         match ws.read() {
@@ -975,4 +992,26 @@ pub struct RelayCompactPayload {
     pub snapshot_file_id: String,
     pub cutoff_hlc: Option<String>,
     pub snapshot_b64: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_ws_connected_starts_false_and_wait_or_stop_exits_promptly() {
+        let relay = Relay::new(
+            "https://sync.ardia.dev".to_owned(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            "dev-test".to_owned(),
+            SigningKey::from_bytes(&[7u8; 32]),
+        );
+        assert!(!relay.ws_connected());
+        let (runtime, _) = HTTP.as_ref().expect("relay runtime");
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let stop = Arc::new(AtomicBool::new(true));
+        let started = Instant::now();
+        runtime.block_on(wait_or_stop(&notify, &stop, Duration::from_secs(10)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 }

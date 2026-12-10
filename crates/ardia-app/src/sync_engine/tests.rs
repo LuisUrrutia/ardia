@@ -1395,7 +1395,17 @@ fn relay_two_devices_sync_instantly_over_live_relay() {
     );
 
     b.engine.start_loop();
-    thread::sleep(Duration::from_millis(350));
+    let b_keys = b.engine.keys.keys().expect("B keys");
+    let b_id = b.dev_id();
+    let b_relay = b
+        .engine
+        .relay_for(&url, &b_keys, &b_id)
+        .expect("B relay client");
+    wait_until(
+        || b_relay.ws_connected(),
+        "Device B must establish a live WebSocket subscription before publishing",
+    );
+    thread::sleep(Duration::from_millis(150));
 
     let started = Instant::now();
     a.store
@@ -1419,8 +1429,11 @@ fn relay_two_devices_sync_instantly_over_live_relay() {
         "live relay sync should apply in under 5s, took {elapsed_ms}ms"
     );
 
-    let b_id = b.dev_id();
     assert!(a.engine.remove_device(&b_id), "revoke Device B on relay");
+    assert!(
+        matches!(b_relay.hello(), Err(super::relay::RelayError::Unauthorized)),
+        "relay must reject revoked Device B with 401 Unauthorized"
+    );
     b.engine.stop(false);
     a.engine.stop(false);
 }

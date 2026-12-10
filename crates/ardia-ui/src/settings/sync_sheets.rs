@@ -325,10 +325,28 @@ fn show_menu(
 }
 
 pub fn more_menu_items(has_data: bool, no_icloud: bool) -> Vec<NativeMenuItem> {
-    let mut items = vec![
-        NativeMenuItem::new("folder", "Choose Sync Folder…", "folder"),
-        NativeMenuItem::separator(),
-    ];
+    more_menu_items_for(has_data, no_icloud, true)
+}
+
+pub fn more_menu_items_for(
+    has_data: bool,
+    no_icloud: bool,
+    using_relay: bool,
+) -> Vec<NativeMenuItem> {
+    let mut items = Vec::new();
+    if !using_relay {
+        items.push(NativeMenuItem::new(
+            "relay",
+            "Use Ardia Sync",
+            "arrow.triangle.2.circlepath",
+        ));
+    }
+    items.push(NativeMenuItem::new(
+        "folder",
+        "Choose Sync Folder…",
+        "folder",
+    ));
+    items.push(NativeMenuItem::separator());
     if has_data {
         items.push(
             NativeMenuItem::new("new", "Set Up Without Another Device", "plus.app")
@@ -564,9 +582,13 @@ pub fn run(
     match command {
         "turnOn" => turn_on(view, None, cx),
         "more" => {
-            let items = more_menu_items(
+            let using_relay = info
+                .as_ref()
+                .is_some_and(|i| crate::sync_api::relay_url(&i.path).is_some());
+            let items = more_menu_items_for(
                 info.as_ref().is_some_and(|i| i.has_sync_data),
                 no_icloud(info.as_ref()),
+                using_relay,
             );
             show_menu(view, items, window, cx);
         }
@@ -598,7 +620,7 @@ pub fn run(
         "menu:folder" | "chooseFolder" => {
             choose_then(view, cx, |view, _, cx| reload_folder(view, cx))
         }
-        "chooseRelay" => {
+        "menu:relay" | "chooseRelay" => {
             view.sync.failure = None;
             ask(
                 view,
@@ -2011,28 +2033,37 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
         )];
         if crate::sync_api::google_drive_offered() {
             let choosing = view.sync.choosing_google_drive;
-            let buttons = vec![
-                button(
+            let mut buttons = Vec::new();
+            if !using_relay {
+                buttons.push(button(
                     view,
-                    "sync-choose-folder",
-                    "Choose Folder…",
-                    ButtonKind::Plain,
-                    choosing,
-                    cmd("chooseFolder"),
-                ),
-                button(
-                    view,
-                    "sync-choose-drive",
-                    if choosing {
-                        "Signing In…"
-                    } else {
-                        "Use Google Drive…"
-                    },
+                    "sync-choose-relay",
+                    "Use Ardia Sync",
                     ButtonKind::Plain,
                     choosing || busy,
-                    cmd("chooseGoogleDrive"),
-                ),
-            ];
+                    cmd("chooseRelay"),
+                ));
+            }
+            buttons.push(button(
+                view,
+                "sync-choose-folder",
+                "Choose Folder…",
+                ButtonKind::Plain,
+                choosing,
+                cmd("chooseFolder"),
+            ));
+            buttons.push(button(
+                view,
+                "sync-choose-drive",
+                if choosing {
+                    "Signing In…"
+                } else {
+                    "Use Google Drive…"
+                },
+                ButtonKind::Plain,
+                choosing || busy,
+                cmd("chooseGoogleDrive"),
+            ));
             rows.push(row(
                 &p,
                 None,
@@ -2366,6 +2397,11 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["folder", "-", "new!", "phrase"]);
+        let non_relay_ids: Vec<String> = more_menu_items_for(false, false, false)
+            .into_iter()
+            .map(|i| if i.separator { "-".into() } else { i.id })
+            .collect();
+        assert_eq!(non_relay_ids, ["relay", "folder", "-", "phrase"]);
         let ids: Vec<String> = advanced_menu_items(true, false)
             .into_iter()
             .map(|i| {

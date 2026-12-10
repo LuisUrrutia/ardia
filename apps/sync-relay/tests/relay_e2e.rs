@@ -515,3 +515,431 @@ async fn quota_enforced_with_413_and_recovery_root_re_enrolls_device() {
         .await;
     assert_eq!(hello.status(), StatusCode::OK);
 }
+
+type FilerMap = std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+async fn start_mock_seaweed_filer() -> (String, FilerMap) {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::{Path, State};
+    use axum::routing::get;
+
+    let store: FilerMap =
+        std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+    let app = Router::new()
+        .route(
+            "/{*key}",
+            get(
+                |Path(key): Path<String>, State(s): State<FilerMap>| async move {
+                    match s.lock().get(&key).cloned() {
+                        Some(bytes) => (StatusCode::OK, bytes),
+                        None => (StatusCode::NOT_FOUND, Vec::new()),
+                    }
+                },
+            )
+            .put(
+                |Path(key): Path<String>, State(s): State<FilerMap>, body: Bytes| async move {
+                    s.lock().insert(key, body.to_vec());
+                    StatusCode::CREATED
+                },
+            )
+            .delete(
+                |Path(key): Path<String>, State(s): State<FilerMap>| async move {
+                    s.lock().remove(&key);
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(std::sync::Arc::clone(&store));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), store)
+}
+
+#[tokio::test]
+async fn chaos_concurrent_write_storm_seaweed_spillover_and_cas_races() {
+    let (filer_url, filer_store) = start_mock_seaweed_filer().await;
+    let mut cfg = RelayConfig::for_tests("http://127.0.0.1:4321".to_owned());
+    cfg.objects_url = Some(filer_url);
+    cfg.inline_max_bytes = 1024;
+    cfg.rate_limit_per_min = 10_000;
+    let (base, _state) = start_test_relay(cfg).await;
+    let client = Client::new();
+    let chain = "55555555555555555555555555";
+    let scope = "66666666666666666666666666";
+    let recovery = TestDevice::new("recovery", 50);
+
+    let devices: Vec<std::sync::Arc<TestDevice>> = (0..4u8)
+        .map(|i| std::sync::Arc::new(TestDevice::new(&format!("dev-{i}"), 60 + i)))
+        .collect();
+
+    let boot = serde_json::to_vec(&json!({
+        "device_id": devices[0].id,
+        "ed25519_pub": devices[0].pub_b64(),
+        "recovery_pub": recovery.pub_b64(),
+    }))
+    .unwrap();
+    let r = devices[0]
+        .send(
+            &client,
+            &base,
+            Method::POST,
+            &format!("/v1/chains/{chain}/bootstrap"),
+            "",
+            boot,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+
+    for dev in &devices[1..] {
+        let body = serde_json::to_vec(&json!({
+            "device_id": dev.id,
+            "ed25519_pub": dev.pub_b64(),
+        }))
+        .unwrap();
+        let rec = recovery
+            .send(
+                &client,
+                &base,
+                Method::POST,
+                &format!("/v1/chains/{chain}/recover"),
+                "",
+                body,
+                &[],
+            )
+            .await;
+        assert_eq!(rec.status(), StatusCode::OK);
+    }
+
+    let push_path = format!("/v1/chains/{chain}/scopes/{scope}/ops");
+    let mut handles = Vec::new();
+    for (dev_idx, dev) in devices.iter().enumerate() {
+        let dev = std::sync::Arc::clone(dev);
+        let client = client.clone();
+        let base = base.clone();
+        let push_path = push_path.clone();
+        handles.push(tokio::spawn(async move {
+            let mut seqs = Vec::new();
+            for n in 1..=16usize {
+                let large = n % 4 == 0;
+                let mut payload = if large {
+                    vec![(dev_idx as u8).wrapping_mul(19).wrapping_add(n as u8); 4096]
+                } else {
+                    vec![(dev_idx as u8).wrapping_add(n as u8); 128]
+                };
+                payload[0..4].copy_from_slice(b"NNS1");
+                let fid = format!("f{dev_idx:01}x{n:02}aaaaaaaaaaaaaaaaaaaa");
+                let sha = sha256_hex(&payload);
+                let seq_str = n.to_string();
+                let prev_str = (n - 1).to_string();
+                let resp = dev
+                    .send(
+                        &client,
+                        &base,
+                        Method::POST,
+                        &push_path,
+                        "",
+                        payload,
+                        &[
+                            ("x-ardia-file-id", &fid),
+                            ("x-ardia-client-seq", &seq_str),
+                            ("x-ardia-expected-prev-seq", &prev_str),
+                            ("x-ardia-sha256", &sha),
+                        ],
+                    )
+                    .await;
+                assert_eq!(resp.status(), StatusCode::CREATED);
+                let json: Value = resp.json().await.unwrap();
+                seqs.push(json["server_seq"].as_i64().unwrap());
+            }
+            seqs
+        }));
+    }
+
+    let mut all_seqs = Vec::new();
+    for h in handles {
+        all_seqs.extend(h.await.unwrap());
+    }
+    all_seqs.sort_unstable();
+    let expected: Vec<i64> = (1..=64).collect();
+    assert_eq!(all_seqs, expected);
+    assert_eq!(filer_store.lock().len(), 16);
+
+    let pull = devices[0]
+        .send(
+            &client,
+            &base,
+            Method::GET,
+            &push_path,
+            "since=0&limit=200",
+            Vec::new(),
+            &[],
+        )
+        .await;
+    assert_eq!(pull.status(), StatusCode::OK);
+    let pull_json: Value = pull.json().await.unwrap();
+    let ops = pull_json["ops"].as_array().unwrap();
+    assert_eq!(ops.len(), 64);
+    let mut spilled_count = 0usize;
+    for op in ops {
+        let size = op["size_bytes"].as_i64().unwrap();
+        let fid = op["file_id"].as_str().unwrap();
+        if size > 1024 {
+            assert!(op["inline_b64"].is_null());
+            let blob = devices[1]
+                .send(
+                    &client,
+                    &base,
+                    Method::GET,
+                    &format!("/v1/chains/{chain}/scopes/{scope}/blobs/{fid}"),
+                    "",
+                    Vec::new(),
+                    &[],
+                )
+                .await;
+            assert_eq!(blob.status(), StatusCode::OK);
+            let bytes = blob.bytes().await.unwrap();
+            assert_eq!(bytes.len(), 4096);
+            assert_eq!(sha256_hex(&bytes), op["sha256"].as_str().unwrap());
+            spilled_count += 1;
+        } else {
+            assert!(op["inline_b64"].as_str().is_some());
+        }
+    }
+    assert_eq!(spilled_count, 16);
+
+    let bad_prev = devices[0]
+        .send(
+            &client,
+            &base,
+            Method::POST,
+            &push_path,
+            "",
+            b"NNS1badprev".to_vec(),
+            &[
+                ("x-ardia-file-id", "77777777777777777777777777"),
+                ("x-ardia-client-seq", "17"),
+                ("x-ardia-expected-prev-seq", "99"),
+                ("x-ardia-sha256", &sha256_hex(b"NNS1badprev")),
+            ],
+        )
+        .await;
+    assert_eq!(bad_prev.status(), StatusCode::CONFLICT);
+
+    let snap = vec![b'N', b'N', b'S', b'1', 77, 88, 99];
+    let compact_ok = serde_json::to_vec(&json!({
+        "expected_floor": 0,
+        "new_floor": 64,
+        "snapshot_file_id": "88888888888888888888888888",
+        "cutoff_hlc": "000000999.0000.dev-0",
+        "snapshot_b64": STANDARD.encode(&snap),
+    }))
+    .unwrap();
+    let compact_path = format!("/v1/chains/{chain}/scopes/{scope}/compact");
+    let (r_a, r_b) = tokio::join!(
+        devices[0].send(
+            &client,
+            &base,
+            Method::POST,
+            &compact_path,
+            "",
+            compact_ok.clone(),
+            &[],
+        ),
+        devices[1].send(
+            &client,
+            &base,
+            Method::POST,
+            &compact_path,
+            "",
+            compact_ok,
+            &[],
+        ),
+    );
+    let statuses = [r_a.status(), r_b.status()];
+    assert!(statuses.contains(&StatusCode::OK));
+    assert!(statuses.contains(&StatusCode::CONFLICT));
+}
+
+#[tokio::test]
+async fn chaos_ws_replace_race_goaway_tamper_replay_and_rate_limits() {
+    let mut cfg = RelayConfig::for_tests("http://127.0.0.1:4321".to_owned());
+    cfg.rate_limit_per_min = 8;
+    let (base, state) = start_test_relay(cfg).await;
+    let client = Client::new();
+    let chain = "aaaaaaaaaaaaaaaaaaaaaaaa22";
+    let scope = "bbbbbbbbbbbbbbbbbbbbbbbb22";
+    let dev_a = TestDevice::new("mac-a", 71);
+    let dev_b = TestDevice::new("mac-b", 72);
+    let recovery = TestDevice::new("recovery", 73);
+
+    let boot = serde_json::to_vec(&json!({
+        "device_id": dev_a.id,
+        "ed25519_pub": dev_a.pub_b64(),
+        "recovery_pub": recovery.pub_b64(),
+    }))
+    .unwrap();
+    assert_eq!(
+        dev_a
+            .send(
+                &client,
+                &base,
+                Method::POST,
+                &format!("/v1/chains/{chain}/bootstrap"),
+                "",
+                boot,
+                &[],
+            )
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let rec = serde_json::to_vec(&json!({
+        "device_id": dev_b.id,
+        "ed25519_pub": dev_b.pub_b64(),
+    }))
+    .unwrap();
+    assert_eq!(
+        recovery
+            .send(
+                &client,
+                &base,
+                Method::POST,
+                &format!("/v1/chains/{chain}/recover"),
+                "",
+                rec,
+                &[],
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let connect = |dev: &TestDevice, sess: &str, replace: bool| {
+        let ws_path = format!("/v1/chains/{chain}/stream");
+        let ts = now_ms();
+        let sig = dev.sign("GET", &ws_path, ts, &[]);
+        let ws_url = format!(
+            "{}?session_id={sess}&replace={replace}",
+            format!("{base}{ws_path}").replacen("http://", "ws://", 1)
+        );
+        let mut req = ws_url.into_client_request().unwrap();
+        req.headers_mut()
+            .insert("x-ardia-device", HeaderValue::from_str(&dev.id).unwrap());
+        req.headers_mut().insert(
+            "x-ardia-timestamp",
+            HeaderValue::from_str(&ts.to_string()).unwrap(),
+        );
+        req.headers_mut()
+            .insert("x-ardia-signature", HeaderValue::from_str(&sig).unwrap());
+        req
+    };
+
+    let (mut ws_old, _) = tokio_tungstenite::connect_async(connect(&dev_b, "sess-same", true))
+        .await
+        .unwrap();
+    let _ = ws_old.next().await.unwrap().unwrap();
+
+    let (mut ws_new, _) = tokio_tungstenite::connect_async(connect(&dev_b, "sess-same", true))
+        .await
+        .unwrap();
+    let _ = ws_new.next().await.unwrap().unwrap();
+
+    drop(ws_old);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let payload = b"NNS1after-replace".to_vec();
+    let push_path = format!("/v1/chains/{chain}/scopes/{scope}/ops");
+    assert_eq!(
+        dev_a
+            .send(
+                &client,
+                &base,
+                Method::POST,
+                &push_path,
+                "",
+                payload.clone(),
+                &[
+                    ("x-ardia-file-id", "cccccccccccccccccccccccc22"),
+                    ("x-ardia-client-seq", "1"),
+                    ("x-ardia-sha256", &sha256_hex(&payload)),
+                ],
+            )
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let delivered = tokio::time::timeout(Duration::from_secs(2), ws_new.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_text()
+        .unwrap();
+    assert!(delivered.contains("cccccccccccccccccccccccc22"));
+
+    state.hub.broadcast_goaway();
+    let goaway = tokio::time::timeout(Duration::from_secs(2), ws_new.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_text()
+        .unwrap();
+    assert!(goaway.contains("goaway"));
+
+    let stale_ts = now_ms() - 10 * 60 * 1000;
+    let hello_path = format!("/v1/chains/{chain}/hello");
+    let stale_sig = dev_a.sign("GET", &hello_path, stale_ts, &[]);
+    let stale_resp = client
+        .get(format!("{base}{hello_path}"))
+        .header("x-ardia-device", &dev_a.id)
+        .header("x-ardia-timestamp", stale_ts.to_string())
+        .header("x-ardia-signature", stale_sig)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let bad_sha = dev_a
+        .send(
+            &client,
+            &base,
+            Method::POST,
+            &push_path,
+            "",
+            b"NNS1tampered".to_vec(),
+            &[
+                ("x-ardia-file-id", "dddddddddddddddddddddddd22"),
+                ("x-ardia-client-seq", "2"),
+                ("x-ardia-sha256", &sha256_hex(b"different")),
+            ],
+        )
+        .await;
+    assert_eq!(bad_sha.status(), StatusCode::BAD_REQUEST);
+
+    let mut hit_429 = false;
+    for _ in 0..16 {
+        let r = dev_a
+            .send(
+                &client,
+                &base,
+                Method::GET,
+                &hello_path,
+                "",
+                Vec::new(),
+                &[],
+            )
+            .await;
+        if r.status() == StatusCode::TOO_MANY_REQUESTS {
+            assert!(r.headers().contains_key("retry-after"));
+            hit_429 = true;
+            break;
+        }
+    }
+    assert!(hit_429);
+}

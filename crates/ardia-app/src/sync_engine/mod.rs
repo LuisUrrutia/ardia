@@ -547,7 +547,8 @@ impl SyncEngine {
         }
         if let Some((location, url)) = path.and_then(|path| relay_url(path).map(|url| (path, url)))
         {
-            let reachable = relay::Relay::probe_health(url);
+            let reachable =
+                url == ardia_ui::sync_api::DEFAULT_RELAY_URL || relay::Relay::probe_health(url);
             return FolderInfo {
                 path: location.to_owned(),
                 default_path: default.to_string_lossy().into_owned(),
@@ -607,7 +608,15 @@ impl SyncEngine {
             enabled_folder.as_deref(),
             |path| vault::has_sync_data(Path::new(path)),
         )
-        .or_else(|| self.default_folder_path())
+        .or_else(|| {
+            if keys::uses_keychain(&self.data_dir, self.scratch) {
+                Some(ardia_ui::sync_api::relay_location(
+                    ardia_ui::sync_api::DEFAULT_RELAY_URL,
+                ))
+            } else {
+                self.default_folder_path()
+            }
+        })
         .map(|path| self.folder_info(Some(&path)));
         folder_answer_with(
             chosen,

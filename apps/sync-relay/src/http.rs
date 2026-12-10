@@ -760,11 +760,11 @@ async fn stream_ws(
         .filter(|s| !s.is_empty() && s.len() <= 64)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let replace = query.replace.unwrap_or(false);
-    let rx = match state
+    let (conn_id, rx) = match state
         .hub
         .register(&chain_tag, &device_id, &session_id, replace)
     {
-        Ok(rx) => rx,
+        Ok(reg) => reg,
         Err(_) => return error_json(StatusCode::CONFLICT, "device_cloned"),
     };
     let relay_url = state.config.public_url.clone();
@@ -775,6 +775,7 @@ async fn stream_ws(
             chain_tag,
             device_id,
             session_id,
+            conn_id,
             relay_url,
             hello.log_epoch,
             hello.key_epoch,
@@ -790,6 +791,7 @@ async fn handle_ws(
     chain_tag: String,
     device_id: String,
     session_id: String,
+    conn_id: u64,
     relay_url: String,
     log_epoch: i64,
     key_epoch: i64,
@@ -806,7 +808,7 @@ async fn handle_ws(
     if let Ok(text) = serde_json::to_string(&hello)
         && sink.send(Message::Text(text.into())).await.is_err()
     {
-        hub.unregister(&chain_tag, &device_id, &session_id);
+        hub.unregister(&chain_tag, &device_id, conn_id);
         return;
     }
 
@@ -848,7 +850,7 @@ async fn handle_ws(
             }
         }
     }
-    hub.unregister(&chain_tag, &device_id, &session_id);
+    hub.unregister(&chain_tag, &device_id, conn_id);
 }
 
 #[derive(Deserialize)]
