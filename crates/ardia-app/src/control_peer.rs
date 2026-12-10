@@ -1825,24 +1825,96 @@ pub(crate) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_renamed_copy_of_an_ad_hoc_signed_runner_is_never_remembered_on_macos() {
+        use std::path::Path;
+        use std::process::Command;
+        fn run(tool: &str, args: &[&str], path: &Path) -> String {
+            let out = Command::new(tool)
+                .args(args)
+                .arg(path)
+                .output()
+                .expect(tool);
+            assert!(out.status.success(), "{tool} {args:?}");
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        }
+        fn sign(path: &Path, identifier: &str) {
+            run(
+                "/usr/bin/codesign",
+                &["--force", "--sign", "-", "--identifier", identifier],
+                path,
+            );
+        }
+        fn hashes_codesign_reports(path: &Path) -> Vec<String> {
+            let mut hashes: Vec<String> = run("/usr/bin/lipo", &["-archs"], path)
+                .split_whitespace()
+                .map(|arch| {
+                    run("/usr/bin/codesign", &["-dvvv", "--arch", arch], path)
+                        .lines()
+                        .find_map(|line| line.strip_prefix("CDHash="))
+                        .expect("CDHash")
+                        .to_owned()
+                })
+                .collect();
+            hashes.sort();
+            hashes
+        }
         let runners = tempfile::tempdir().expect("runners");
         let socat = runners.path().join("socat");
         std::fs::copy("/bin/sleep", &socat).expect("copy");
         let identifier = "socat-55554944a1";
-        let signed = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-", "--identifier", identifier])
-            .arg(&socat)
-            .status()
-            .expect("codesign");
-        assert!(signed.success());
+        sign(&socat, identifier);
         let dir = tempfile::tempdir().expect("dir");
         let agent = dir.path().join("agent");
         std::fs::copy(&socat, &agent).expect("copy");
-        let cdhashes = mac::file_cdhashes(&agent);
-        assert!(!cdhashes.is_empty(), "an ad-hoc cdhash for every slice");
+        let wide = dir.path().join("wide");
+        let thin: Vec<std::path::PathBuf> = run("/usr/bin/lipo", &["-archs"], &socat)
+            .split_whitespace()
+            .map(|arch| {
+                let slice = dir.path().join(arch);
+                Command::new("/usr/bin/lipo")
+                    .arg(&socat)
+                    .args(["-thin", arch, "-output"])
+                    .arg(&slice)
+                    .status()
+                    .expect("lipo -thin");
+                slice
+            })
+            .collect();
+        assert!(thin.len() > 1, "a universal fixture");
+        let made = Command::new("/usr/bin/lipo")
+            .args(["-create", "-fat64", "-output"])
+            .arg(&wide)
+            .args(&thin)
+            .status()
+            .expect("lipo -fat64");
+        assert!(made.success());
+        sign(&wide, identifier);
+        for fixture in [&agent, &wide] {
+            let mut cdhashes = mac::file_cdhashes(fixture);
+            cdhashes.sort();
+            assert_eq!(cdhashes, hashes_codesign_reports(fixture), "{fixture:?}");
+        }
+        let mut truncated = 0xcafe_babe_u32.to_be_bytes().to_vec();
+        truncated.extend(5u32.to_be_bytes());
+        truncated.extend([0u8; 3]);
+        let mut java_class = 0xcafe_babe_u32.to_be_bytes().to_vec();
+        java_class.extend(52u32.to_be_bytes());
+        java_class.extend([0u8; 600]);
+        for (name, bytes) in [
+            ("truncated", truncated),
+            ("Main.class", java_class),
+            ("script", b"#!/bin/sh\nexit 0\n".to_vec()),
+        ] {
+            let odd = dir.path().join(name);
+            std::fs::write(&odd, bytes).expect("write");
+            assert!(mac::file_cdhashes(&odd).is_empty(), "{name}");
+        }
         let folders = vec![runners.path().canonicalize().expect("canonical")];
         let unrelated = vec![dir.path().canonicalize().expect("canonical")];
-        for cdhash in cdhashes {
+        for cdhash in hashes_codesign_reports(&agent) {
             let peer = ControlPeer {
                 path: Some(agent.to_str().expect("utf-8").to_owned()),
                 identifier: Some(identifier.into()),
