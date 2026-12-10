@@ -161,3 +161,48 @@ fn a_page_that_came_back_with_a_new_view_takes_focus_on_that_view(cx: &mut TestA
         "a page whose old view went before its new one arrived, as when it changes engine without keeping the old page on screen, takes focus on the new view"
     );
 }
+
+#[gpui::test]
+fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs) = opened(cx, 4);
+    let tab = tabs[1].clone();
+    browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    assert!(waits(&browser, cx));
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.confirm_close = true;
+            cx.notify();
+        })
+        .expect("the window is open");
+    browser.host.set_native_views(
+        tab.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
+        )),
+        None,
+    );
+    let retry_frames = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 3;
+    frames_as_the_platform_asks(&browser, cx, retry_frames);
+    assert!(
+        !page_holds_focus(&browser, cx, &tab),
+        "the close prompt keeps the keys while the page's view becomes ready"
+    );
+    std::thread::sleep(PAGE_FOCUS_RESTORE_WINDOW + Duration::from_millis(50));
+    frames_as_the_platform_asks(&browser, cx, retry_frames);
+    assert!(waits(&browser, cx), "the wait outlives a long-open prompt");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::ConfirmClose(false), window, cx)
+        })
+        .expect("the window is open");
+    frames_as_the_platform_asks(&browser, cx, retry_frames);
+    assert!(
+        page_holds_focus(&browser, cx, &tab),
+        "keeping the window hands the keys to the page that became ready under the prompt"
+    );
+    assert!(!waits(&browser, cx));
+}

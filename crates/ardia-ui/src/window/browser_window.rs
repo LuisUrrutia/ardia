@@ -3596,7 +3596,10 @@ impl BrowserWindowView {
     }
 
     fn settle_pending_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
+        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+            || self.menu_blocks_commit_focus()
+            || self.confirm_close
+        {
             if let Some(wait) = &mut self.page_focus {
                 wait.since = Instant::now();
             }
