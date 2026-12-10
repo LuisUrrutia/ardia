@@ -301,3 +301,76 @@ fn a_space_switch_between_top_app_counts_and_pinned_rows_keeps_every_row_where_i
     }
     assert_clean(wrong);
 }
+
+fn film_tour_anchor(cx: &mut TestAppContext, look: &[(&str, serde_json::Value)]) -> Vec<String> {
+    let s = spaces(
+        cx,
+        look,
+        Space {
+            top_apps: 2,
+            pinned_rows: 0,
+        },
+        Space {
+            top_apps: 0,
+            pinned_rows: 0,
+        },
+    );
+    let case = format!("{look:?}");
+    let window = s.browser.window.clone();
+    let selected = [s.home_rows[0].clone(), s.work_rows[0].clone()];
+    let mut wrong = Vec::new();
+    for (leg, target) in [("to work", s.work.clone()), ("back home", s.home.clone())] {
+        switch(&s.browser, cx, &target);
+        let mut compared_while_paging = 0;
+        for f in 0..=36 {
+            if f > 0 {
+                motion_clock::advance(Duration::from_millis(16));
+                s.browser.redraw(cx);
+            }
+            let Some(anchor) = crate::onboarding::tour::anchor_rect(
+                &window,
+                crate::onboarding::tour::Anchor::Tabs,
+            ) else {
+                continue;
+            };
+            let drawn: Vec<_> = selected
+                .iter()
+                .filter_map(|tab| s.browser.bounds(cx, row_selector(tab)))
+                .collect();
+            if drawn.is_empty() {
+                continue;
+            }
+            if paging(&s) {
+                compared_while_paging += 1;
+            }
+            let on_a_row = drawn.iter().any(|row| {
+                (anchor.x - f32::from(row.origin.x)).abs() < 0.5
+                    && (anchor.y - f32::from(row.origin.y)).abs() < 0.5
+            });
+            if !on_a_row {
+                wrong.push(format!(
+                    "{case} {leg} frame {f}: the tour's Tabs anchor sits at ({:.1}, {:.1}) but the selected rows are drawn at {:?}",
+                    anchor.x,
+                    anchor.y,
+                    drawn.iter().map(|row| row.origin).collect::<Vec<_>>()
+                ));
+            }
+        }
+        if compared_while_paging == 0 {
+            wrong.push(format!(
+                "{case} {leg}: the Tabs anchor was never compared while the pager slid"
+            ));
+        }
+    }
+    motion_clock::run_freely();
+    wrong
+}
+
+#[gpui::test]
+fn a_space_switch_keeps_the_tour_tabs_anchor_on_the_selected_row(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for pairs in LOOKS {
+        wrong.extend(film_tour_anchor(cx, &look(pairs)));
+    }
+    assert_clean(wrong);
+}

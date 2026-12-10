@@ -155,7 +155,7 @@ fn to_rect(bounds: Bounds<Pixels>) -> Rect {
 pub fn probe(window: WindowId, anchor: Anchor) -> AnyElement {
     canvas(
         move |bounds, _, _| {
-            let rect = to_rect(bounds);
+            let rect = to_rect(crate::sidebar::list_motion::on_screen(bounds));
             ANCHORS.with(|map| {
                 if rect.w > 0.0 && rect.h > 0.0 {
                     map.borrow_mut().insert((window.clone(), anchor), rect);
@@ -203,7 +203,7 @@ pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
     )]
 }
 
-fn anchor_rect(window: &WindowId, anchor: Anchor) -> Option<Rect> {
+pub(crate) fn anchor_rect(window: &WindowId, anchor: Anchor) -> Option<Rect> {
     ANCHORS.with(|map| map.borrow().get(&(window.clone(), anchor)).copied())
 }
 
