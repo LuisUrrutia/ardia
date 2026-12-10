@@ -469,16 +469,17 @@
       return false;
     }
   };
+  const refuseUnaskedPlay = (m) => {
+    if (!blockAutoplay || askedToPlay()) return false;
+    noteAutoplayBlocked(pauseUnasked([m], false));
+    return true;
+  };
   const holdPlayback = (e) => {
     const m = e.target;
     if (!isMediaElement(m)) return null;
     if (e.type === "play" || e.type === "playing") playingMedia.add(m);
     else if (e.type === "pause" || e.type === "ended" || e.type === "emptied") playingMedia.delete(m);
-    if (blockAutoplay && e.type === "play" && !askedToPlay()) {
-      noteAutoplayBlocked(pauseUnasked([m], false));
-      return null;
-    }
-    return m;
+    return e.type === "play" && refuseUnaskedPlay(m) ? null : m;
   };
   const onShadowMedia = (e) => {
     holdPlayback(e);
@@ -528,7 +529,7 @@
     });
   }
   const holdStoppedPlay = guard((e) => {
-    if (blockAutoplay && e.type === "play") holdPlayback(e);
+    if (e.type === "play" && isMediaElement(e.target)) refuseUnaskedPlay(e.target);
   });
   const stopImmediate = Event.prototype.stopImmediatePropagation;
   if (typeof stopImmediate === "function")

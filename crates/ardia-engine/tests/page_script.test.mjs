@@ -1745,6 +1745,22 @@ test("a play event stopped through another frame's Event method is still held on
   assert.equal(refusedPlays(allowed), 0);
 });
 
+test("a video another frame made, held through this frame's Event method, isn't remembered by this frame", () => {
+  const frame = blockedSite();
+  const page = blockedSite();
+  page.sandbox.stopInFrame = frame.sandbox.Event.prototype.stopImmediatePropagation;
+  page.document.writtenScripts.push(() => vm.runInContext(`addEventListener("play", (e) => stopInFrame.call(e), true)`, page.context));
+  page.document.write("<video autoplay>");
+  const video = unaskedVideo(page);
+  page.dispatchAlong([page.sandbox, page.document, video], new page.sandbox.Event("play", { target: video }));
+  assert.equal(video.paused, true);
+  assert.equal(refusedPlays(frame), 1);
+  video._paused = false;
+  frame.receive("config", JSON.stringify({ blockAutoplay: true }));
+  assert.equal(video.paused, false, "the frame only paused it once and doesn't track a video it never saw play");
+  assert.equal(refusedPlays(frame), 1);
+});
+
 test("a stopped event that isn't a media element's play is left alone by a blocked frame", () => {
   const frame = blockedSite();
   const stray = { paused: false };
