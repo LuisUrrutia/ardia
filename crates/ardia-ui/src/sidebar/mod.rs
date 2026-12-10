@@ -59,8 +59,8 @@ use ardia_state::windows::WindowKind;
 use ardia_theme::layout::sidebar;
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, ParentElement, Pixels, ScrollDelta, SharedString, Styled, TouchPhase,
-    Window, div, prelude::*,
+    LayoutId, MouseButton, ParentElement, Pixels, Point, ScrollDelta, SharedString, Styled,
+    TouchPhase, Window, div, prelude::*,
 };
 
 use crate::msg::{MenuTarget, Msg};
@@ -224,6 +224,7 @@ struct CachedPageSnapshot {
     scroll_child_bounds: std::rc::Rc<Vec<Bounds<Pixels>>>,
     debug_bounds: std::rc::Rc<Vec<(String, Bounds<Pixels>)>>,
     painted_log: std::rc::Rc<Vec<paint_log::Painted>>,
+    origin: Point<Pixels>,
 }
 
 thread_local! {
@@ -1456,12 +1457,12 @@ fn motion_busy(window_key: &str) -> bool {
 
 const SLIDE_CAPTURE_MARGIN: f32 = 16_384.0;
 
-fn slide_capture_mask(size: gpui::Size<Pixels>) -> Bounds<Pixels> {
+fn slide_capture_mask(page: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds {
-        origin: gpui::point(px(-SLIDE_CAPTURE_MARGIN), px(-SLIDE_CAPTURE_MARGIN)),
+        origin: page.origin - gpui::point(px(SLIDE_CAPTURE_MARGIN), px(SLIDE_CAPTURE_MARGIN)),
         size: gpui::size(
-            size.width + px(SLIDE_CAPTURE_MARGIN * 2.0),
-            size.height + px(SLIDE_CAPTURE_MARGIN * 2.0),
+            page.size.width + px(SLIDE_CAPTURE_MARGIN * 2.0),
+            page.size.height + px(SLIDE_CAPTURE_MARGIN * 2.0),
         ),
     }
 }
@@ -1474,6 +1475,7 @@ type CachedPageHandle = (
     std::rc::Rc<Vec<Bounds<Pixels>>>,
     std::rc::Rc<Vec<(String, Bounds<Pixels>)>>,
     std::rc::Rc<Vec<paint_log::Painted>>,
+    Point<Pixels>,
 );
 
 enum SlidingPrepaint {
@@ -1540,15 +1542,17 @@ impl Element for CachedSlidingPage {
             scroll_child_bounds,
             debug_bounds,
             _,
+            captured_at,
         )) = &self.cached
         {
             if !a11y_active && *cached_scale == scale && *cached_epoch == epoch {
+                let moved = bounds.origin - *captured_at;
                 scroll_edge::handle(&self.slot_key).set_bounds_translated(
                     *scroll_bounds,
                     scroll_child_bounds,
-                    bounds.origin,
+                    moved,
                 );
-                window.replay_debug_bounds_translated(debug_bounds, bounds.origin);
+                window.replay_debug_bounds_translated(debug_bounds, moved);
                 return Some(SlidingPrepaint::Cached);
             }
             self.cached = None;
@@ -1568,23 +1572,22 @@ impl Element for CachedSlidingPage {
             element.prepaint_at(bounds.origin, window, cx);
             return Some(SlidingPrepaint::Live(element));
         }
-        let capture_mask = slide_capture_mask(bounds.size);
+        let capture_mask = slide_capture_mask(bounds);
         let window_key = self.slot_key.split(':').next().unwrap_or("");
         let settle_before = crate::primitives::virtual_list::settle_generation();
         let assets_before = window.pending_asset_loads();
         let ((_, dropped_deferred), debug_bounds) = window.capture_debug_bounds(|window| {
             window.prepaint_inert_for_snapshot(capture_mask, |window| {
-                element.prepaint_at(gpui::point(px(0.0), px(0.0)), window, cx);
+                element.prepaint_at(bounds.origin, window, cx);
             })
         });
         let cacheable = !dropped_deferred
             && crate::primitives::virtual_list::settle_generation() == settle_before
             && window.pending_asset_loads() == assets_before
             && !motion_busy(window_key);
-        let handle = scroll_edge::handle(&self.slot_key);
-        let (scroll_bounds, scroll_child_bounds) = handle.bounds_snapshot();
-        handle.set_bounds_translated(scroll_bounds, &scroll_child_bounds, bounds.origin);
-        window.replay_debug_bounds_translated(&debug_bounds, bounds.origin);
+        let (scroll_bounds, scroll_child_bounds) =
+            scroll_edge::handle(&self.slot_key).bounds_snapshot();
+        window.replay_debug_bounds_translated(&debug_bounds, Point::default());
         Some(SlidingPrepaint::Capture(
             element,
             scroll_bounds,
@@ -1616,7 +1619,7 @@ impl Element for CachedSlidingPage {
                 mut debug_bounds,
                 cacheable,
             )) => {
-                let capture_mask = slide_capture_mask(bounds.size);
+                let capture_mask = slide_capture_mask(bounds);
                 let window_key = self.slot_key.split(':').next().unwrap_or("");
                 let assets_before = window.pending_asset_loads();
                 let ((snapshot, paint_debug_bounds), painted_log) = paint_log::capture(|| {
@@ -1627,7 +1630,7 @@ impl Element for CachedSlidingPage {
                     })
                 });
                 if !paint_debug_bounds.is_empty() {
-                    window.replay_debug_bounds_translated(&paint_debug_bounds, bounds.origin);
+                    window.replay_debug_bounds_translated(&paint_debug_bounds, Point::default());
                     debug_bounds.extend(paint_debug_bounds);
                 }
                 let snapshot = std::rc::Rc::new(snapshot);
@@ -1652,6 +1655,7 @@ impl Element for CachedSlidingPage {
                                 scroll_child_bounds: std::rc::Rc::clone(&scroll_child_bounds),
                                 debug_bounds: std::rc::Rc::clone(&debug_bounds),
                                 painted_log: std::rc::Rc::clone(&painted_log),
+                                origin: bounds.origin,
                             },
                         );
                     });
@@ -1660,13 +1664,14 @@ impl Element for CachedSlidingPage {
                         m.borrow_mut().remove(&self.slot_key);
                     });
                 }
-                paint_log::replay_translated(&painted_log, bounds.origin, clip);
-                window.replay_scene_snapshot_translated(&snapshot, bounds.origin, clip);
+                paint_log::replay_translated(&painted_log, Point::default(), clip);
+                window.replay_scene_snapshot_translated(&snapshot, Point::default(), clip);
             }
             Some(SlidingPrepaint::Cached) => {
-                if let Some((_, _, snapshot, _, _, _, painted_log)) = &self.cached {
-                    paint_log::replay_translated(painted_log, bounds.origin, clip);
-                    window.replay_scene_snapshot_translated(snapshot, bounds.origin, clip);
+                if let Some((_, _, snapshot, _, _, _, painted_log, captured_at)) = &self.cached {
+                    let moved = bounds.origin - *captured_at;
+                    paint_log::replay_translated(painted_log, moved, clip);
+                    window.replay_scene_snapshot_translated(snapshot, moved, clip);
                 }
             }
             None => {}
@@ -1825,6 +1830,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                             std::rc::Rc::clone(&entry.scroll_child_bounds),
                             std::rc::Rc::clone(&entry.debug_bounds),
                             std::rc::Rc::clone(&entry.painted_log),
+                            entry.origin,
                         )
                     })
                 })
