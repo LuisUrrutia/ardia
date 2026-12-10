@@ -1001,8 +1001,9 @@ impl AppCoordinator {
         let me = self.weak();
         let clock = self.clock();
         self.bridge.lock().blocker.launch_reading = true;
+        let reading = LaunchReading(me.clone());
         self.spawn(async move {
-            let _done = LaunchReading(me.clone());
+            let _reading = reading;
             for attempt in 0..LAUNCH_READS {
                 if attempt > 0 {
                     let backoff = Duration::from_secs(1 << (attempt - 1));
@@ -1017,13 +1018,14 @@ impl AppCoordinator {
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
-                if coordinator.is_shutting_down() || coordinator.blocker_extension().is_none() {
+                if coordinator.is_shutting_down() {
                     return;
                 }
                 if attempt > 0 {
-                    if coordinator
-                        .content_blocker_view()
-                        .is_some_and(|view| view.stats.error.is_none())
+                    if coordinator.blocker_extension().is_none()
+                        || coordinator
+                            .content_blocker_view()
+                            .is_some_and(|view| view.stats.error.is_none())
                     {
                         return;
                     }
