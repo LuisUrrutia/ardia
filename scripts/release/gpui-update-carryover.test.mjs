@@ -8,7 +8,7 @@ import test from "node:test";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const scripts = join(root, ".agents/skills/release/scripts");
-const { PHASES, SEED_PAGES, MARKS, carried, cookieWrite, seedSession, sessionMissing } = await import(join(scripts, "gpui-update-carryover.mjs"));
+const { PHASES, SEED_PAGES, MARKS, carried, cookieWrite, seedSession, sessionMissing, unwritten } = await import(join(scripts, "gpui-update-carryover.mjs"));
 
 test("the previous build starts on a session of two tabs, each build but the last adds its own mark, and the last only reads them back", () => {
   assert.deepEqual(PHASES, ["create", "read", "back"]);
@@ -29,6 +29,14 @@ test("carried names every mark whose persistent cookie or localStorage item is g
   assert.deepEqual(carried(`xc_persist=yes; localStorage {"c":"yes"}`, ["c"]), ["c"]);
   assert.deepEqual(carried(null, ["c"]), ["c"]);
   assert.deepEqual(carried("c_persist=yes; localStorage not json", ["c"]), ["c"]);
+});
+
+test("unwritten checks the session cookie a build just wrote as well as the persistent cookie and localStorage", () => {
+  assert.deepEqual(unwritten(`c_persist=yes; c_session=yes; localStorage {"c":"yes","n":null}`, "c"), []);
+  assert.deepEqual(unwritten(`c_persist=yes; localStorage {"c":"yes","n":null}`, "c"), ["c_session"]);
+  assert.deepEqual(unwritten(`c_persist=yes; xc_session=yes; localStorage {"c":"yes","n":null}`, "c"), ["c_session"]);
+  assert.deepEqual(unwritten(`c_session=yes; localStorage {"c":"yes","n":null}`, "c"), ["c_persist or c_ls"]);
+  assert.deepEqual(unwritten(null, "n"), ["n_persist or n_ls", "n_session"]);
 });
 
 test("sessionMissing lists the tabs a session.json doesn't hold", () => {

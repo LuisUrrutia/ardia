@@ -322,7 +322,9 @@ folder, runs `native-bench --prepared --only launch,session,windows --launch-run
 and `gate-verdict.mjs` reads the rounds pooled: a row fails when the pooled ranges separate, or when it's worse in
 every round by more than the previous release's own round-to-round spread. Exit 0 pass, 1 a row fails, 2 a round is
 invalid (a phase, run or sample missing, or the rounds measuring different builds: rerun it), 10 no candidate or
-control, 12 prepare, 13, 14 and 16 to 22 the rounds, 15 no verdict, 64 usage, 75 the lock (`stable-gate.sh --help`).
+control, 12 prepare, 13, 14 and 16 to 22 the rounds, 15 no verdict, 64 usage, 75 the lock, and 130, 143 or 129 when
+INT, TERM or HUP stopped it: it stops the running bench's whole process group and the app instances under `--out`
+before it exits, so the lock is never given back while a bench still runs (`stable-gate.sh --help`).
 
 **A React Native control (0.2.50, the control of 0.2.51).** The GPUI candidate brings no bench bundle to run on it and
 a shipped `main.jsbundle` has no bench channel, so pass the control's own with `--control-bundle`, built from its tag

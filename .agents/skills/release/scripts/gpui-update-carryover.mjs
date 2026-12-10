@@ -28,6 +28,12 @@ export function carried(value, marks) {
   return marks.filter((mark) => !new RegExp(`(^|; )${mark}_persist=yes(;|$)`).test(text) || stored[mark] !== "yes");
 }
 
+export function unwritten(value, mark) {
+  const text = typeof value === "string" ? value : "";
+  const missing = [`${mark}_session`].filter((name) => !new RegExp(`(^|; )${name}=yes(;|$)`).test(text));
+  return [...carried(value, [mark]).map(() => `${mark}_persist or ${mark}_ls`), ...missing];
+}
+
 export function sessionMissing(saved, urls) {
   return urls.filter((url) => !saved.includes(url));
 }
@@ -102,8 +108,8 @@ async function main() {
   const mark = MARKS[phase];
   if (mark) {
     const value = await pageValue(readUrl, cookieWrite(mark));
-    const missing = carried(value, [mark]);
-    line(!missing.length, `${who} saved a cookie and localStorage of its own in that tab`, value);
+    const missing = unwritten(value, mark);
+    line(!missing.length, `${who} saved a persistent and a session cookie and localStorage of its own in that tab`, missing.length ? `no ${missing.join(", ")}: ${value}` : value);
     report.pages.written = value;
     report.marks.push(mark);
   }
