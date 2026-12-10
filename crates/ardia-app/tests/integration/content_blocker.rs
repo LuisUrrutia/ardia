@@ -206,7 +206,7 @@ fn settings_reads_my_filters_and_saves_them_only_over_what_it_read() {
     assert!(saves[0].contains("const savedHidingRule"));
 }
 
-const LAUNCH_READS: usize = 6;
+const LAUNCH_READS: usize = ardia_app::content_blocker::LAUNCH_READS as usize;
 
 struct SlowLaunch {
     app: Arc<AppCoordinator>,
@@ -217,6 +217,10 @@ struct SlowLaunch {
 
 impl SlowLaunch {
     fn start(answers_from: usize) -> SlowLaunch {
+        SlowLaunch::with_extension(answers_from, Some(scratch_extension()))
+    }
+
+    fn with_extension(answers_from: usize, extension: Option<std::path::PathBuf>) -> SlowLaunch {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let engine = Arc::new(MockBrowserEngine::started());
         let reads = Arc::new(AtomicUsize::new(0));
@@ -250,9 +254,7 @@ impl SlowLaunch {
             now,
         };
         launch.hold_clock();
-        launch
-            .app
-            .set_content_blocker_extension(Some(scratch_extension()));
+        launch.app.set_content_blocker_extension(extension);
         launch.app.start();
         launch
     }
@@ -324,4 +326,13 @@ fn the_launch_read_stops_asking_a_blocker_that_never_answers() {
     launch.app.refresh_content_blocker();
     launch.wait_until_ready();
     assert_eq!(launch.reads(), LAUNCH_READS + 1);
+}
+
+#[test]
+fn a_build_without_ublock_still_tells_settings_why_at_launch() {
+    let launch = SlowLaunch::with_extension(0, None);
+    launch.wait(|view| view.stats.error.as_deref() == Some("not loaded"));
+    launch.advance(Duration::from_secs(60));
+    launch.wait_for_launch_read_to_end();
+    assert_eq!(launch.reads(), 0);
 }
