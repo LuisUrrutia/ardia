@@ -15,7 +15,7 @@ use ardia_state::{BrowserStore, DownloadId, ProfileId, TabId, WindowId};
 use ardia_theme::RgbaColor;
 use parking_lot::Mutex;
 
-use crate::coordinator::{AppCoordinator, Owner, ShellEffect};
+use crate::coordinator::{AppCoordinator, Owner, ShellEffect, Stray};
 use crate::favicons;
 use crate::maps::ProfileOwner;
 use ardia_ui::UiHost;
@@ -1699,7 +1699,7 @@ impl AppCoordinator {
         }
     }
 
-    fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo) {
+    fn shelter_private_tab(&self, tab: EngineTabId, by_page: bool, known: &Owner, info: &TabInfo) {
         let Some((window, Some(placeholder))) =
             self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
         else {
@@ -1711,7 +1711,10 @@ impl AppCoordinator {
             return;
         };
         log::info!("{tab} is private, so it moves to its own private window");
-        self.bridge.lock().strays.insert(window, tab);
+        self.bridge
+            .lock()
+            .strays
+            .insert(window, Stray { tab, by_page });
         if !info.url.is_empty() {
             self.dispatch_quietly(Action::UpdatePage {
                 tab: placeholder,
@@ -1915,7 +1918,7 @@ impl AppCoordinator {
         if let Some(known) = known.as_ref().filter(|known| known.owner.is_private())
             && (!window_private || elsewhere)
         {
-            self.shelter_private_tab(tab, known, &info);
+            self.shelter_private_tab(tab, opener.is_some(), known, &info);
             return;
         }
         if disposition == "popup" && self.opens_popup_window(window, tab, opener) {
@@ -2537,7 +2540,7 @@ impl AppCoordinator {
             let window = bridge
                 .strays
                 .iter()
-                .find(|(_, stray)| **stray == tab)
+                .find(|(_, stray)| stray.tab == tab)
                 .map(|(window, _)| window.clone());
             window.inspect(|window| {
                 bridge.strays.remove(window);
