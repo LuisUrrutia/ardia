@@ -242,14 +242,18 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
   let history = null;
   try {
     pin = JSON.parse(readFileSync(join(root, PIN_NAME), "utf8"));
-    history = JSON.parse(readFileSync(join(root, HISTORY_NAME), "utf8"));
+    const read = JSON.parse(readFileSync(join(root, HISTORY_NAME), "utf8"));
+    if (read?.version !== 1 || !read.plugins || typeof read.plugins !== "object" || Object.values(read.plugins).some((entries) => !Array.isArray(entries))) {
+      throw new Error("its version must be 1 and each of its plugins a list");
+    }
+    history = read;
   } catch (error) {
     fail(`${PIN_NAME} or ${HISTORY_NAME} can't be read: ${error.message}`);
   }
   for (const plugin of pin?.plugins ?? []) {
     const artifact = plugin.artifacts?.["macos-arm64"]?.sha256;
     if (!artifact || !history) continue;
-    const entry = (history.plugins?.[plugin.name] ?? []).find((recorded) => recorded.release === tag);
+    const entry = (history.plugins[plugin.name] ?? []).find((recorded) => recorded?.release === tag);
     let problem = null;
     if (!entry) problem = `${HISTORY_NAME} has no ${tag} entry for ${plugin.name} ${plugin.version}: add { "release": "${tag}", "version": "${plugin.version}", "artifact": "${artifact}" } to plugins.${plugin.name} and commit it with the release`;
     else if (entry.version !== plugin.version || entry.artifact !== artifact) problem = `${HISTORY_NAME}'s ${tag} entry for ${plugin.name} says ${entry.version} ${entry.artifact}, the pin is ${plugin.version} ${artifact}`;
