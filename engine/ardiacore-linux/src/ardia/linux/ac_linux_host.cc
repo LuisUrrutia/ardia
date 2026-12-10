@@ -575,12 +575,22 @@ class ViewportView : public views::WebView {
         holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
         return;
       }
+      if (aura::Window* container = holder()->GetNativeViewContainer();
+          container && container != holder()->native_view() && container->layer()) {
+        container->layer()->SetRoundedCornerRadius(radii);
+        container->layer()->SetIsFastRoundedCorner(true);
+        holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
+        return;
+      }
       holder()->SetNativeViewCornerRadii(radii);
       return;
     }
     if (holder()->layer_managed_by_views() && layer()) {
       layer()->SetMasksToBounds(false);
       layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
+    } else if (aura::Window* container = holder()->GetNativeViewContainer();
+               container && container != holder()->native_view() && container->layer()) {
+      container->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
     }
     holder()->SetNativeViewCornerRadii(radii);
   }
