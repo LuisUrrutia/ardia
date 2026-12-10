@@ -88,6 +88,36 @@ fn is_uniform(gradient: &BackdropGradient) -> bool {
         .all(|colors| colors[0] == colors[1])
 }
 
+fn gradient_axis(gradient: &BackdropGradient) -> [f32; 2] {
+    let [start_x, start_y] = gradient.start_point();
+    let [end_x, end_y] = gradient.end_point();
+    [end_x - start_x, end_y - start_y]
+}
+
+fn align_gradient_axes(from: &mut BackdropGradient, to: &mut BackdropGradient) {
+    let [from_x, from_y] = gradient_axis(from);
+    let [to_x, to_y] = gradient_axis(to);
+    if from_x * to_x + from_y * to_y >= 0.0 {
+        return;
+    }
+    let reversed = if from.len() != to.len() && is_uniform(from) {
+        from
+    } else {
+        to
+    };
+    *reversed = BackdropGradient::new(
+        reversed
+            .colors()
+            .iter()
+            .copied()
+            .zip(reversed.locations())
+            .rev()
+            .map(|(color, location)| (color, 1.0 - location)),
+        reversed.end_point(),
+        reversed.start_point(),
+    );
+}
+
 pub fn blend_gradient(
     from: Option<&BackdropGradient>,
     to: Option<&BackdropGradient>,
@@ -98,45 +128,55 @@ pub fn blend_gradient(
         (Some(from), None) => Some(faded(from, 1.0 - t)),
         (None, Some(to)) => Some(faded(to, t)),
         (Some(from), Some(to)) => {
-            let different_stop_counts = from.len() != to.len();
-            let (start, end) = if different_stop_counts && is_uniform(from) {
-                (to.start_point(), to.end_point())
-            } else if different_stop_counts && is_uniform(to) {
-                (from.start_point(), from.end_point())
-            } else {
-                (
-                    std::array::from_fn(|i| lerp(from.start_point()[i], to.start_point()[i], t)),
-                    std::array::from_fn(|i| lerp(from.end_point()[i], to.end_point()[i], t)),
-                )
-            };
-            if from.len() == to.len() {
-                Some(BackdropGradient::new(
-                    from.colors()
-                        .iter()
-                        .zip(to.colors())
-                        .zip(from.locations().iter().zip(to.locations()))
-                        .map(|((a, b), (la, lb))| (lerp_rgba(*a, *b, t), lerp(*la, *lb, t))),
-                    start,
-                    end,
-                ))
-            } else {
-                let stops = if from.len() > to.len() { from } else { to }.locations();
-                Some(BackdropGradient::new(
-                    stops.iter().copied().map(|position| {
-                        (
-                            lerp_rgba(
-                                sample_gradient(from, position),
-                                sample_gradient(to, position),
-                                t,
-                            ),
-                            position,
-                        )
-                    }),
-                    start,
-                    end,
-                ))
-            }
+            let (mut from, mut to) = (*from, *to);
+            align_gradient_axes(&mut from, &mut to);
+            Some(blend_aligned_gradients(&from, &to, t))
         }
+    }
+}
+
+fn blend_aligned_gradients(
+    from: &BackdropGradient,
+    to: &BackdropGradient,
+    t: f32,
+) -> BackdropGradient {
+    let different_stop_counts = from.len() != to.len();
+    let (start, end) = if different_stop_counts && is_uniform(from) {
+        (to.start_point(), to.end_point())
+    } else if different_stop_counts && is_uniform(to) {
+        (from.start_point(), from.end_point())
+    } else {
+        (
+            std::array::from_fn(|i| lerp(from.start_point()[i], to.start_point()[i], t)),
+            std::array::from_fn(|i| lerp(from.end_point()[i], to.end_point()[i], t)),
+        )
+    };
+    if !different_stop_counts {
+        BackdropGradient::new(
+            from.colors()
+                .iter()
+                .zip(to.colors())
+                .zip(from.locations().iter().zip(to.locations()))
+                .map(|((a, b), (la, lb))| (lerp_rgba(*a, *b, t), lerp(*la, *lb, t))),
+            start,
+            end,
+        )
+    } else {
+        let stops = if from.len() > to.len() { from } else { to }.locations();
+        BackdropGradient::new(
+            stops.iter().copied().map(|position| {
+                (
+                    lerp_rgba(
+                        sample_gradient(from, position),
+                        sample_gradient(to, position),
+                        t,
+                    ),
+                    position,
+                )
+            }),
+            start,
+            end,
+        )
     }
 }
 
@@ -200,18 +240,19 @@ fn blend_premultiplied(
     group: f32,
 ) -> Option<BackdropGradient> {
     let absent = |gradient: &BackdropGradient| (recolored(gradient, |c| Rgba { a: 0.0, ..c }), 0.0);
-    let ((from, from_opacity), (to, to_opacity)) = match (from, to) {
+    let ((mut from, from_opacity), (mut to, to_opacity)) = match (from, to) {
         (None, None) => return None,
         (Some((from, opacity)), None) => ((*from, opacity), absent(from)),
         (None, Some((to, opacity))) => (absent(to), (*to, opacity)),
         (Some((from, f)), Some((to, o))) => ((*from, f), (*to, o)),
     };
-    let hue = blend_gradient(Some(&from), Some(&to), t)?;
-    let weight = blend_gradient(
-        Some(&premultiplied(&from, from_opacity)),
-        Some(&premultiplied(&to, to_opacity)),
+    align_gradient_axes(&mut from, &mut to);
+    let hue = blend_aligned_gradients(&from, &to, t);
+    let weight = blend_aligned_gradients(
+        &premultiplied(&from, from_opacity),
+        &premultiplied(&to, to_opacity),
         t,
-    )?;
+    );
     Some(BackdropGradient::new(
         hue.colors()
             .iter()
@@ -618,6 +659,27 @@ mod gradient_tests {
     }
 
     #[test]
+    fn the_same_gradient_on_a_reversed_axis_keeps_its_uneven_stops() {
+        let stops = [
+            (stop(0.2).colors()[0], 0.0),
+            (stop(0.5).colors()[0], 0.25),
+            (stop(0.9).colors()[0], 1.0),
+        ];
+        let reversed = [(stops[2].0, 0.0), (stops[1].0, 0.75), (stops[0].0, 1.0)];
+        for (start, end) in [
+            ([0.5, 0.0], [0.5, 1.0]),
+            ([0.0, 0.5], [1.0, 0.5]),
+            ([0.0, 0.0], [1.0, 1.0]),
+            ([1.0, 0.0], [0.0, 1.0]),
+        ] {
+            let from = BackdropGradient::new(stops, start, end);
+            let to = BackdropGradient::new(reversed, end, start);
+            assert_eq!(blend_gradient(Some(&from), Some(&to), 0.5), Some(from));
+            assert_eq!(blend_gradient(Some(&to), Some(&from), 0.5), Some(to));
+        }
+    }
+
+    #[test]
     fn a_gradient_fades_out_toward_a_plain_backdrop() {
         let out = blend_gradient(Some(&stop(1.0)), None, 0.75).expect("from");
         assert!((out.colors()[0].a - 0.25).abs() < 1e-5);
@@ -644,7 +706,7 @@ mod gradient_tests {
         ardia_theme::Theme::preset(ardia_theme::ThemeFamily::Preset(color), dark).treatment()
     }
 
-    fn custom(dark: bool, colors: [[f32; 3]; 3]) -> ardia_theme::WindowTreatment {
+    fn custom(dark: bool, colors: [[f32; 3]; 3], angle: f32) -> ardia_theme::WindowTreatment {
         let mut treatment = inbuilt(ardia_theme::ProfileColor::Plum, dark);
         treatment.custom = Some(ardia_theme::CustomBackdrop {
             colors: colors
@@ -656,7 +718,7 @@ mod gradient_tests {
             grain: 0.64,
             texture: ardia_theme::ThemeTexture::Grain,
             appearance: ardia_theme::ThemeMode::Auto,
-            angle: 135.0,
+            angle,
         });
         treatment
     }
@@ -774,8 +836,8 @@ mod gradient_tests {
             let green = look(&inbuilt(Green, dark));
             let blue = look(&inbuilt(Blue, dark));
             let inbuilt_plum = look(&inbuilt(Plum, dark));
-            let custom_plum = look(&custom(dark, plum));
-            let custom_teal = look(&custom(dark, teal));
+            let custom_plum = look(&custom(dark, plum, 135.0));
+            let custom_teal = look(&custom(dark, teal, 135.0));
             assert!(green.1.base.is_none() && custom_plum.1.base.is_some());
             for (name, from, to) in [
                 ("inbuilt -> custom", &green, &custom_plum),
@@ -790,9 +852,45 @@ mod gradient_tests {
     }
 
     #[test]
+    fn opposite_profile_theme_angles_keep_a_full_gradient_throughout_the_fade() {
+        let axis_length = |gradient: BackdropGradient| {
+            let [x, y] = gradient_axis(&gradient);
+            x.hypot(y)
+        };
+        let plum = [[0.47, 0.22, 0.45], [0.33, 0.17, 0.36], [0.6, 0.35, 0.55]];
+        let teal = [[0.1, 0.45, 0.42], [0.2, 0.3, 0.5], [0.05, 0.2, 0.3]];
+        for dark in [true, false] {
+            let preset = look(&inbuilt(ardia_theme::ProfileColor::Green, dark));
+            let custom_up = look(&custom(dark, plum, 0.0));
+            let custom_down = look(&custom(dark, teal, 180.0));
+            for (name, from, to) in [
+                ("preset -> custom", &preset, &custom_up),
+                ("custom -> preset", &custom_up, &preset),
+                ("custom 0° -> 180°", &custom_up, &custom_down),
+                ("custom 180° -> 0°", &custom_down, &custom_up),
+            ] {
+                let endpoint_reach = |look: &(BackdropLayerSpec, BackdropGradients)| {
+                    axis_length(drawn_gradients(&look.0, &look.1, WINDOW).base.unwrap())
+                };
+                let min_reach = endpoint_reach(from).min(endpoint_reach(to));
+                for step in 1..120 {
+                    let t = step as f32 / 120.0;
+                    let (_, blend) =
+                        blend_looks((&from.0, &from.1), (&to.0, &to.1), t, WINDOW, false);
+                    assert!(
+                        axis_length(blend.base.unwrap()) >= min_reach - 1e-5,
+                        "{name} dark={dark} t={t}: the gradient axis shrank below both endpoints"
+                    );
+                }
+                assert_smooth(&format!("{name} dark={dark}"), from, to);
+            }
+        }
+    }
+
+    #[test]
     fn a_mixed_native_gradient_preserves_each_endpoints_color_space() {
         let preset = look(&inbuilt(ardia_theme::ProfileColor::Green, true));
-        let custom = look(&custom(true, [[0.6, 0.15, 0.45]; 3]));
+        let custom = look(&custom(true, [[0.6, 0.15, 0.45]; 3], 135.0));
         let (_, custom_p3) = look_in_display_p3((&custom.0, &custom.1));
         let expected = custom_p3.base.unwrap().colors()[0];
         assert_ne!(expected, custom.1.base.unwrap().colors()[0]);
