@@ -474,12 +474,96 @@ pub fn acts_for_others(path: &str) -> bool {
         .any(|root| stem.strip_prefix(root).is_some_and(is_version_suffix))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod runners {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    const FOLDERS: &[&str] = &[
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ];
+
+    #[cfg(target_os = "macos")]
+    const FOLDERS: &[&str] = &[
+        "/opt/homebrew/sbin",
+        "/opt/homebrew/bin",
+        "/opt/local/sbin",
+        "/opt/local/bin",
+        "/usr/local/sbin",
+        "/usr/local/bin",
+    ];
+
+    pub(super) fn folders() -> Vec<std::path::PathBuf> {
+        let searched = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut folders: Vec<std::path::PathBuf> = Vec::new();
+        for folder in FOLDERS
+            .iter()
+            .map(std::path::PathBuf::from)
+            .chain(searched)
+            .filter(|folder| folder.is_absolute())
+            .filter_map(|folder| std::fs::canonicalize(folder).ok())
+        {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
+    }
+
+    static SCANS: AtomicUsize = AtomicUsize::new(0);
+    const SCAN_LIMIT: usize = 16;
+    const SCAN_DEADLINE: Duration = Duration::from_secs(2);
+
+    struct ScanSlot(&'static AtomicUsize);
+
+    impl Drop for ScanSlot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    pub(super) fn within<T: Send + 'static>(
+        running: &'static AtomicUsize,
+        limit: usize,
+        deadline: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let taken = running.fetch_add(1, Ordering::AcqRel);
+        let slot = ScanSlot(running);
+        if taken >= limit {
+            return None;
+        }
+        let (sender, finished) = std::sync::mpsc::sync_channel(1);
+        let carried = crate::counted::carried();
+        std::thread::Builder::new()
+            .name("ardia-runner-scan".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                let found = work();
+                drop(slot);
+                let _ = sender.send(found);
+            })
+            .ok()?;
+        finished.recv_timeout(deadline).ok()
+    }
+
+    pub(super) fn in_time(scan: impl FnOnce() -> bool + Send + 'static) -> Option<bool> {
+        within(&SCANS, SCAN_LIMIT, SCAN_DEADLINE, scan)
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     use sha2::{Digest, Sha256};
 
@@ -594,34 +678,6 @@ mod linux {
                 .is_some_and(|own| super::launched_from_own_install(&own, path))
     }
 
-    const RUNNER_FOLDERS: &[&str] = &[
-        "/usr/local/sbin",
-        "/usr/local/bin",
-        "/usr/sbin",
-        "/usr/bin",
-        "/sbin",
-        "/bin",
-    ];
-
-    fn runner_folders() -> Vec<std::path::PathBuf> {
-        let searched = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let mut folders: Vec<std::path::PathBuf> = Vec::new();
-        for folder in RUNNER_FOLDERS
-            .iter()
-            .map(std::path::PathBuf::from)
-            .chain(searched)
-            .filter(|folder| folder.is_absolute())
-            .filter_map(|folder| std::fs::canonicalize(folder).ok())
-        {
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-        }
-        folders
-    }
-
     struct RunningFile {
         device: u64,
         inode: u64,
@@ -671,52 +727,12 @@ mod linux {
         })
     }
 
-    static RUNNER_SCANS: AtomicUsize = AtomicUsize::new(0);
-    const RUNNER_SCAN_LIMIT: usize = 16;
-    const RUNNER_SCAN_DEADLINE: Duration = Duration::from_secs(2);
-
-    struct ScanSlot(&'static AtomicUsize);
-
-    impl Drop for ScanSlot {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-
-    pub(super) fn within<T: Send + 'static>(
-        running: &'static AtomicUsize,
-        limit: usize,
-        deadline: Duration,
-        work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
-        let taken = running.fetch_add(1, Ordering::AcqRel);
-        let slot = ScanSlot(running);
-        if taken >= limit {
-            return None;
-        }
-        let (sender, finished) = std::sync::mpsc::sync_channel(1);
-        let carried = crate::counted::carried();
-        std::thread::Builder::new()
-            .name("ardia-runner-scan".into())
-            .spawn(move || {
-                let _counting = carried.enter();
-                let found = work();
-                drop(slot);
-                let _ = sender.send(found);
-            })
-            .ok()?;
-        finished.recv_timeout(deadline).ok()
-    }
-
     fn copies_a_runner_in_time(running: &std::fs::Metadata, digest: &str) -> Option<bool> {
         let running = running.clone();
         let digest = digest.to_owned();
-        within(
-            &RUNNER_SCANS,
-            RUNNER_SCAN_LIMIT,
-            RUNNER_SCAN_DEADLINE,
-            move || copies_a_runner(&runner_folders(), &running, &digest),
-        )
+        super::runners::in_time(move || {
+            copies_a_runner(&super::runners::folders(), &running, &digest)
+        })
     }
 
     pub(super) type RunnerCheck = dyn Fn(&std::fs::Metadata, &str) -> Option<bool>;
@@ -831,6 +847,11 @@ mod mac {
         ) -> OSStatus;
         fn SecCodeCopySelf(flags: u32, code: *mut CFTypeRef) -> OSStatus;
         fn SecCodeCopyStaticCode(code: CFTypeRef, flags: u32, out: *mut CFTypeRef) -> OSStatus;
+        fn SecStaticCodeCreateWithPath(
+            path: CFTypeRef,
+            flags: u32,
+            out: *mut CFTypeRef,
+        ) -> OSStatus;
         fn SecCodeCopySigningInformation(
             code: CFTypeRef,
             flags: u32,
@@ -855,11 +876,15 @@ mod mac {
 
     impl Owned {
         fn take(status: OSStatus, object: CFTypeRef) -> Option<Self> {
-            if status == 0 && !object.is_null() {
-                return Some(Self(object));
+            let owned = Self::quietly(status, object);
+            if owned.is_none() {
+                ardia_telemetry::counts::count("cli_socket_peer_lookup_failures");
             }
-            ardia_telemetry::counts::count("cli_socket_peer_lookup_failures");
-            None
+            owned
+        }
+
+        fn quietly(status: OSStatus, object: CFTypeRef) -> Option<Self> {
+            (status == 0 && !object.is_null()).then_some(Self(object))
         }
     }
 
@@ -933,9 +958,73 @@ mod mac {
 
     pub fn resolve(token: &PeerToken) -> ControlPeer {
         match guest(token) {
-            Some(code) => resolve_code(&code, token.pid()),
+            Some(code) => unless_it_copies_a_runner(
+                resolve_code(&code, token.pid()),
+                &copies_a_runner_in_time,
+            ),
             None => ControlPeer::unknown(token.pid()),
         }
+    }
+
+    const UNCHECKED_PEERS: &str = "control_mac_peer_runner_scan_unfinished";
+
+    pub(super) type RunnerCheck = dyn Fn(&str) -> Option<bool>;
+
+    pub(super) fn unless_it_copies_a_runner(
+        peer: ControlPeer,
+        runner_check: &RunnerCheck,
+    ) -> ControlPeer {
+        if !matches!(peer.signer, Signer::Other) || peer.acts_for_others() {
+            return peer;
+        }
+        let Some(cdhash) = peer.cdhash.as_deref() else {
+            return peer;
+        };
+        match runner_check(cdhash) {
+            Some(false) => peer,
+            Some(true) => ControlPeer {
+                cdhash: None,
+                ..peer
+            },
+            None => {
+                ardia_telemetry::counts::count(UNCHECKED_PEERS);
+                ControlPeer {
+                    cdhash: None,
+                    ..peer
+                }
+            }
+        }
+    }
+
+    pub(super) fn file_cdhash(path: &std::path::Path) -> Option<String> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let mut fixed: CFTypeRef = std::ptr::null();
+        let status =
+            unsafe { SecStaticCodeCreateWithPath(Retained::as_ptr(&url).cast(), 0, &mut fixed) };
+        let fixed = Owned::quietly(status, fixed)?;
+        let mut info: CFTypeRef = std::ptr::null();
+        let status =
+            unsafe { SecCodeCopySigningInformation(fixed.0, SIGNING_INFORMATION, &mut info) };
+        let info = Owned::quietly(status, info)?;
+        unique_hash(unsafe { (info.0 as *const AnyObject).as_ref() }?)
+    }
+
+    pub(super) fn copies_a_runner(folders: &[std::path::PathBuf], cdhash: &str) -> bool {
+        folders.iter().any(|folder| {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                return false;
+            };
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                path.to_str().is_some_and(super::acts_for_others)
+                    && file_cdhash(&path).as_deref() == Some(cdhash)
+            })
+        })
+    }
+
+    fn copies_a_runner_in_time(cdhash: &str) -> Option<bool> {
+        let cdhash = cdhash.to_owned();
+        super::runners::in_time(move || copies_a_runner(&super::runners::folders(), &cdhash))
     }
 
     pub fn resolve_self() -> ControlPeer {
@@ -994,6 +1083,12 @@ mod mac {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    fn unique_hash(dict: &AnyObject) -> Option<String> {
+        value(dict, unsafe { kSecCodeInfoUnique })
+            .and_then(|v| v.downcast_ref::<NSData>())
+            .map(|data| hex(&data.to_vec()))
+    }
+
     fn static_path(code: &Owned) -> Option<String> {
         let mut url: CFTypeRef = std::ptr::null();
         let status = unsafe { SecCodeCopyPath(code.0, 0, &mut url) };
@@ -1027,10 +1122,7 @@ mod mac {
             .map(|p| p.to_string())
             .or_else(|| static_path(&fixed));
         let identifier = dict.and_then(|d| text_value(d, unsafe { kSecCodeInfoIdentifier }));
-        let declared_hash = dict
-            .and_then(|d| value(d, unsafe { kSecCodeInfoUnique }))
-            .and_then(|v| v.downcast_ref::<NSData>())
-            .map(|data| hex(&data.to_vec()));
+        let declared_hash = dict.and_then(unique_hash);
         let flags = dict
             .and_then(|d| value(d, unsafe { kSecCodeInfoFlags }))
             .and_then(|v| v.downcast_ref::<NSNumber>())
@@ -1667,6 +1759,46 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_renamed_copy_of_an_ad_hoc_signed_runner_is_never_remembered_on_macos() {
+        let runners = tempfile::tempdir().expect("runners");
+        let socat = runners.path().join("socat");
+        std::fs::copy("/bin/sleep", &socat).expect("copy");
+        let identifier = "socat-55554944a1";
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--identifier", identifier])
+            .arg(&socat)
+            .status()
+            .expect("codesign");
+        assert!(signed.success());
+        let dir = tempfile::tempdir().expect("dir");
+        let agent = dir.path().join("agent");
+        std::fs::copy(&socat, &agent).expect("copy");
+        let cdhash = mac::file_cdhash(&agent).expect("an ad-hoc cdhash");
+        let peer = ControlPeer {
+            path: Some(agent.to_str().expect("utf-8").to_owned()),
+            identifier: Some(identifier.into()),
+            cdhash: Some(cdhash.clone()),
+            ..ControlPeer::unknown(1)
+        };
+        assert!(!peer.acts_for_others());
+        assert!(peer.approval_key().is_some());
+        let folders = vec![runners.path().canonicalize().expect("canonical")];
+        let copied = mac::unless_it_copies_a_runner(peer.clone(), &move |cdhash| {
+            Some(mac::copies_a_runner(&folders, cdhash))
+        });
+        assert_eq!(copied.cdhash, None);
+        assert_eq!(copied.approval_key(), None);
+        let unrelated = vec![dir.path().canonicalize().expect("canonical")];
+        let keyed = mac::unless_it_copies_a_runner(peer.clone(), &move |cdhash| {
+            Some(mac::copies_a_runner(&unrelated, cdhash))
+        });
+        assert_eq!(keyed.cdhash.as_deref(), Some(cdhash.as_str()));
+        let late = mac::unless_it_copies_a_runner(peer, &|_| None);
+        assert_eq!(late.approval_key(), None);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_runner_scan_answers_whether_a_program_is_keyed() {
@@ -1693,7 +1825,7 @@ pub(crate) mod tests {
         let held = std::sync::Arc::new(parking_lot::Mutex::new(held));
         let hung = move |_: &std::fs::Metadata, _: &str| {
             let held = held.clone();
-            linux::within(&SCANS, 1, Duration::from_millis(100), move || {
+            runners::within(&SCANS, 1, Duration::from_millis(100), move || {
                 let _ = held.lock().recv();
                 false
             })
@@ -1713,7 +1845,7 @@ pub(crate) mod tests {
         assert_eq!(peer.approval_key(), None);
         let started = Instant::now();
         assert_eq!(
-            linux::within(&SCANS, 1, Duration::from_secs(30), || true),
+            runners::within(&SCANS, 1, Duration::from_secs(30), || true),
             None,
             "a scan still stuck holds its slot, so no new thread is started"
         );
@@ -1725,7 +1857,7 @@ pub(crate) mod tests {
             std::thread::yield_now();
         }
         assert_eq!(
-            linux::within(&SCANS, 1, Duration::from_secs(10), || true),
+            runners::within(&SCANS, 1, Duration::from_secs(10), || true),
             Some(true)
         );
     }
