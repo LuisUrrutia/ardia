@@ -184,6 +184,9 @@ impl TabDragGhost {
     }
 }
 
+const TAB_DRAG_GHOST_RADIUS: f32 = 10.0;
+const TAB_DRAG_GHOST_BORDER: f32 = 0.5;
+
 impl Render for TabDragGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = &self.drag.p;
@@ -192,9 +195,9 @@ impl Render for TabDragGhost {
             .w(px(200.))
             .h(px(34.))
             .px(px(9.))
-            .rounded(px(10.))
+            .rounded(px(TAB_DRAG_GHOST_RADIUS))
             .bg(Hsla::white().opacity(0.15))
-            .border(px(0.5))
+            .border(px(TAB_DRAG_GHOST_BORDER))
             .border_color(p.tab_selected_border)
             .flex()
             .items_center()
@@ -203,7 +206,11 @@ impl Render for TabDragGhost {
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
             .when_some(self.drag.container, |d, mark| {
-                d.child(crate::sidebar::row_look::container_wash(mark, 10.))
+                d.child(crate::sidebar::row_look::container_wash_inside_border(
+                    mark,
+                    TAB_DRAG_GHOST_RADIUS,
+                    TAB_DRAG_GHOST_BORDER,
+                ))
             })
             .child(render_favicon(&self.drag.favicon, 16., p))
             .child(

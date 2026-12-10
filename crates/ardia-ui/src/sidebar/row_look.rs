@@ -376,6 +376,10 @@ pub fn container_wash(mark: ContainerMark, radius: f32) -> Div {
     container_wash_inset(mark, radius, CONTAINER_LINE_INSET)
 }
 
+pub fn container_wash_inside_border(mark: ContainerMark, radius: f32, border: f32) -> Div {
+    container_wash(mark, (radius - border).max(0.0))
+}
+
 pub fn container_wash_inset(mark: ContainerMark, radius: f32, line_inset: f32) -> Div {
     match mark.style {
         ContainerIndicator::Tint => div()
