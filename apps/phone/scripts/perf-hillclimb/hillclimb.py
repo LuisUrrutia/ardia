@@ -2191,6 +2191,9 @@ def host_mark(part):
     host = part.get("host")
     if not isinstance(host, dict):
         return "not sampled"
+    if not host.get("under_load") and all(
+            (sample or {}).get("load1") is None for sample in (host.get("before"), host.get("after"))):
+        return "not sampled"
     return f"LOADED: {host.get('why')}" if host.get("under_load") else "calm"
 
 
