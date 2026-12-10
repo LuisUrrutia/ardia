@@ -25,6 +25,8 @@ pub enum DeviceKind {
 }
 
 const GOOGLE_DRIVE_PREFIX: &str = "ardia-google-drive:";
+const RELAY_PREFIX: &str = "ardia-relay:";
+pub const DEFAULT_RELAY_URL: &str = "https://sync.ardia.dev";
 
 pub fn google_drive_account(location: &str) -> Option<&str> {
     let account = location.strip_prefix(GOOGLE_DRIVE_PREFIX)?;
@@ -37,6 +39,25 @@ pub fn google_drive_account(location: &str) -> Option<&str> {
 
 pub fn google_drive_location(account: &str) -> String {
     format!("{GOOGLE_DRIVE_PREFIX}{account}")
+}
+
+pub fn relay_url(location: &str) -> Option<&str> {
+    let url = location.strip_prefix(RELAY_PREFIX)?.trim_end_matches('/');
+    let valid = url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("http://[::1]:")
+        || url == "http://127.0.0.1"
+        || url == "http://localhost";
+    (valid && url.len() <= 512 && !url.bytes().any(|b| b.is_ascii_whitespace())).then_some(url)
+}
+
+pub fn relay_location(url: &str) -> String {
+    format!("{RELAY_PREFIX}{}", url.trim_end_matches('/'))
+}
+
+pub fn relay_offered() -> bool {
+    true
 }
 
 pub const STALE_ICLOUD_DEFAULTS: [&str; 2] = [
@@ -187,6 +208,9 @@ pub enum SyncAction {
     ChooseFolder,
     ChooseGoogleDrive {
         cleanup: bool,
+    },
+    ChooseRelay {
+        url: Option<String>,
     },
     SetFolder(String),
     FolderInfo(Option<String>),

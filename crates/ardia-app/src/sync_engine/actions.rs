@@ -76,6 +76,10 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
                 Err(error) => SyncAnswer::Failed(error),
             }
         }
+        SyncAction::ChooseRelay { url } => match engine.choose_relay(url) {
+            Ok(location) => SyncAnswer::Path(Some(location)),
+            Err(error) => SyncAnswer::Failed(error),
+        },
         SyncAction::SetFolder(path) => {
             engine.set_folder(&path);
             SyncAnswer::Done
@@ -169,7 +173,8 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             .is_some(),
         ),
         SyncAction::RevealFolder(path)
-            if ardia_ui::sync_api::google_drive_account(&path).is_some() =>
+            if ardia_ui::sync_api::google_drive_account(&path).is_some()
+                || ardia_ui::sync_api::relay_url(&path).is_some() =>
         {
             SyncAnswer::Done
         }

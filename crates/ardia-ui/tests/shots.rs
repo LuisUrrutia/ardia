@@ -1072,6 +1072,49 @@ mod mac {
         );
     }
 
+    fn shoot_settings_sync_location() {
+        for dark in [false, true] {
+            let platform = gpui_platform::current_platform(true);
+            let mut cx = HeadlessAppContext::with_platform(
+                platform.text_system(),
+                Arc::new(()),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.update(bind_global_keybindings);
+            let host = MockUiHost::fresh();
+            host.open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+                .expect("a window");
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", if dark { "dark" } else { "light" }),
+                from_sync: false,
+            });
+            let shared: Arc<dyn UiHost> = host.clone();
+            let handle = cx
+                .update(|cx| {
+                    ardia_ui::settings::request_pane(ardia_ui::settings::rows::Pane::General, cx);
+                    ardia_ui::open_settings_window(shared, cx)
+                })
+                .expect("settings open");
+            let mut shot = Shot {
+                cx,
+                host,
+                window: WindowId::new("settings"),
+                handle,
+            };
+            shot.settle();
+            let (top, height) = reveal(&mut shot, "sync-more");
+            shot.save(
+                if dark {
+                    "settings-sync-dark"
+                } else {
+                    "settings-sync-light"
+                },
+                top,
+                height,
+            );
+        }
+    }
+
     fn shoot_the_auto_hide_tabs_row_in_settings() {
         for dark in [false, true] {
             let platform = gpui_platform::current_platform(true);
@@ -2640,6 +2683,7 @@ mod mac {
             ),
             ("sidebar-media-card", shoot_the_sidebar_media_card),
             ("bulk-sleep-menus", shoot_bulk_sleep_tab_menus),
+            ("settings-sync", shoot_settings_sync_location),
         ];
         if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {
             for &(name, film) in films {

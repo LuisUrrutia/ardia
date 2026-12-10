@@ -575,7 +575,9 @@ pub fn run(
             advanced_menu_items(
                 locked,
                 info.as_ref().is_some_and(|i| {
-                    i.exists && crate::sync_api::google_drive_account(&i.path).is_none()
+                    i.exists
+                        && crate::sync_api::google_drive_account(&i.path).is_none()
+                        && crate::sync_api::relay_url(&i.path).is_none()
                 }),
             ),
             window,
@@ -595,6 +597,22 @@ pub fn run(
         ),
         "menu:folder" | "chooseFolder" => {
             choose_then(view, cx, |view, _, cx| reload_folder(view, cx))
+        }
+        "chooseRelay" => {
+            view.sync.failure = None;
+            ask(
+                view,
+                SyncAction::ChooseRelay { url: None },
+                cx,
+                |view, answer, cx| match answer {
+                    SyncAnswer::Path(Some(_)) => {
+                        view.sync.seen = None;
+                        reload_folder(view, cx);
+                    }
+                    SyncAnswer::Failed(problem) => view.sync.failure = Some(problem),
+                    _ => (),
+                },
+            );
         }
         "chooseGoogleDrive" | "finishDriveCleanup" => {
             if !view.sync.choosing_google_drive {
@@ -1032,7 +1050,9 @@ pub fn label_of(info: &FolderInfo) -> String {
 }
 
 pub fn label_of_on(platform: Platform, info: &FolderInfo) -> String {
-    if crate::sync_api::google_drive_account(&info.path).is_some() {
+    if crate::sync_api::relay_url(&info.path).is_some() {
+        "Ardia Sync Relay".into()
+    } else if crate::sync_api::google_drive_account(&info.path).is_some() {
         "Google Drive".into()
     } else {
         folder_label_on(platform, &info.path, home().as_deref())
@@ -1819,7 +1839,8 @@ pub fn off_detail_on(platform: Platform, info: Option<&FolderInfo>) -> String {
     if info.is_some_and(|i| i.has_sync_data) {
         return "Synced data found. Enter your recovery phrase to join.".to_owned();
     }
-    if !starts_folder_sync(platform) {
+    let is_relay = info.is_some_and(|i| crate::sync_api::relay_url(&i.path).is_some());
+    if !starts_folder_sync(platform) && !is_relay {
         return format!(
             "End-to-end encrypted through a synced folder. Turn on sync on a Mac or Linux computer first, then choose the same folder on this {}.",
             crate::platform_copy::computer(platform)
@@ -1946,6 +1967,9 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
     if !status.enabled {
         let has_data = info.as_ref().is_some_and(|i| i.has_sync_data);
         let no_icloud = no_icloud(info.as_ref());
+        let using_relay = info
+            .as_ref()
+            .is_some_and(|i| crate::sync_api::relay_url(&i.path).is_some());
         let busy = view.sync.turning_on;
         let primary = if has_data {
             button(
@@ -1962,7 +1986,9 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 "sync-turn-on",
                 if busy { "Turning On…" } else { "Turn On" },
                 ButtonKind::Primary,
-                busy || no_icloud || needs_folder(info.as_ref()) || !starts_folder_sync(PLATFORM),
+                busy || no_icloud
+                    || needs_folder(info.as_ref())
+                    || (!starts_folder_sync(PLATFORM) && !using_relay),
                 cmd("turnOn"),
             )
         };
@@ -1983,35 +2009,46 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 primary,
             ],
         )];
-        if crate::sync_api::google_drive_offered() {
+        if crate::sync_api::relay_offered() || crate::sync_api::google_drive_offered() {
             let choosing = view.sync.choosing_google_drive;
+            let mut buttons = vec![button(
+                view,
+                "sync-choose-folder",
+                "Choose Folder…",
+                ButtonKind::Plain,
+                choosing,
+                cmd("chooseFolder"),
+            )];
+            if crate::sync_api::relay_offered() {
+                buttons.push(button(
+                    view,
+                    "sync-choose-relay",
+                    "Use Ardia Relay",
+                    ButtonKind::Plain,
+                    choosing || busy,
+                    cmd("chooseRelay"),
+                ));
+            }
+            if crate::sync_api::google_drive_offered() {
+                buttons.push(button(
+                    view,
+                    "sync-choose-drive",
+                    if choosing {
+                        "Signing In…"
+                    } else {
+                        "Use Google Drive…"
+                    },
+                    ButtonKind::Plain,
+                    choosing || busy,
+                    cmd("chooseGoogleDrive"),
+                ));
+            }
             rows.push(row(
                 &p,
                 None,
                 Some("Sync location".into()),
                 info.as_ref().map(label_of),
-                vec![
-                    button(
-                        view,
-                        "sync-choose-folder",
-                        "Choose Folder…",
-                        ButtonKind::Plain,
-                        choosing,
-                        cmd("chooseFolder"),
-                    ),
-                    button(
-                        view,
-                        "sync-choose-drive",
-                        if choosing {
-                            "Signing In…"
-                        } else {
-                            "Use Google Drive…"
-                        },
-                        ButtonKind::Plain,
-                        choosing || busy,
-                        cmd("chooseGoogleDrive"),
-                    ),
-                ],
+                buttons,
             ));
         }
         if crate::sync_api::google_drive_offered()

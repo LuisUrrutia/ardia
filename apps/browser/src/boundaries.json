@@ -3418,6 +3418,20 @@
         "apps/vault/src/repository.ts#export function conflicted("
       ],
       "detected": false
+    },
+    {
+      "id": "sync-relay:client-and-server",
+      "source": "sync",
+      "guard": "The desktop and mobile sync relay clients enforce https (http only on loopback), sign every authenticated HTTP and WebSocket request with a per-device Ed25519 key over method, path, timestamp and body SHA-256, cap streamed responses, and open every returned blob with AES-256-GCM bound to chain, scope and file id so tampered or swapped payloads fail authentication and are marked damaged. The Hexclave sync relay validates all chain, scope and file tags, checks Ed25519 signatures within a 5-minute clock window, keys rate limiters from the configured proxy header (fly-client-ip on Hexclave) or peer IP, enforces per-chain byte/device/scope quotas (413) and token buckets (429), rejects reused sequences with mismatched hashes (409 SeqReused), stale cursors (409 CatchUpRequired) and live device clones (409 DeviceCloned), burns pairing slots after 3 failures or expiry, and immediately disconnects WebSockets on device revocation",
+      "checks": [
+        "crates/ardia-ui/src/sync_api.rs#pub fn relay_url(",
+        "crates/ardia-app/src/sync_engine/relay.rs#fn signed_request(",
+        "crates/ardia-app/src/sync_engine/relay.rs#fn classify_error(",
+        "apps/sync-relay/src/auth.rs#pub fn verify_request_signature(",
+        "apps/sync-relay/src/http.rs#async fn authenticate_device(",
+        "apps/sync-relay/src/http.rs#fn client_ip("
+      ],
+      "detected": false
     }
   ]
 }

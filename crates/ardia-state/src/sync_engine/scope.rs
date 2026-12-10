@@ -472,6 +472,30 @@ pub fn raise_applied(state: &mut ScopeState, device: &str, seq: u64) {
     }
 }
 
+pub fn resequence_journal_before_pull(state: &mut ScopeState, server_highest_seq: u64) {
+    if server_highest_seq > state.seq {
+        state.seq = server_highest_seq;
+    }
+    let Some(batches) = state.journal.as_mut() else {
+        return;
+    };
+    let mut moved: Vec<(String, String, u64)> = Vec::new();
+    for batch in batches.iter_mut() {
+        state.seq += 1;
+        batch.seq = state.seq;
+        for op in &batch.ops {
+            moved.push((op.k.clone(), op.h.clone(), batch.seq));
+        }
+    }
+    for (key, hlc, new_seq) in moved {
+        if let Some(record) = state.records.get_mut(&key)
+            && record.h == hlc
+        {
+            record.o.1 = new_seq;
+        }
+    }
+}
+
 fn is_count(v: &Value) -> bool {
     v.as_u64().is_some() || count_of(v).is_some()
 }
@@ -1179,6 +1203,12 @@ pub fn ingest_snapshot(
     let unsent: HashSet<_> = state
         .outbox
         .iter()
+        .chain(
+            state
+                .journal
+                .iter()
+                .flat_map(|batches| batches.iter().flat_map(|batch| batch.ops.iter())),
+        )
         .map(|op| (op.k.as_str(), op.h.as_str()))
         .collect();
     let gone: Vec<String> = state
