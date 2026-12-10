@@ -169,7 +169,7 @@ pub fn idea_frame(age_ms: f32) -> IdeaFrame {
         bulb: ease_out_quart(progress(age_ms, IDEA_BULB_AT, IDEA_BULB_MS)),
         lit: Curve::Enter.ease(progress(age_ms, IDEA_LIGHT_AT, IDEA_LIGHT_MS)),
         rays_out: Curve::Enter.ease(rays),
-        rays_alpha: burst_alpha(rays),
+        rays_alpha: burst_alpha(rays).powi(2),
     }
 }
 
@@ -633,6 +633,11 @@ mod tests {
         assert_eq!(settled.opacity(), 1.0);
         assert_eq!(settled.scale(), 1.0);
         assert_eq!(settled.rays_alpha, 0.0);
+        let fading = idea_frame(IDEA_LIGHT_AT + IDEA_RAYS_MS - 2.0);
+        assert!(
+            fading.rays_alpha * 255.0 < 0.5,
+            "the rays are gone before the bulb hands off to its glyph"
+        );
         const { assert!(IDEA_LIGHT_AT + IDEA_RAYS_MS <= IDEA_SETTLED) };
         let mut previous = 0.0;
         for ms in 0..IDEA_SETTLED as i32 {
