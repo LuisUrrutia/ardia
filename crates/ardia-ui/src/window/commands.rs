@@ -208,6 +208,7 @@ impl BrowserWindowView {
             return Some(page.clone());
         }
         if command.acts_on_peek()
+            && command != Command::ToggleAdaptiveDarkModeForSite
             && let Some(page) = self.focused_viewport_tab()
         {
             ardia_telemetry::counts::count("tab_viewport_page_commands");
