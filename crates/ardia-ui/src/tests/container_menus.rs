@@ -219,3 +219,83 @@ fn without_engine_support_only_a_container_tab_can_go_back_to_default(cx: &mut T
     let menu = entries(&browser);
     assert_eq!(titles(children(&menu, &["Move to Container"])), ["Default"]);
 }
+
+#[gpui::test]
+fn the_selected_strip_tab_wears_its_container_on_its_own_surface(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: ardia_state::model::TabLayout::Top,
+        },
+    );
+    let boxed = browser.new_tab(cx, "https://example.com/");
+    let resting = browser.new_tab(cx, "https://example.org/");
+    let bank = create(&browser, cx, &boxed, "Bank");
+    for tab in [&boxed, &resting] {
+        browser.act(
+            cx,
+            Action::MoveTabToContainer {
+                tab: tab.clone(),
+                container: Some(bank.clone()),
+            },
+        );
+    }
+    browser.act(cx, Action::ActivateTab { tab: boxed.clone() });
+    let leak = |prefix: &str, id: &TabId| -> &'static str {
+        Box::leak(format!("{prefix}:{id}").into_boxed_str())
+    };
+    for style in ["tint", "glossy", "lines"] {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("containerIndicator", serde_json::json!(style)),
+                from_sync: false,
+            },
+        );
+        browser.redraw(cx);
+        assert!(
+            browser
+                .bounds(cx, leak("strip-container", &boxed))
+                .is_none(),
+            "{style}: the selected chip draws no second wash over its surface"
+        );
+        let body = browser
+            .bounds(cx, "strip-selected-body")
+            .expect("the selected surface");
+        let wash = browser.bounds(cx, "strip-selected-container");
+        match style {
+            "tint" => assert!(wash.is_none(), "tint rides in the surface fills"),
+            "glossy" => assert_eq!(wash, Some(body), "glossy fills the surface exactly"),
+            _ => {
+                let line = wash.expect("the selected chip's line");
+                assert_eq!(
+                    line.left(),
+                    body.left(),
+                    "the line starts on the surface edge"
+                );
+                assert!(line.top() > body.top() && line.bottom() < body.bottom());
+            }
+        }
+        let chip = browser
+            .bounds(cx, leak("strip-tab", &resting))
+            .expect("the resting chip");
+        let resting_wash = browser
+            .bounds(cx, leak("strip-container", &resting))
+            .expect("the resting chip's wash");
+        assert_eq!(
+            resting_wash.left(),
+            chip.left(),
+            "{style}: the wash starts on the chip"
+        );
+        if style != "lines" {
+            assert_eq!(
+                resting_wash.size.width, chip.size.width,
+                "{style}: the wash spans the hover pill"
+            );
+            assert!(resting_wash.top() > chip.top() && resting_wash.bottom() < chip.bottom());
+        }
+    }
+}
