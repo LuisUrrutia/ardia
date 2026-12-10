@@ -123,6 +123,30 @@ mod tests {
     }
 
     #[test]
+    fn every_port_fields_file_is_in_the_built_lists() {
+        let parsed: PortFields =
+            serde_json::from_str(PORT_FIELDS).expect("the built port fields parse");
+        assert!(!parsed.not_applicable.is_empty());
+        assert!(!parsed.port_only.is_empty());
+        assert!(
+            parsed
+                .not_applicable
+                .values()
+                .all(|reason| !reason.trim().is_empty())
+        );
+        assert!(
+            parsed
+                .port_only
+                .values()
+                .all(|meaning| !meaning.trim().is_empty())
+        );
+        for key in parsed.not_applicable.keys() {
+            assert!(!parsed.not_yet.contains(key), "{key}");
+            assert!(!parsed.port_only.contains_key(key), "{key}");
+        }
+    }
+
+    #[test]
     fn both_lists_parse_and_name_only_old_events() {
         assert!(OLD.contains_key("usage_counts"));
         assert!(sent_fields("usage_counts").len() > 500);

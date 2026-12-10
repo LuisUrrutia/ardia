@@ -3,6 +3,7 @@ import { FLOATING_BAR_PLACE } from "../../lib/deckGeometry";
 import { withAlpha } from "../../lib/color";
 import { IPHONE_MENU_SIZES } from "../../lib/menuPlace";
 import { neutralFills } from "./paletteTokens";
+import { materialSize } from "./materialTokens";
 import { targetMinimum } from "./targetTokens";
 export const ink = { white: "#FFFFFF", black: "#000000", clear: "#00000000", knobShadow: "rgba(0,0,0,0.25)" } as const;
 
@@ -12,11 +13,20 @@ export const smoothCorners = { borderCurve: "continuous" } as const;
 
 export const concentricRadius = (outer: number, inset: number) => Math.max(0, outer - inset);
 
-export const controlSize = { bar: FLOATING_BAR_PLACE.control, hitTarget: targetMinimum } as const;
+export const controlSize = { bar: FLOATING_BAR_PLACE.control, hitTarget: Platform.OS === "android" ? materialSize.touchTarget : targetMinimum } as const;
 
 export const stroke = { chrome: 0.5, hairline: StyleSheet.hairlineWidth, field: 1 } as const;
 
-export const press = { textOpacity: 0.35, iconOpacity: 0.35, filledOpacity: 0.8, disabledOpacity: 0.4 } as const;
+export const press = {
+  textOpacity: 0.35,
+  iconOpacity: 0.35,
+  filledOpacity: 0.8,
+  disabledOpacity: 0.4,
+  textScale: 0.97,
+  iconScale: 0.93,
+  filledScale: 0.97,
+  glyphScale: 0.94,
+} as const;
 
 
 const IOS_DARK_SURFACE = "#2C2C2E";
@@ -144,7 +154,7 @@ export const menuLayout = {
   halfSheetGrabber: { width: 32, height: 4, top: 10 },
 } as const;
 
-export const floatingSheetLayout = { inset: 8, bottomRadius: 50, halfShare: 0.5156, topGap: 0, grabber: { width: 60, height: 4, top: 6 } } as const;
+export const floatingSheetLayout = { inset: 8, halfShare: 0.5156, topGap: 0, grabber: { width: 60, height: 4, top: 6 } } as const;
 
 export const pageMenuLayout = { actionGlyph: 24, barSpacing: 8, groupSpacing: 16, zoomHeight: 32, zoomButtonWidth: 40, zoomReset: 48, rowInset: 16, accessibilityBottom: 24 } as const;
 
@@ -153,7 +163,7 @@ export const pageMenuInk = {
   dark: { sheet: "#000000", group: "#171717", rowPressed: "rgba(120,120,128,0.36)" },
 } as const;
 
-export const toastLayout = { radius: shape.card, minHeight: 52, verticalPadding: 9, leadingPadding: 12, trailingPadding: 10, gap: 10, tile: 26, tileRadius: 7, iconSize: 15, textGap: 1, buttonHeight: 30, buttonPadding: 12, barClearance: 64, shadowRadius: 18, shadowY: 4 } as const;
+export const toastLayout = { radius: shape.card, minHeight: 52, verticalPadding: 9, leadingPadding: 12, trailingPadding: 10, gap: 10, tile: 26, iconSize: 15, textGap: 1, buttonHeight: 30, buttonVerticalPadding: 5, buttonPadding: 12, barClearance: 64, shadowRadius: 18, shadowY: 4 } as const;
 
 export const pageInk = { findError: "#C93333" } as const;
 
@@ -197,7 +207,7 @@ export const settingsLayout = {
 } as const;
 
 export const themeEditorLayout = {
-  pad: 232,
+  pad: 184,
   padWedges: 90,
   knob: 30,
   knobHitSlop: 10,
@@ -213,7 +223,7 @@ export const themeEditorLayout = {
   dialNotch: 45,
   dialHand: 2,
   dialHub: 6,
-  preview: 150,
+  preview: 104,
   stepper: 32,
   accessibilityStep: 0.1,
   accessibilityTurn: 1 / 24,
@@ -249,9 +259,13 @@ export const faviconInk = { letter: "#FFFFFF", lightPlate: "rgba(255,255,255,0.9
 
 export const menuShadow = { opacity: 0.18, radius: 24, offsetY: 8 } as const;
 
+const IPHONE_MENU_RADIUS = 30.5;
+
+const IPHONE_MENU_PRESS_INSET = 10;
+
 const iPhoneMenuLook = {
   width: 250,
-  radius: 30.5,
+  radius: IPHONE_MENU_RADIUS,
   rim: 0.5,
   ...IPHONE_MENU_SIZES,
   labelInset: 29,
@@ -265,8 +279,8 @@ const iPhoneMenuLook = {
   checkLeft: 22.3,
   checkSize: 11,
   chevronSize: 12,
-  pressInset: 10,
-  pressRadius: 21,
+  pressInset: IPHONE_MENU_PRESS_INSET,
+  pressRadius: concentricRadius(IPHONE_MENU_RADIUS, IPHONE_MENU_PRESS_INSET),
   dividerInset: 24,
   dividerLine: 1,
   label: { fontSize: 17, lineHeight: 20 } as { fontSize: number; lineHeight: number; letterSpacing?: number },
@@ -334,6 +348,16 @@ export const actionSheetLook = {
 export const actionSheetInk = {
   light: { fill: "rgba(255,252,253,0.92)", solid: "#F9F9F9", rim: "#9E9E9E", title: "#000000", message: "#989898", button: "#DFDFDF", destructive: "#F22F32" },
   dark: { fill: "rgba(72,72,72,0.92)", solid: "#484848", rim: "#2A2A2A", title: "#FFFFFF", message: "#C8C8C8", button: "#555555", destructive: "#FFB8B9" },
+} as const;
+
+export const materialDialogLook = {
+  maxWidth: 560,
+  padding: 24,
+  messageGap: 16,
+  buttonsGap: 24,
+  buttonSide: 12,
+  buttonsBetween: 8,
+  screenMargin: 24,
 } as const;
 
 export const trayShadow = { opacity: 0.14, radius: 24, offsetY: -4, elevation: 12 } as const;
@@ -507,7 +531,6 @@ export const syncSketch = {
   phoneHeight: 186,
   phoneRadius: 22,
   phoneScreenInset: 4,
-  phoneScreenRadius: 18,
   phoneShadow: "0px 8px 28px rgba(0, 0, 0, 0.25)",
   phoneBody: "#141414",
   phoneScreen: "#383838",
@@ -557,14 +580,16 @@ export const expoSpacesLayout = {
   dotsHeight: 44,
 } as const;
 
+const SPACES_BANNER_PADDING = 12;
+
 export const spacesLayout = {
   switchWidth: 52,
   switchHeight: 36,
   switchUnselectedOpacity: 0.35,
   headerCircle: 32,
   bannerGap: 10,
-  bannerPadding: 12,
-  bannerRadius: shape.row,
+  bannerPadding: SPACES_BANNER_PADDING,
+  bannerRadius: shape.control + SPACES_BANNER_PADDING,
   headerGap: 6,
   headerBottom: 4,
   tileGap: 6,
@@ -622,7 +647,6 @@ export const tabsLayout = {
   archiveTop: 52,
   archiveButton: 44,
   archiveMoreGlyph: 20,
-  receivedBadgeRadius: 6,
   receivedBadgeInset: 10,
   receivedBadgeGlyph: 12,
   archiveField: 40,
@@ -657,6 +681,8 @@ export const appIconLayout = {
   welcomeFrame: 5,
   welcomeShadow: "0px 12px 48px rgba(0, 0, 0, 0.18)",
 } as const;
+
+export const appIconPickerLayout = { tile: 60, perRow: 4, roomyPerRow: 2, scaledTileRoomyFontScale: 1.2, ringStroke: 2, ringGap: 3, segmentHeight: 36 } as const;
 
 export const font = {
   hero: { fontSize: 40, lineHeight: 46 },

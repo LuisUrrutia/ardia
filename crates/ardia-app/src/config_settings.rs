@@ -78,6 +78,10 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("playingNowAcrossProfiles", "must be true or false"),
     ("sidebarMediaControls", "must be true or false"),
     ("commandScrollZoom", "must be true or false"),
+    (
+        "defaultPageZoom",
+        "must be 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75 or 2",
+    ),
     ("blockAutoplayEverywhere", "must be true or false"),
     ("videoUpscaling", "must be true or false"),
     ("sidebarWidth", "must be a number above 0"),
@@ -90,7 +94,11 @@ pub const DESCRIBED: &[(&str, &str)] = &[
         "interfaceScale",
         "must be 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.45 or 1.5",
     ),
-    ("sidebarTextSize", "must be default, large or larger"),
+    ("language", "must be system, en or zh-Hans"),
+    (
+        "sidebarTextSize",
+        "must be default, large, larger or a whole number of points from 11 to 20",
+    ),
     ("sidebarTextContrast", "must be auto, standard or high"),
     ("selectedTopApp", "must be ring, fill or outline"),
     ("elementOutlines", "must be true or false"),
@@ -137,6 +145,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("compactCliPill", "must be true or false"),
     ("shortcuts", "must be an object"),
     ("mouseShortcuts", "must be an object"),
+    ("mouseGestures", "must be true or false"),
     ("openLinksInLittleArdia", "must be true or false"),
     ("littleArdiaOpensNewTabLinks", "must be true or false"),
     ("littleArdiaShortcutFromAnyApp", "must be true or false"),
@@ -158,6 +167,7 @@ pub const EXCLUDED: &[&str] = &[
     "customSearchUrl",
     "newTabUrl",
     "customSearchEngines",
+    "customSiteSearches",
     "extensionSearchEngines",
     "allowJavaScriptFromAppleEvents",
     "cliControl",
@@ -331,7 +341,7 @@ pub fn changed(values: &[(String, Value)], settings: &Settings) -> Vec<(String, 
         .collect()
 }
 
-fn launch_action_problem(entry: &str) -> Option<String> {
+pub(crate) fn launch_action_problem(entry: &str) -> Option<String> {
     let (command, arg) = match entry.split_once(':') {
         Some((command, arg)) => (command, Some(arg)),
         None => (entry, None),

@@ -81,8 +81,11 @@ fn view(event: &Value) -> Option<ViewToken> {
     ViewToken::from_raw(event.get("view").and_then(Value::as_u64)?)
 }
 
-fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &str) -> T {
-    decode(event.get(field))
+fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &str) -> Option<T> {
+    match event.get(field) {
+        None | Some(Value::Null) => Some(T::default()),
+        Some(value) => T::deserialize(value).ok(),
+    }
 }
 
 pub const TAB_TOPIC_EVENTS: &[&str] = &[
@@ -119,7 +122,10 @@ pub const MAC_ONLY_EVENTS: &[&str] = &[
     "windowClosed",
     "scrollAck",
     "overscroll",
+    "resizeAck",
 ];
+
+pub const APP_OWNED_EVENTS: &[&str] = &["started"];
 
 pub const DECIMAL_ID_FIELDS: &[&str] = &["request"];
 
@@ -139,7 +145,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "quitCancelled" => EngineEvent::QuitCancelled,
         "permissionRequest" => EngineEvent::PermissionRequested {
             tab,
-            request: typed(event, "request"),
+            request: typed(event, "request")?,
         },
         "permissionDismissed" => EngineEvent::PermissionDismissed {
             request_id: text(event, "requestId"),
@@ -159,19 +165,26 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "extensionInstallPrompt" => EngineEvent::ExtensionInstallPrompt {
             profile,
             tab,
-            prompt: typed(event, "prompt"),
+            prompt: typed(event, "prompt")?,
         },
         "extensionInstallFailed" => EngineEvent::ExtensionInstallFailed {
             tab,
             message: text(event, "message"),
         },
+        "extensionFilesDropped" => EngineEvent::ExtensionFilesDropped {
+            tab,
+            paths: list(event, "paths")
+                .into_iter()
+                .filter_map(|path| path.as_str().map(str::to_owned))
+                .collect(),
+        },
         "deviceChooser" => EngineEvent::DeviceChooser {
             tab,
-            chooser: typed(event, "chooser"),
+            chooser: typed(event, "chooser")?,
         },
         "castDialog" => EngineEvent::CastDialog {
             tab,
-            dialog: typed(event, "dialog"),
+            dialog: typed(event, "dialog")?,
         },
         "castRoutes" => EngineEvent::CastRoutes {
             profile,
@@ -223,7 +236,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             EngineEvent::PasswordPrompt {
                 window,
                 tab,
-                prompt: typed(event, "prompt"),
+                prompt: typed(event, "prompt")?,
             }
         }
         "autofillPrompt" => {
@@ -231,7 +244,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             EngineEvent::AutofillPrompt {
                 window,
                 tab,
-                prompt: typed(event, "prompt"),
+                prompt: typed(event, "prompt")?,
             }
         }
         "showRequested" => EngineEvent::ShowRequested {
@@ -243,7 +256,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "confirmCloseWithDownloads" => EngineEvent::ConfirmCloseWithDownloads {
             window: window?,
             count: integer(event, "count"),
-            request: event.get("request").and_then(Value::as_u64)?,
+            request: wire_u64(event.get("request")?)?,
         },
         "windowClosed" => EngineEvent::WindowClosed { window: window? },
         "openUrls" => EngineEvent::OpenUrls {
@@ -256,9 +269,8 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "continueActivity" => EngineEvent::ContinuedActivity {
             url: Some(text(event, "url")).filter(|url| !url.is_empty())?,
         },
-        "reopen" => EngineEvent::DockReopen {
-            has_visible_windows: flag(event, "visible"),
-        },
+        "reopen" => EngineEvent::DockReopen,
+        "openWindow" => EngineEvent::WindowRequested,
         "menuCommand" => EngineEvent::MenuCommand {
             command: text(event, "command"),
             arg: optional_text(event, "arg"),
@@ -404,7 +416,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         },
         "popupBlocked" => EngineEvent::PopupBlocked {
             tab,
-            popup: typed(event, "popup"),
+            popup: typed(event, "popup")?,
         },
         "preferredSize" => EngineEvent::PreferredSizeChanged {
             tab,
@@ -412,6 +424,13 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
                 width: number(event, "width"),
                 height: number(event, "height"),
             },
+        },
+        "resizeAck" => EngineEvent::ResizeAcked {
+            tab,
+            latency_ms: event
+                .get("ms")
+                .and_then(Value::as_f64)
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)?,
         },
         "externalApp" => EngineEvent::ExternalAppRequest {
             tab,
@@ -429,7 +448,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         },
         "pip" => EngineEvent::PipChanged {
             tab,
-            state: typed(event, "state"),
+            state: typed(event, "state")?,
         },
         "autofillSuggestions" => EngineEvent::AutofillSuggestionsShown {
             tab,
@@ -467,7 +486,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         "responsive" => EngineEvent::Responsive { tab },
         "mediaAccess" => EngineEvent::MediaAccessChanged {
             tab,
-            access: typed(event, "access"),
+            access: typed(event, "access")?,
         },
         _ => return None,
     })
@@ -673,9 +692,26 @@ mod tests {
                 json!({"event": "willClose", "tab": 9}),
                 EngineEvent::TabWillClose { tab: tab(9) },
             ),
+            (
+                json!({"event": "resizeAck", "tab": 4, "ms": 412.5}),
+                EngineEvent::ResizeAcked {
+                    tab: tab(4),
+                    latency_ms: 412.5,
+                },
+            ),
         ];
         for (input, expected) in cases {
             assert_eq!(decoded(input.clone()), Some(expected), "{input}");
+        }
+        for malformed in [
+            json!({"event": "resizeAck", "tab": 4}),
+            json!({"event": "resizeAck", "tab": 4, "ms": null}),
+            json!({"event": "resizeAck", "tab": 4, "ms": "412"}),
+            json!({"event": "resizeAck", "tab": 4, "ms": -1.0}),
+            json!({"event": "resizeAck", "tab": 4, "ms": [1]}),
+            json!({"event": "resizeAck", "ms": 12.0}),
+        ] {
+            assert_eq!(decoded(malformed.clone()), None, "{malformed}");
         }
         assert_eq!(decoded(json!({"event": "title", "title": "no tab"})), None);
         assert_eq!(decoded(json!({"event": "nonsense", "tab": 1})), None);
@@ -778,6 +814,10 @@ mod tests {
         assert_eq!(
             decoded(json!({"event": "continueActivity", "url": ""})),
             None
+        );
+        assert_eq!(
+            decoded(json!({"event": "openWindow"})),
+            Some(EngineEvent::WindowRequested)
         );
         assert_eq!(
             decoded(json!({"event": "openUrls", "urls": ["https://a", 3]})),

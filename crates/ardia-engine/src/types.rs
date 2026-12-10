@@ -274,6 +274,26 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageHole {
+    pub frame: Rect,
+    pub radius: f64,
+}
+
+impl PageHole {
+    pub const fn new(frame: Rect, radius: f64) -> Self {
+        Self { frame, radius }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.frame.is_valid()
+            && self.frame.width > 0.0
+            && self.frame.height > 0.0
+            && self.radius.is_finite()
+            && self.radius >= 0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
@@ -406,6 +426,13 @@ pub enum PageViewQuery {
     TakeSwipes,
     TakesSwipes,
     IsEditingText,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageFrame {
+    pub mark: u64,
+    pub widget_hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -545,6 +572,7 @@ pub struct WindowInfo {
     pub internal: bool,
     pub automation: bool,
     pub visible: bool,
+    #[serde(deserialize_with = "wire_i64_field")]
     pub window_number: i64,
 }
 
@@ -559,6 +587,7 @@ pub struct CliHold {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct CliHoldsKept {
+    #[serde(deserialize_with = "wire_i64_field")]
     pub kept: i64,
     pub marked: Vec<EngineTabId>,
 }
@@ -586,6 +615,7 @@ pub struct TabInfo {
     pub theme_color: Option<String>,
     pub committed_url: String,
     pub committed_origin: Option<String>,
+    pub document_origin: Option<String>,
     pub committed_http_status: i32,
     pub committed_document_count: i32,
     pub initial_document_accessed: bool,
@@ -668,6 +698,17 @@ pub struct PasswordPrompt {
     pub extra: Map<String, Value>,
 }
 
+pub const PASSWORD_PROMPT_GENERATION: &str = "generation";
+
+impl PasswordPrompt {
+    pub fn generation(&self) -> u64 {
+        self.extra
+            .get(PASSWORD_PROMPT_GENERATION)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PasswordPromptAction {
@@ -689,6 +730,7 @@ pub enum AutofillPromptAction {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutofillPrompt {
+    #[serde(deserialize_with = "wire_i64_field")]
     pub id: i64,
     pub kind: String,
     pub title: String,
@@ -850,7 +892,9 @@ pub struct TabOffer {
     pub url: String,
     pub foreground: bool,
     pub profile: String,
+    pub profile_id: Option<EngineProfileId>,
     pub opener: Option<EngineTabId>,
+    pub window: Option<EngineWindowId>,
     pub wants_window: bool,
     pub popup: Option<Rect>,
     pub from_click: bool,
@@ -960,12 +1004,17 @@ pub enum ServiceTopic {
     BookmarksChanged,
     HistoryChanged,
     ExtensionsChanged,
+    ExtensionInstalled,
+    ExtensionInstallInvalidated,
     ExtensionsAction,
+    ExtensionGrants,
     ExtensionsSync,
     ContentBlockerChanged,
     TabsStrips,
     CliControl,
     CliDevTools,
+    EngineCounts,
+    PagePressed,
     Other,
 }
 
@@ -975,12 +1024,17 @@ impl ServiceEvent {
             "bookmarks.changed" => ServiceTopic::BookmarksChanged,
             "history.changed" => ServiceTopic::HistoryChanged,
             "extensions.changed" => ServiceTopic::ExtensionsChanged,
+            "extensionInstalled" => ServiceTopic::ExtensionInstalled,
+            "extensionInstallInvalidated" => ServiceTopic::ExtensionInstallInvalidated,
             "extensions.action" => ServiceTopic::ExtensionsAction,
+            "extensions.grants" => ServiceTopic::ExtensionGrants,
             "extensions.sync" => ServiceTopic::ExtensionsSync,
             "contentBlocker.changed" => ServiceTopic::ContentBlockerChanged,
             "tabs.strips" => ServiceTopic::TabsStrips,
             "cliControl" => ServiceTopic::CliControl,
             "cliDevTools" => ServiceTopic::CliDevTools,
+            "engine.counts" => ServiceTopic::EngineCounts,
+            "tab.pagePress" => ServiceTopic::PagePressed,
             _ => ServiceTopic::Other,
         }
     }
@@ -1005,6 +1059,37 @@ fn pip_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PipKind, D::Er
     })
 }
 
+pub fn wire_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) if is_decimal(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+pub fn wire_i64(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) if is_decimal(text.strip_prefix('-').unwrap_or(text)) => {
+            text.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+fn is_decimal(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn wire_i64_field<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    wire_i64(&value).ok_or_else(|| {
+        de::Error::custom(format!(
+            "expected a 64-bit integer as a number or a decimal string, got {value}"
+        ))
+    })
+}
+
 pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Value>) -> T {
     value
         .and_then(|v| T::deserialize(v).ok())
@@ -1015,6 +1100,27 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Valu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_macos_bridge_reports_every_tab_info_field() {
+        let bridge = include_str!("macos/bridge.mm");
+        let start = bridge
+            .find("NSDictionary *TabInfo(ArdiaCoreTab *tab) {")
+            .expect("the bridge builds TabInfo");
+        let end = start + bridge[start..].find("\n}\n").expect("TabInfo ends");
+        let block = &bridge[start..end];
+        let fields = serde_json::to_value(TabInfo::default()).expect("TabInfo serializes");
+        let missing: Vec<&String> = fields
+            .as_object()
+            .expect("TabInfo is an object")
+            .keys()
+            .filter(|key| !block.contains(&format!("@\"{key}\" :")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the macOS bridge leaves out {missing:?}"
+        );
+    }
 
     #[test]
     fn shift_tab_from_a_page_matches_the_back_tab_shortcut() {

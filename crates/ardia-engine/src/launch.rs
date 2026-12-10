@@ -1,18 +1,26 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
 pub const DATA_DIR_ENV: &str = "ARDIA_DATA_DIR";
 pub const REMOTE_DEBUGGING_PORT_ENV: &str = "ARDIA_REMOTE_DEBUGGING_PORT";
+pub const INSTANCE_ENV: &str = "ARDIA_INSTANCE";
+pub const TAB_FREEZING_ENV: &str = "ARDIA_TAB_FREEZING";
+pub const TAB_FREEZING: &str = "InfiniteTabsFreezing";
 
 const DISABLED_FEATURES: &str = "MacAppCodeSignClone,DevToolsAcceptDebuggingConnections,AutofillAiWalletPrivatePasses,SettingsGlowupJourneys,AsyncLiveResize";
 const ENABLED_FEATURES: &str = "WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,MacOcclusionForceShutoff,\
 ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s";
 pub const UNFOCUSED_FULL_SCREEN_REFUSAL: &str = "SuppressFullscreenFromUnfocusedView";
-const AUTO_ACCEPT_SWITCHES: [&str; 2] = [
-    "--use-fake-ui-for-media-stream",
-    "--auto-accept-camera-and-microphone-capture",
+pub const NATIVE_SHARE_PICKER: &str = "UseSCContentSharingPicker";
+pub const ENERGY_SAVER_KEEPS_FULL_FRAME_RATE: &str = "--energy-saver-fps-limit=9001";
+const AUTO_ACCEPT_PREFIXES: &[&str] = &[
+    "auto-accept-",
+    "auto-grant-",
+    "auto-select-",
+    "use-fake-ui-",
 ];
+const AUTO_ACCEPT_SWITCHES: &[&str] = &["allow-http-screen-capture"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchOptions {
@@ -25,12 +33,40 @@ pub struct LaunchOptions {
     pub mock_keychain: bool,
     pub remote_debugging_port: Option<u16>,
     pub page_full_screen_without_key_window: bool,
+    pub test_hooks: bool,
+    pub tab_freezing: bool,
+    pub native_share_picker: bool,
     pub extra_switches: Vec<String>,
     pub passthrough: Vec<String>,
 }
 
+pub fn instance_flag(instance: Option<&str>, key: &str) -> bool {
+    let Some(list) = instance else {
+        return false;
+    };
+    list.split(',')
+        .map(str::trim)
+        .filter_map(|entry| match entry.split_once('=') {
+            Some((name, value)) if name.trim() == key => Some(value.trim()),
+            None if entry == key => Some("1"),
+            _ => None,
+        })
+        .next_back()
+        .is_some_and(|value| !matches!(value, "" | "0" | "off" | "false"))
+}
+
 pub fn is_background() -> bool {
     std::env::var(BACKGROUND_ENV).is_ok_and(|value| value == "1")
+}
+
+pub fn native_share_picker_on(macos_version: Option<&str>) -> bool {
+    macos_version
+        .and_then(|version| version.split('.').next()?.trim().parse::<u32>().ok())
+        .is_some_and(|major| major >= 15)
+}
+
+pub fn tab_freezing_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("off"))
 }
 
 impl LaunchOptions {
@@ -45,34 +81,12 @@ impl LaunchOptions {
             mock_keychain: false,
             remote_debugging_port: None,
             page_full_screen_without_key_window: false,
+            test_hooks: false,
+            tab_freezing: true,
+            native_share_picker: false,
             extra_switches: Vec::new(),
             passthrough: Vec::new(),
         }
-    }
-
-    pub fn from_environment(installed_data_dir: &Path) -> Self {
-        let scratch = std::env::var_os(DATA_DIR_ENV)
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from);
-        let mut options = Self::new(
-            scratch
-                .as_deref()
-                .unwrap_or(installed_data_dir)
-                .join("Chromium"),
-        );
-        options.scratch_data_dir = scratch.is_some();
-        options.mock_keychain = scratch.is_some();
-        options.background = is_background();
-        options.remote_debugging_port = std::env::var(REMOTE_DEBUGGING_PORT_ENV)
-            .ok()
-            .and_then(|port| port.parse::<u16>().ok())
-            .filter(|port| *port > 0);
-        let mut args = std::env::args();
-        if let Some(program) = args.next() {
-            options.program = program;
-        }
-        options.passthrough = args.collect();
-        options
     }
 
     pub fn to_args(&self) -> Vec<String> {
@@ -82,10 +96,14 @@ impl LaunchOptions {
             "--disable-stack-profiler".into(),
             format!("--disable-features={DISABLED_FEATURES}"),
             format!("--enable-features={ENABLED_FEATURES}"),
+            self.tab_freezing_switch(),
             self.unfocused_full_screen_switch(),
             "--profile-directory=Default".into(),
-            "--js-flags=--no-memory-reducer".into(),
+            ENERGY_SAVER_KEEPS_FULL_FRAME_RATE.into(),
         ];
+        if self.native_share_picker {
+            args.push(format!("--enable-features={NATIVE_SHARE_PICKER}"));
+        }
         if self.mock_keychain {
             args.push("--use-mock-keychain".into());
         }
@@ -100,13 +118,13 @@ impl LaunchOptions {
             args.push("--disable-modal-animations".into());
             args.push("--ardia-background".into());
         }
-        let forwarded: Vec<String> = self
-            .passthrough
-            .iter()
-            .map(|arg| as_chromium_reads(arg))
-            .collect();
+        let (extra, extra_tail) = split_at_terminator(&self.extra_switches);
+        let (forwarded, forwarded_tail) = split_at_terminator(&self.passthrough);
+        let mut terminated = extra_tail.is_some();
+        let mut positional = extra_tail.unwrap_or_default();
+        let forwarded: Vec<String> = forwarded.iter().map(|arg| as_chromium_reads(arg)).collect();
         args.extend(
-            self.extra_switches
+            extra
                 .iter()
                 .map(|arg| as_chromium_reads(arg))
                 .filter(|switch| !self.refuses(switch)),
@@ -118,6 +136,10 @@ impl LaunchOptions {
             args.push("--remote-allow-origins=*".into());
         }
         if self.mock_keychain {
+            if let Some(tail) = forwarded_tail {
+                terminated = true;
+                positional.extend(tail);
+            }
             let mut passthrough = forwarded.iter().peekable();
             while let Some(arg) = passthrough.next() {
                 if is_cocoa_default(arg) && passthrough.peek().is_some() {
@@ -136,7 +158,19 @@ impl LaunchOptions {
         args = drop_malformed_enables(args);
         let mut full = vec![self.program.clone()];
         full.extend(merge_feature_lists(&args));
+        if terminated {
+            full.push("--".into());
+            full.extend(positional);
+        }
         full
+    }
+
+    fn tab_freezing_switch(&self) -> String {
+        if self.tab_freezing {
+            format!("--enable-features={TAB_FREEZING}")
+        } else {
+            format!("--disable-features={TAB_FREEZING}")
+        }
     }
 
     fn unfocused_full_screen_switch(&self) -> String {
@@ -154,11 +188,12 @@ impl LaunchOptions {
             && self.mock_keychain
     }
 
+    fn keeps_auto_accept(&self) -> bool {
+        self.test_hooks && self.scratch_data_dir && self.mock_keychain && !self.background
+    }
+
     fn refuses(&self, switch: &str) -> bool {
-        let auto_accepts = self.background
-            && AUTO_ACCEPT_SWITCHES
-                .iter()
-                .any(|refused| switch.starts_with(refused));
+        let auto_accepts = !self.keeps_auto_accept() && is_auto_accept_switch(switch);
         let test_only = !self.mock_keychain
             && TEST_ONLY_SWITCHES
                 .iter()
@@ -167,6 +202,37 @@ impl LaunchOptions {
         let seeds = !self.allows_page_full_screen_without_key_window() && is_seed_switch(switch);
         auto_accepts || test_only || reserved || seeds
     }
+}
+
+fn split_at_terminator(args: &[String]) -> (&[String], Option<Vec<String>>) {
+    match args.iter().position(|arg| as_chromium_reads(arg) == "--") {
+        Some(at) => (
+            &args[..at],
+            Some(
+                args[at + 1..]
+                    .iter()
+                    .map(|arg| as_chromium_reads(arg))
+                    .filter(|arg| !arg.is_empty() && !arg.starts_with('-'))
+                    .collect(),
+            ),
+        ),
+        None => (args, None),
+    }
+}
+
+pub fn is_auto_accept_switch(arg: &str) -> bool {
+    let arg = arg.trim_matches(chromium_whitespace);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name
+        .split_once('=')
+        .map_or(name, |(name, _)| name)
+        .to_ascii_lowercase();
+    AUTO_ACCEPT_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || AUTO_ACCEPT_SWITCHES.contains(&name.as_str())
 }
 
 pub const RESERVED_SWITCHES: &[&str] = &["user-data-dir"];
@@ -356,6 +422,76 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    #[test]
+    fn everything_after_a_literal_double_dash_stays_positional_and_last() {
+        let mut options = LaunchOptions::new("/tmp/scratch/Chromium");
+        options.mock_keychain = true;
+        options.scratch_data_dir = true;
+        options.remote_debugging_port = Some(9333);
+        options.extra_switches = strings(&[
+            "--v=1",
+            "--",
+            "-use-fake-ui-for-media-stream",
+            "--user-data-dir=/elsewhere",
+            "https://example.test/",
+        ]);
+        let args = options.to_args();
+        let end = args
+            .iter()
+            .position(|a| a == "--")
+            .expect("the terminator reaches Chromium");
+        assert_eq!(
+            &args[end..],
+            &strings(&["--", "https://example.test/"])[..],
+            "nothing of ours lands after the terminator, and nothing that reads as a switch follows it, since a relaunch rebuilds argv from GetArgs without the terminator"
+        );
+        assert!(args[..end].contains(&"--remote-debugging-port=9333".to_string()));
+        assert!(args[..end].contains(&"--v=1".to_string()));
+    }
+
+    #[test]
+    fn every_switch_that_grants_or_picks_for_the_user_is_an_auto_accept() {
+        let granting = [
+            "allow-http-screen-capture",
+            "auto-accept-browser-signin-for-tests",
+            "auto-accept-camera-and-microphone-capture",
+            "auto-accept-this-tab-capture",
+            "auto-grant-captured-surface-control-prompt",
+            "auto-grant-email-verification-permission-for-testing",
+            "auto-select-desktop-capture-source",
+            "auto-select-screen-capture-source",
+            "auto-select-tab-capture-source-by-title",
+            "auto-select-window-capture-source-by-title",
+            "use-fake-ui-for-digital-identity",
+            "use-fake-ui-for-fedcm",
+            "use-fake-ui-for-media-stream",
+            "auto-select-a-future-picker",
+            "auto-grant-a-future-prompt",
+        ];
+        for name in granting {
+            for spelled in [
+                format!("--{name}"),
+                format!("-{name}"),
+                format!("--{name}=Entire screen"),
+                format!(" \t--{name}"),
+                format!("--{}", name.to_uppercase()),
+            ] {
+                assert!(is_auto_accept_switch(&spelled), "{spelled:?} passes");
+            }
+        }
+        for kept in [
+            "--auto-reject-capture",
+            "--auto-reject-this-tab-capture",
+            "--auto-open-devtools-for-tabs",
+            "--use-fake-device-for-media-stream",
+            "--allow-http-screen-capturex",
+            "--v=1",
+            "auto-accept-camera-and-microphone-capture",
+        ] {
+            assert!(!is_auto_accept_switch(kept), "{kept:?} is refused");
+        }
+    }
+
     fn disabled_features(args: &[String]) -> Vec<String> {
         args.iter()
             .filter_map(|arg| arg.strip_prefix("--disable-features="))
@@ -423,6 +559,34 @@ mod tests {
             })
             .expect("the gate's switch is there");
         assert!(disabled < terminator, "{args:?}");
+    }
+
+    #[test]
+    fn battery_saver_leaves_the_frame_rate_alone_unless_a_later_switch_asks() {
+        let plain = LaunchOptions::new("/tmp/x").to_args();
+        let at = plain
+            .iter()
+            .position(|arg| arg == ENERGY_SAVER_KEEPS_FULL_FRAME_RATE)
+            .expect("every launch keeps Battery Saver off the frame rate");
+        assert_eq!(
+            plain
+                .iter()
+                .filter(|arg| arg.starts_with("--energy-saver-fps-limit"))
+                .count(),
+            1
+        );
+        let mut asked = LaunchOptions::new("/tmp/x");
+        asked.extra_switches = strings(&["--energy-saver-fps-limit=30"]);
+        let args = asked.to_args();
+        let ours = args
+            .iter()
+            .position(|arg| arg == ENERGY_SAVER_KEEPS_FULL_FRAME_RATE)
+            .expect("kept");
+        let theirs = args
+            .iter()
+            .position(|arg| arg == "--energy-saver-fps-limit=30")
+            .expect("forwarded");
+        assert!(at > 0 && ours < theirs, "{args:?}");
     }
 
     #[test]
@@ -729,6 +893,128 @@ mod tests {
     }
 
     #[test]
+    fn instance_flags_read_bare_keys_and_values_among_other_entries() {
+        let list = Some("jsLocation=a:1, allowAudio,downloadsDir=/x");
+        assert!(instance_flag(list, "allowAudio"));
+        assert!(!instance_flag(list, "allowOcclusion"));
+        assert!(instance_flag(Some("allowOcclusion=1"), "allowOcclusion"));
+        assert!(!instance_flag(Some("allowOcclusion=0"), "allowOcclusion"));
+        assert!(!instance_flag(Some("allowAudioX"), "allowAudio"));
+        assert!(!instance_flag(None, "allowAudio"));
+    }
+
+    #[test]
+    fn instance_flags_take_the_old_apps_false_words_and_the_last_entry() {
+        assert!(!instance_flag(Some("allowAudio=off"), "allowAudio"));
+        assert!(!instance_flag(Some("allowAudio=false"), "allowAudio"));
+        assert!(!instance_flag(
+            Some("allowAudio,allowAudio=0"),
+            "allowAudio"
+        ));
+        assert!(instance_flag(Some("allowAudio=0,allowAudio"), "allowAudio"));
+        assert!(instance_flag(Some("allowAudio=on"), "allowAudio"));
+    }
+
+    #[test]
+    fn a_background_launch_allowed_audio_keeps_sound_and_occlusion() {
+        let mut options = hidden_test_launch();
+        options.allow_audio = true;
+        options.allow_occlusion = true;
+        let args = options.to_args();
+        assert!(!args.contains(&"--mute-audio".to_string()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_string()));
+        assert!(args.contains(&"--ardia-background".to_string()));
+    }
+
+    #[test]
+    fn background_tabs_freeze_unless_tab_freezing_is_off() {
+        let installed = LaunchOptions::new("/Users/x/Library/Application Support/Ardia/Chromium");
+        assert!(installed.tab_freezing);
+        let args = installed.to_args();
+        assert!(
+            enabled_features(&args).contains(&TAB_FREEZING.to_owned()),
+            "{args:?}"
+        );
+        assert!(
+            !disabled_features(&args).contains(&TAB_FREEZING.to_owned()),
+            "{args:?}"
+        );
+        let mut off = installed;
+        off.tab_freezing = false;
+        let args = off.to_args();
+        assert!(
+            disabled_features(&args).contains(&TAB_FREEZING.to_owned()),
+            "{args:?}"
+        );
+        assert!(
+            !enabled_features(&args).contains(&TAB_FREEZING.to_owned()),
+            "{args:?}"
+        );
+        assert!(
+            enabled_features(&args)
+                .iter()
+                .any(|entry| feature_name(entry) == "CPUMeasurementInFreezingPolicy"),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn only_off_turns_tab_freezing_off() {
+        for kept in [
+            None,
+            Some(""),
+            Some("on"),
+            Some("1"),
+            Some("0"),
+            Some("offline"),
+        ] {
+            assert!(tab_freezing_from(kept), "{kept:?}");
+        }
+        for off in ["off", "OFF", " off\n"] {
+            assert!(!tab_freezing_from(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn a_test_switch_disabling_tab_freezing_still_wins() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&["--disable-features=InfiniteTabsFreezing"]);
+        let args = options.to_args();
+        assert!(
+            disabled_features(&args).contains(&TAB_FREEZING.to_owned()),
+            "{args:?}"
+        );
+        assert!(
+            !enabled_features(&args).contains(&TAB_FREEZING.to_owned()),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn web_pages_keep_v8s_memory_reducer_unless_a_switch_asks() {
+        let js_flags = |args: &[String]| -> Vec<String> {
+            args.iter()
+                .filter(|arg| arg.starts_with("--js-flags"))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            js_flags(&LaunchOptions::new("/tmp/x").to_args()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            js_flags(&hidden_test_launch().to_args()),
+            Vec::<String>::new()
+        );
+        let mut asked = LaunchOptions::new("/tmp/x");
+        asked.extra_switches = strings(&["--js-flags=--no-memory-reducer"]);
+        assert_eq!(
+            js_flags(&asked.to_args()),
+            strings(&["--js-flags=--no-memory-reducer"])
+        );
+    }
+
+    #[test]
     fn installed_launch_ignores_debugging_and_passthrough() {
         let mut options = LaunchOptions::new("/Users/x/Library/Application Support/Ardia/Chromium");
         options.remote_debugging_port = Some(9222);
@@ -742,5 +1028,28 @@ mod tests {
         assert!(!args.contains(&"--use-mock-keychain".to_string()));
         assert!(!args.contains(&"--mute-audio".to_string()));
         assert!(!args.contains(&"--ardia-background".to_string()));
+    }
+
+    #[test]
+    fn screen_sharing_uses_the_macos_picker_from_sequoia() {
+        assert!(!native_share_picker_on(Some("14.7.1")));
+        assert!(native_share_picker_on(Some("15.0")));
+        assert!(native_share_picker_on(Some("26.4")));
+        assert!(!native_share_picker_on(None));
+        assert!(!native_share_picker_on(Some("")));
+        let mut options = LaunchOptions::new("/tmp/x");
+        assert!(!enabled_features(&options.to_args()).contains(&NATIVE_SHARE_PICKER.to_owned()));
+        options.native_share_picker = true;
+        let args = options.to_args();
+        assert!(
+            enabled_features(&args).contains(&NATIVE_SHARE_PICKER.to_owned()),
+            "{args:?}"
+        );
+        assert!(
+            enabled_features(&args)
+                .iter()
+                .any(|entry| feature_name(entry) == "WebContentsDiscard"),
+            "{args:?}"
+        );
     }
 }

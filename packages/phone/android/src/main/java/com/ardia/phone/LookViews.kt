@@ -1564,6 +1564,14 @@ internal object FrostHold {
 class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
     private var recorder: RenderNode? = null
 
+    var recordingPaused = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) stopRecording()
+            invalidate()
+        }
+
     var heldFill: Int? = null
         set(value) {
             if (field == value) return
@@ -1758,9 +1766,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
     internal val stripConsumers: Int get() = strips.values.sumOf { it.consumers.size }
 
     private var stripsBehind = false
+    private val seen = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && isShown && width > 0 && height > 0 && getGlobalVisibleRect(seen)
 
     private val beforeDraw = ViewTreeObserver.OnPreDrawListener {
-        if (stripsBehind) refreshStrips()
+        if (stripsBehind && onScreen()) refreshStrips()
         if (heldFill != null || heldDrawn != null) recheckHold()
         true
     }
@@ -1857,7 +1868,7 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val wanted = canvas.isHardwareAccelerated && width > 0 && height > 0 && !LookSwitch.isOff(context) && FrostSources.anyFrostCanBlur(sourceId)
+        val wanted = !recordingPaused && canvas.isHardwareAccelerated && width > 0 && height > 0 && !LookSwitch.isOff(context) && FrostSources.anyFrostCanBlur(sourceId)
         if (!wanted) {
             if (recorder != null) stopRecording()
             super.dispatchDraw(canvas)

@@ -109,6 +109,8 @@ mod macos {
             return;
         }
         attached_launch_leaves_the_host_application_alone(app, &host_delegate);
+        a11y_window_teardown_preserves_kvo_observers();
+        appearance_change_defers_traffic_light_layout();
         attached_application_runs_embedded();
         windows_keep_key_appearance_while_the_app_is_inactive();
         hosted_window_composites_glass_in_paint_order();
@@ -126,10 +128,15 @@ mod macos {
         hosted_window_can_be_replaced_at_once();
         own_window_tears_down_with_its_glass();
         own_window_presents_material_changes_with_the_transaction();
+        own_window_presents_native_view_motion_with_the_transaction();
         own_window_shows_fading_materials_at_their_own_alpha();
         own_window_fades_a_material_and_its_content_as_one_layer();
+        an_unfocused_dark_window_hides_what_is_behind_it();
+        a_bare_system_region_follows_its_window_into_dark_without_a_redraw();
+        classic_window_glass_pins_its_window_side_until_the_next_frame();
         a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
         own_window_keeps_material_changes_for_the_frame_that_presents_them();
+        a_parked_window_awaits_no_presentation();
         own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
         a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
         a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
@@ -141,6 +148,9 @@ mod macos {
         unhandled_text_commands_come_back_as_their_key_once();
         a_held_escape_comes_back_from_cancel_operation_still_held();
         command_key_equivalents_reach_the_keymap_before_text_commands();
+        option_delete_reaches_a_focused_page_as_its_key();
+        option_letters_reach_the_input_method_after_the_keymap_declines_them();
+        a_key_down_follows_only_its_own_declined_key_equivalent();
         html_only_clipboard_reads_as_plain_text_on_the_main_thread();
         the_frame_tap_films_hidden_windows_only_when_switched_on();
         println!("attached_macos: all checks passed");
@@ -354,6 +364,15 @@ mod macos {
                 "attached_macos: the frame tap (deep color {deep_color}) logged {logged} frames in {:?}",
                 filming.elapsed()
             );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let ticks_at_close = ticks.get();
+            let _: () = unsafe { msg_send![ns_window, close] };
+            run_main_queue(0.3);
+            assert_eq!(
+                ticks.get(),
+                ticks_at_close,
+                "no display link tick, queued before the close or after it, runs a frame callback once the window closes"
+            );
         } else {
             assert_eq!(ticked, 0, "a hidden window runs no display link: {state}");
         }
@@ -470,6 +489,7 @@ mod macos {
             style: LiquidGlassStyle::Regular,
             group_id,
             alpha: 1.,
+            triangle: None,
         }
     }
 
@@ -801,8 +821,10 @@ mod macos {
                     intensity: 0.2,
                     seed: gpui::DEFAULT_GRAIN_SEED,
                 }),
+                display_p3: true,
             })),
             alpha,
+            triangle: None,
         }
     }
 
@@ -2007,15 +2029,25 @@ mod macos {
         );
         assert!((bounds.width - frame.width * 2.).abs() < 1e-6);
         assert!((bounds.height - frame.height * 2.).abs() < 1e-6);
-        let untransformed_layer = || {
+        let layer_transforms = || {
             let layer = layer();
-            layer.is_null() || {
+            if layer.is_null() {
+                None
+            } else {
                 let sublayer: Transform3D = unsafe { msg_send![layer, sublayerTransform] };
                 let own: Transform3D = unsafe { msg_send![layer, transform] };
-                (sublayer, own) == (IDENTITY, IDENTITY)
+                Some((sublayer, own))
             }
         };
-        assert!(untransformed_layer(), "the page is scaled, never turned");
+        let half_scale = Transform3D([
+            0.5, 0., 0., 0., 0., 0.5, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ]);
+        assert!(
+            layer_transforms().is_none_or(|(sublayer, own)| {
+                sublayer == IDENTITY && (own == IDENTITY || own == half_scale)
+            }),
+            "the page is scaled, never turned"
+        );
 
         let hit_at = |x: f64, y: f64| -> *mut AnyObject {
             unsafe {
@@ -2044,7 +2076,7 @@ mod macos {
             (frame.width, frame.height),
             "the page is back to exactly unscaled"
         );
-        assert!(untransformed_layer());
+        assert!(layer_transforms().is_none_or(|pair| pair == (IDENTITY, IDENTITY)));
         assert!(ptr::eq(hit_at(500., 300.), &*renderer));
 
         drop(attachment);
@@ -2653,6 +2685,308 @@ mod macos {
         run_main_queue(0.1);
     }
 
+    thread_local! {
+        static INSERTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static ORIGINAL_INSERT: Cell<*const c_void> = const { Cell::new(ptr::null()) };
+    }
+
+    extern "C" fn recording_insert_text(
+        this: &AnyObject,
+        command: Sel,
+        text: *mut AnyObject,
+        range: objc2_foundation::NSRange,
+    ) {
+        let inserted = unsafe {
+            let is_attributed: Bool = msg_send![text, isKindOfClass: class!(NSAttributedString)];
+            let plain: *mut AnyObject = if is_attributed.as_bool() {
+                msg_send![text, string]
+            } else {
+                text
+            };
+            let utf8: *const c_char = msg_send![plain, UTF8String];
+            CStr::from_ptr(utf8).to_string_lossy().into_owned()
+        };
+        INSERTED.with_borrow_mut(|texts| texts.push(inserted));
+        let original: extern "C" fn(&AnyObject, Sel, *mut AnyObject, objc2_foundation::NSRange) =
+            unsafe { std::mem::transmute(ORIGINAL_INSERT.get()) };
+        original(this, command, text, range);
+    }
+
+    fn option_letters_reach_the_input_method_after_the_keymap_declines_them() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, gpui_view) = open_hosted(&platform, 84, &host_window, None);
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                if let PlatformInput::KeyDown(key_down) = input {
+                    keys.borrow_mut().push(key_down.keystroke.key.clone());
+                }
+                DispatchEventResult {
+                    propagate: true,
+                    default_prevented: false,
+                    invalidated: false,
+                }
+            }
+        }));
+        let accepted: Bool = unsafe { msg_send![&*host_window, makeFirstResponder: gpui_view] };
+        assert!(accepted.as_bool());
+        let insert = unsafe {
+            let class: *const AnyClass = msg_send![gpui_view, class];
+            let method = class_getInstanceMethod(class, sel!(insertText:replacementRange:));
+            assert!(!method.is_null());
+            let original = method_setImplementation(
+                method,
+                recording_insert_text
+                    as extern "C" fn(&AnyObject, Sel, *mut AnyObject, objc2_foundation::NSRange)
+                    as *const c_void,
+            );
+            ORIGINAL_INSERT.set(original);
+            method
+        };
+        INSERTED.with_borrow_mut(Vec::clear);
+
+        let option_s = unsafe {
+            let typed = ns_string(c"\xc3\x9f");
+            let plain = ns_string(c"s");
+            let window_number: isize = msg_send![&*host_window, windowNumber];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: 10usize,
+                location: Point { x: 0., y: 0. },
+                modifierFlags: 1usize << 19,
+                timestamp: 0f64,
+                windowNumber: window_number,
+                context: ptr::null_mut::<AnyObject>(),
+                characters: &*typed,
+                charactersIgnoringModifiers: &*plain,
+                isARepeat: Bool::NO,
+                keyCode: 1u16
+            ];
+            Retained::retain(event).expect("a key event")
+        };
+        let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*option_s] };
+        assert!(!performed.as_bool(), "no binding takes Option+S");
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*option_s];
+        }
+        assert_eq!(
+            INSERTED.with_borrow(|texts| texts.clone()),
+            ["\u{df}"],
+            "the key down after the declined key equivalent types its character"
+        );
+        assert_eq!(*keys.borrow(), ["s"], "the keymap is offered Option+S once");
+
+        unsafe {
+            method_setImplementation(insert, ORIGINAL_INSERT.get());
+        }
+        drop(window);
+        run_main_queue(0.1);
+    }
+
+    fn option_key_event(window: &AnyObject, key: &CStr, key_code: u16) -> Retained<AnyObject> {
+        let characters = ns_string(key);
+        unsafe {
+            let window_number: isize = msg_send![window, windowNumber];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: 10usize,
+                location: Point { x: 0., y: 0. },
+                modifierFlags: 1usize << 19,
+                timestamp: 0f64,
+                windowNumber: window_number,
+                context: ptr::null_mut::<AnyObject>(),
+                characters: &*characters,
+                charactersIgnoringModifiers: &*characters,
+                isARepeat: Bool::NO,
+                keyCode: key_code
+            ];
+            Retained::retain(event).expect("a key event")
+        }
+    }
+
+    fn a_key_down_follows_only_its_own_declined_key_equivalent() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, gpui_view) = open_hosted(&platform, 85, &host_window, None);
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        let bound = Rc::new(Cell::new(true));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            let bound = bound.clone();
+            move |input| {
+                let mut taken = false;
+                if let PlatformInput::KeyDown(key_down) = input {
+                    keys.borrow_mut().push(key_down.keystroke.key.clone());
+                    taken = bound.get();
+                }
+                DispatchEventResult {
+                    propagate: !taken,
+                    default_prevented: false,
+                    invalidated: false,
+                }
+            }
+        }));
+        let accepted: Bool = unsafe { msg_send![&*host_window, makeFirstResponder: gpui_view] };
+        assert!(accepted.as_bool());
+        let do_command = unsafe {
+            let class: *const AnyClass = msg_send![gpui_view, class];
+            let method = class_getInstanceMethod(class, sel!(doCommandBySelector:));
+            let original = method_setImplementation(
+                method,
+                recording_do_command as extern "C" fn(&AnyObject, Sel, Sel) as *const c_void,
+            );
+            ORIGINAL_DO_COMMAND.set(original);
+            method
+        };
+        TEXT_COMMANDS.with_borrow_mut(Vec::clear);
+
+        let first = option_key_event(&host_window, c"\x7f", 51);
+        let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*first] };
+        assert!(
+            performed.as_bool(),
+            "a binding takes the first Option+Delete"
+        );
+        let later = option_key_event(&host_window, c"\x7f", 51);
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*later];
+        }
+        assert_eq!(
+            *keys.borrow(),
+            ["backspace", "backspace"],
+            "a later press of the same key still goes to the keymap"
+        );
+
+        bound.set(false);
+        keys.borrow_mut().clear();
+        TEXT_COMMANDS.with_borrow_mut(Vec::clear);
+        let declined = option_key_event(&host_window, c"\x7f", 51);
+        let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*declined] };
+        if !performed.as_bool() {
+            unsafe {
+                let _: () = msg_send![gpui_view, keyDown: &*declined];
+            }
+        }
+        assert_eq!(
+            TEXT_COMMANDS.with_borrow(|commands| commands.clone()),
+            ["deleteWordBackward:"],
+            "one press reaches the input method once"
+        );
+
+        unsafe {
+            method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
+        }
+        drop(window);
+        run_main_queue(0.1);
+    }
+
+    fn text_view_string(view: &AnyObject) -> String {
+        unsafe {
+            let string: *mut AnyObject = msg_send![view, string];
+            let utf8: *const c_char = msg_send![string, UTF8String];
+            CStr::from_ptr(utf8).to_string_lossy().into_owned()
+        }
+    }
+
+    fn option_delete_reaches_a_focused_page_as_its_key() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(forwarding_window_class());
+        let (window, gpui_view) = open_hosted(&platform, 83, &host_window, None);
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                if let PlatformInput::KeyDown(key_down) = input {
+                    keys.borrow_mut().push(key_down.keystroke.key.clone());
+                }
+                DispatchEventResult {
+                    propagate: true,
+                    default_prevented: false,
+                    invalidated: false,
+                }
+            }
+        }));
+        window.on_key_down_before_native_view(Box::new(|_| false));
+        let page: Retained<AnyObject> = unsafe {
+            let view: *mut AnyObject = msg_send![class!(NSTextView), alloc];
+            let view: *mut AnyObject = msg_send![view, initWithFrame: Rect {
+                x: 0.,
+                y: 0.,
+                width: 600.,
+                height: 100.,
+            }];
+            Retained::from_raw(view).expect("a text view")
+        };
+        unsafe {
+            let text = ns_string(c"hello world");
+            let _: () = msg_send![&*page, setString: &*text];
+            let _: () = msg_send![&*page, setSelectedRange: objc2_foundation::NSRange::new(11, 0)];
+        }
+        let page_id = NativeViewId::for_test(8);
+        let attachment =
+            unsafe { window.attach_native_view(page_id, NonNull::from(&*page).cast::<c_void>()) }
+                .expect("native views attach to hosted windows");
+        let mut scene = Scene::default();
+        scene.insert_primitive(page_view(8, scaled(0., 0., 1200., 1000.)));
+        scene.finish();
+        window.draw(&scene);
+        window.set_focused_native_view(Some(page_id));
+        let first_responder: *mut AnyObject = unsafe { msg_send![&*host_window, firstResponder] };
+        assert!(ptr::eq(first_responder, &*page));
+
+        let do_command = unsafe {
+            let class: *const AnyClass = msg_send![gpui_view, class];
+            let method = class_getInstanceMethod(class, sel!(doCommandBySelector:));
+            assert!(!method.is_null());
+            let original = method_setImplementation(
+                method,
+                recording_do_command as extern "C" fn(&AnyObject, Sel, Sel) as *const c_void,
+            );
+            ORIGINAL_DO_COMMAND.set(original);
+            method
+        };
+        TEXT_COMMANDS.with_borrow_mut(Vec::clear);
+
+        let option_delete = option_key_event(&host_window, c"\x7f", 51);
+        let performed: Bool =
+            unsafe { msg_send![gpui_view, performKeyEquivalent: &*option_delete] };
+        assert!(
+            !performed.as_bool(),
+            "the GPUI view leaves a page's Option+Delete to the window"
+        );
+        assert!(
+            keys.borrow().is_empty(),
+            "the GPUI view doesn't dispatch a key the window delivers to the page"
+        );
+        unsafe {
+            let performed: Bool = msg_send![&*host_window, performKeyEquivalent: &*option_delete];
+            assert!(!performed.as_bool());
+            let _: () = msg_send![&*host_window, sendEvent: &*option_delete];
+        }
+        assert!(
+            TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
+            "the GPUI view's input method never sees a key while the page has keyboard input"
+        );
+        assert_eq!(
+            text_view_string(&page),
+            "hello ",
+            "the page deletes the word, with no stray characters"
+        );
+        assert_eq!(
+            *keys.borrow(),
+            ["backspace"],
+            "the keymap is offered the key once"
+        );
+
+        unsafe {
+            method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
+        }
+        drop(attachment);
+        drop(window);
+        run_main_queue(0.1);
+    }
+
     fn html_only_clipboard_reads_as_plain_text_on_the_main_thread() {
         unsafe {
             let pasteboard: Retained<AnyObject> =
@@ -2755,6 +3089,52 @@ mod macos {
             assert_eq!(presents(&*window), count, "{step}");
         }
         drop(window);
+        run_main_queue(0.2);
+    }
+
+    fn own_window_presents_native_view_motion_with_the_transaction() {
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(64)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let page: Retained<AnyObject> = unsafe { msg_send![class!(NSView), new] };
+        let page_id = NativeViewId::for_test(11);
+        let attachment =
+            unsafe { window.attach_native_view(page_id, NonNull::from(&*page).cast::<c_void>()) }
+                .expect("native views attach to a GPUI window");
+        let presents = |window: &dyn PlatformWindow| {
+            let state = window.debug_state();
+            assert_eq!(state["renderer"]["presents_with_transaction"], false);
+            state["renderer"]["material_change_presents"]
+                .as_u64()
+                .expect("the window counts its material change presents")
+        };
+        let draw_at = |x: Option<f32>| {
+            let mut scene = Scene::default();
+            if let Some(x) = x {
+                scene.insert_primitive(page_view(11, scaled(x, 40., 600. - x, 500.)));
+            }
+            scene.finish();
+            window.draw(&scene);
+        };
+        let before = presents(&*window);
+        let steps: [(&str, Option<f32>, u64); 6] = [
+            ("native view appears", Some(190.), 1),
+            ("stationary native view", Some(190.), 0),
+            ("sidebar slides halfway", Some(100.), 1),
+            ("sidebar closes", Some(9.), 1),
+            ("stationary closed", Some(9.), 0),
+            ("native view hides", None, 1),
+        ];
+        let mut count = before;
+        for (step, x, added) in steps {
+            draw_at(x);
+            count += added;
+            assert_eq!(presents(&*window), count, "{step}");
+        }
+        drop(window);
+        drop(attachment);
         run_main_queue(0.2);
     }
 
@@ -3035,6 +3415,7 @@ mod macos {
                 tint: Some(gpui::rgba(0x2a4a7aff)),
                 gradients: BackdropGradients::default(),
                 grain: None,
+                display_p3: true,
             })),
             corner_radii: gpui::Corners::all(ScaledPixels(0.)),
             ..material_region(bounds, alpha)
@@ -3245,6 +3626,251 @@ mod macos {
         );
 
         let _ = (under_shot.height, rest_shot.width);
+        drop(window);
+        run_main_queue(0.2);
+    }
+
+    fn composite_effect_view(
+        content_view: *mut AnyObject,
+        width: usize,
+        height: usize,
+    ) -> Composite {
+        let effects: Vec<*mut AnyObject> = subviews(content_view)
+            .into_iter()
+            .filter(|view| class_name(*view) == "GPUIVisualEffectView")
+            .collect();
+        assert_eq!(effects.len(), 1, "one effect view");
+        unsafe {
+            let layer: *mut AnyObject = msg_send![effects[0], layer];
+            let copy = mirror_layer_tree(layer);
+            let _: () = msg_send![copy, setAnchorPoint: Point { x: 0.5, y: 0.5 }];
+            let _: () = msg_send![
+                copy,
+                setPosition: Point {
+                    x: width as f64 / 2.,
+                    y: height as f64 / 2.,
+                }
+            ];
+            composite_layer_tree(copy, width, height)
+        }
+    }
+
+    fn set_window_appearance(ns_window: *mut AnyObject, name: &CStr) {
+        unsafe {
+            let appearance: *mut AnyObject =
+                msg_send![class!(NSAppearance), appearanceNamed: &*ns_string(name)];
+            assert!(!appearance.is_null(), "{name:?} is an appearance");
+            let _: () = msg_send![ns_window, setAppearance: appearance];
+        }
+    }
+
+    fn a_bare_system_region_follows_its_window_into_dark_without_a_redraw() {
+        const WIDTH: usize = 200;
+        const HEIGHT: usize = 300;
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(94)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let ns_window = gpui_ns_window(&*window);
+        let is_key: Bool = unsafe { msg_send![ns_window, isKeyWindow] };
+        assert!(!is_key.as_bool(), "the test process never activates");
+        let content_view: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
+        let scale = window.scale_factor();
+        set_window_appearance(ns_window, c"NSAppearanceNameAqua");
+        let bare = VisualEffectRegion {
+            state: VisualEffectState::FollowsWindowActiveState,
+            appearance: BackdropAppearance::System,
+            layers: None,
+            corner_radii: gpui::Corners::all(ScaledPixels(0.)),
+            ..material_region(
+                scaled(
+                    100. * scale,
+                    100. * scale,
+                    WIDTH as f32 * scale,
+                    HEIGHT as f32 * scale,
+                ),
+                1.,
+            )
+        };
+        let mut scene = Scene::default();
+        scene.insert_visual_effect(bare);
+        scene.finish();
+        assert!(window.draw(&scene));
+        let settle = || {
+            run_main_queue(0.15);
+            unsafe {
+                let _: () = msg_send![ns_window, displayIfNeeded];
+            }
+            run_main_queue(0.05);
+            composite_effect_view(content_view, WIDTH, HEIGHT).at(WIDTH / 2, HEIGHT / 2)
+        };
+        let light = settle();
+        assert!(
+            light[3] >= 0.999 && light[0] > 0.5,
+            "a light window shows the opaque light material: {light:?}"
+        );
+        set_window_appearance(ns_window, c"NSAppearanceNameDarkAqua");
+        let dark = settle();
+        assert!(
+            dark[3] >= 0.999,
+            "turning dark without a redraw covers what is behind the region: {dark:?}"
+        );
+        assert!(dark[0] < 0.5, "and shows the dark material: {dark:?}");
+        set_window_appearance(ns_window, c"NSAppearanceNameAqua");
+        let light_again = settle();
+        assert!(
+            light_again[3] >= 0.999 && light_again[0] > 0.5,
+            "back in light, no dark backing is left over: {light_again:?}"
+        );
+        drop(window);
+        run_main_queue(0.2);
+    }
+
+    fn pinned_appearance(view: *mut AnyObject) -> Option<String> {
+        unsafe {
+            let appearance: *mut AnyObject = msg_send![view, appearance];
+            if appearance.is_null() {
+                return None;
+            }
+            let name: *mut AnyObject = msg_send![appearance, name];
+            let text: *const c_char = msg_send![name, UTF8String];
+            Some(CStr::from_ptr(text).to_string_lossy().into_owned())
+        }
+    }
+
+    fn classic_window_glass_pins_its_window_side_until_the_next_frame() {
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(95)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let ns_window = gpui_ns_window(&*window);
+        let content_view: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
+        set_window_appearance(ns_window, c"NSAppearanceNameDarkAqua");
+        let mut scene = Scene::default();
+        scene.insert_liquid_glass(region(1, scaled(40., 40., 200., 100.), None));
+        scene.finish();
+        let pinned = || {
+            subviews(content_view)
+                .into_iter()
+                .filter(|view| class_name(*view).starts_with("GPUILiquidGlass"))
+                .map(pinned_appearance)
+                .collect::<Vec<_>>()
+        };
+        let pending = || {
+            window.debug_state()["renderer"]["deferred_presents_pending"]
+                .as_u64()
+                .expect("the window reports its pending presents")
+        };
+        let draw = || {
+            window.draw(&scene);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while pending() > 0 && std::time::Instant::now() < deadline {
+                run_main_queue(0.02);
+            }
+            assert_eq!(pending(), 0, "the frame and its layout are presented");
+            pinned()
+        };
+        let dark = Some("NSAppearanceNameDarkAqua".to_string());
+        let light = Some("NSAppearanceNameAqua".to_string());
+
+        assert_eq!(draw(), [dark.clone()], "glass in a dark window pins dark");
+        set_window_appearance(ns_window, c"NSAppearanceNameAqua");
+        assert_eq!(
+            pinned(),
+            [dark],
+            "AppKit's switch leaves pinned glass alone until GPUI draws"
+        );
+        assert_eq!(draw(), [light], "the next frame pins the new side");
+        drop(window);
+        run_main_queue(0.2);
+    }
+
+    fn an_unfocused_dark_window_hides_what_is_behind_it() {
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(93)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let ns_window = gpui_ns_window(&*window);
+        let is_key: Bool = unsafe { msg_send![ns_window, isKeyWindow] };
+        assert!(!is_key.as_bool(), "the test process never activates");
+        let content_view: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
+        let frame_view: *mut AnyObject = unsafe { msg_send![content_view, superview] };
+        let root: *mut AnyObject = unsafe { msg_send![frame_view, layer] };
+        let scale = window.scale_factor();
+        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+        let dark = BackdropLayerSpec::default();
+        assert_eq!(dark.appearance, BackdropAppearance::Dark);
+        window.set_backdrop_layer(Some(dark));
+        const FLOATING_WIDTH: usize = 200;
+        const FLOATING_HEIGHT: usize = 400;
+        const FLOATING_RADIUS: f32 = 24.;
+        let floating = VisualEffectRegion {
+            state: VisualEffectState::FollowsWindowActiveState,
+            corner_radii: gpui::Corners::all(ScaledPixels(FLOATING_RADIUS * scale)),
+            ..material_region(
+                scaled(
+                    500. * scale,
+                    100. * scale,
+                    FLOATING_WIDTH as f32 * scale,
+                    FLOATING_HEIGHT as f32 * scale,
+                ),
+                1.,
+            )
+        };
+        let draw = || {
+            let mut scene = Scene::default();
+            scene.insert_visual_effect(floating.clone());
+            scene.finish();
+            assert!(window.draw(&scene));
+            run_main_queue(0.15);
+            unsafe {
+                let _: () = msg_send![ns_window, displayIfNeeded];
+            }
+        };
+        let floating_alone =
+            || composite_effect_view(content_view, FLOATING_WIDTH, FLOATING_HEIGHT);
+        let sidebar_alpha =
+            || composite_layer_tree(mirror_layer_tree(root), 800, 600).at(150, 300)[3];
+        let floating_center = (FLOATING_WIDTH / 2, FLOATING_HEIGHT / 2);
+        let floating_corner = (1, 1);
+        let check = |covers: bool, look: &str| {
+            draw();
+            let sidebar = sidebar_alpha();
+            let shot = floating_alone();
+            let center = shot.at(floating_center.0, floating_center.1)[3];
+            let corner = shot.at(floating_corner.0, floating_corner.1)[3];
+            if covers {
+                assert!(
+                    sidebar >= 0.999,
+                    "{look}: the sidebar covers what is behind it without a blur: alpha {sidebar}"
+                );
+                assert!(
+                    center >= 0.999,
+                    "{look}: the floating sidebar on its own covers what is behind it: alpha {center}"
+                );
+            } else {
+                assert!(
+                    sidebar < 0.99,
+                    "{look}: the sidebar is left to the live blur: alpha {sidebar}"
+                );
+                assert!(
+                    center < 0.99,
+                    "{look}: the floating sidebar is left to the live blur: alpha {center}"
+                );
+            }
+            assert!(
+                corner <= 0.01,
+                "{look}: the floating sidebar's rounded corner stays clear: alpha {corner}"
+            );
+        };
+        check(true, "unfocused");
+        window.set_keeps_key_appearance(true);
+        check(false, "keeping the key look");
+        window.set_keeps_key_appearance(false);
+        check(true, "unfocused again");
         drop(window);
         run_main_queue(0.2);
     }
@@ -3606,6 +4232,45 @@ mod macos {
                 )
             },
         }
+    }
+
+    fn a_parked_window_awaits_no_presentation() {
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(68)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let ns_window = gpui_ns_window(&*window);
+        let mut failing = Scene::default();
+        failing.insert_primitive(undrawable_surface(scaled(600., 300., 16., 16.)));
+        failing.finish();
+        assert!(
+            !window.draw(&failing),
+            "a frame with an undrawable surface fails"
+        );
+        assert!(
+            window.awaits_presentation(),
+            "a failed frame waits to be presented"
+        );
+        unsafe {
+            let _: () = msg_send![ns_window, orderOut: ptr::null_mut::<AnyObject>()];
+            let delegate: *mut AnyObject = msg_send![ns_window, delegate];
+            let _: () = msg_send![
+                delegate,
+                windowDidChangeOcclusionState: ptr::null_mut::<AnyObject>()
+            ];
+        }
+        run_main_queue(0.2);
+        let mut empty = Scene::default();
+        empty.finish();
+        assert!(!window.draw(&empty), "a parked window draws nothing");
+        assert!(
+            !window.awaits_presentation(),
+            "a parked window waits for no presentation, so nothing keeps asking it for frames: {}",
+            window.debug_state()
+        );
+        drop(window);
+        run_main_queue(0.2);
     }
 
     fn own_window_keeps_material_changes_for_the_frame_that_presents_them() {
@@ -4478,5 +5143,276 @@ mod macos {
             let _: () = msg_send![&*host, close];
             let _: () = msg_send![&*bystander, close];
         }
+    }
+
+    thread_local! {
+        static KVO_NOTIFICATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn kvo_observer_class() -> &'static AnyClass {
+        static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+        *CLASS.get_or_init(|| {
+            extern "C" fn observe(
+                _: &AnyObject,
+                _: Sel,
+                _: *mut AnyObject,
+                _: *mut AnyObject,
+                _: *mut AnyObject,
+                _: *mut c_void,
+            ) {
+                KVO_NOTIFICATIONS.with(|count| count.set(count.get() + 1));
+            }
+            let mut decl = ClassBuilder::new(c"GPUIKvoTestObserver", class!(NSObject))
+                .expect("kvo observer class");
+            unsafe {
+                decl.add_method(
+                    sel!(observeValueForKeyPath:ofObject:change:context:),
+                    observe
+                        as extern "C" fn(
+                            _,
+                            Sel,
+                            *mut AnyObject,
+                            *mut AnyObject,
+                            *mut AnyObject,
+                            *mut c_void,
+                        ),
+                );
+            }
+            decl.register()
+        })
+    }
+
+    fn sample_a11y_callbacks() -> gpui::A11yCallbacks {
+        gpui::A11yCallbacks {
+            activation: Box::new(|| {
+                let root_id = gpui::accesskit::NodeId(1);
+                let button_id = gpui::accesskit::NodeId(2);
+                let mut root = gpui::accesskit::Node::new(gpui::accesskit::Role::Window);
+                root.set_children(vec![button_id]);
+                let mut button = gpui::accesskit::Node::new(gpui::accesskit::Role::Button);
+                button.set_label("Test");
+                button.set_bounds(gpui::accesskit::Rect {
+                    x0: 0.,
+                    y0: 0.,
+                    x1: 200.,
+                    y1: 120.,
+                });
+                Some(gpui::accesskit::TreeUpdate {
+                    nodes: vec![(root_id, root), (button_id, button)],
+                    tree: Some(gpui::accesskit::Tree::new(root_id)),
+                    tree_id: gpui::accesskit::TreeId::ROOT,
+                    focus: button_id,
+                })
+            }),
+            action: Box::new(|_| {}),
+            deactivation: Box::new(|| {}),
+        }
+    }
+
+    fn ax_element_title(element: *mut AnyObject) -> Option<String> {
+        if element.is_null() {
+            return None;
+        }
+        unsafe {
+            let title: *mut AnyObject = msg_send![element, accessibilityTitle];
+            if title.is_null() {
+                return None;
+            }
+            let utf8: *const c_char = msg_send![title, UTF8String];
+            if utf8.is_null() {
+                return None;
+            }
+            Some(CStr::from_ptr(utf8).to_string_lossy().into_owned())
+        }
+    }
+
+    fn ax_tree_contains_title(root: *mut AnyObject, wanted: &str, depth: usize) -> bool {
+        if root.is_null() || depth == 0 {
+            return false;
+        }
+        if ax_element_title(root).as_deref() == Some(wanted) {
+            return true;
+        }
+        let children: *mut AnyObject = unsafe { msg_send![root, accessibilityChildren] };
+        if children.is_null() {
+            return false;
+        }
+        let count: usize = unsafe { msg_send![children, count] };
+        for index in 0..count {
+            let child: *mut AnyObject = unsafe { msg_send![children, objectAtIndex: index] };
+            if ax_tree_contains_title(child, wanted, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn check_a11y_kvo_teardown(window: Box<dyn PlatformWindow>, observe_before_init: bool) {
+        let gpui_view_ptr = match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast::<AnyObject>(),
+            _ => panic!("a window has an AppKit view"),
+        };
+        let ns_window = gpui_ns_window(&*window);
+        let content_view_ptr: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
+        let gpui_view = unsafe { Retained::retain(gpui_view_ptr) }.expect("gpui view");
+        let content_view = unsafe { Retained::retain(content_view_ptr) }.expect("content view");
+        let observer: Retained<AnyObject> = unsafe { msg_send![kvo_observer_class(), new] };
+        let key_path = ns_string(c"nextResponder");
+
+        let attach_kvo = || unsafe {
+            let _: () = msg_send![
+                &*gpui_view,
+                addObserver: &*observer,
+                forKeyPath: &*key_path,
+                options: 0usize,
+                context: ptr::null_mut::<c_void>()
+            ];
+            let _: () = msg_send![
+                &*content_view,
+                addObserver: &*observer,
+                forKeyPath: &*key_path,
+                options: 0usize,
+                context: ptr::null_mut::<c_void>()
+            ];
+        };
+
+        if observe_before_init {
+            attach_kvo();
+        }
+        window.a11y_init(sample_a11y_callbacks());
+        if !observe_before_init {
+            attach_kvo();
+        }
+
+        let notifications_before = KVO_NOTIFICATIONS.with(Cell::get);
+        unsafe {
+            let _: () = msg_send![&*gpui_view, willChangeValueForKey: &*key_path];
+            let _: () = msg_send![&*gpui_view, didChangeValueForKey: &*key_path];
+        }
+        assert!(
+            KVO_NOTIFICATIONS.with(Cell::get) > notifications_before,
+            "KVO observer remains active after a11y_init (observe_before_init={observe_before_init})"
+        );
+
+        unsafe {
+            assert!(
+                ax_tree_contains_title(ns_window, "Test", 6),
+                "window accessibility hierarchy reaches the GPUI button"
+            );
+            let _: Bool = msg_send![ns_window, makeFirstResponder: &*gpui_view];
+            let _: *mut AnyObject = msg_send![ns_window, accessibilityFocusedUIElement];
+            let bounds: Rect = msg_send![&*gpui_view, bounds];
+            let button_in_view = Rect {
+                x: 10.,
+                y: bounds.height - 10.,
+                width: 1.,
+                height: 1.,
+            };
+            let button_in_window: Rect = msg_send![
+                &*gpui_view,
+                convertRect: button_in_view,
+                toView: ptr::null_mut::<AnyObject>()
+            ];
+            let button_in_screen: Rect =
+                msg_send![ns_window, convertRectToScreen: button_in_window];
+            let hit: *mut AnyObject = msg_send![
+                ns_window,
+                accessibilityHitTest: Point {
+                    x: button_in_screen.x,
+                    y: button_in_screen.y,
+                }
+            ];
+            assert_eq!(
+                ax_element_title(hit).as_deref(),
+                Some("Test"),
+                "window accessibilityHitTest resolves the button at screen coordinates"
+            );
+        }
+
+        drop(window);
+        run_main_queue(0.1);
+
+        unsafe {
+            let _: () = msg_send![
+                &*gpui_view,
+                removeObserver: &*observer,
+                forKeyPath: &*key_path,
+                context: ptr::null_mut::<c_void>()
+            ];
+            let _: () = msg_send![
+                &*content_view,
+                removeObserver: &*observer,
+                forKeyPath: &*key_path,
+                context: ptr::null_mut::<c_void>()
+            ];
+        }
+    }
+
+    fn a11y_window_teardown_preserves_kvo_observers() {
+        let platform = MacPlatform::new_attached();
+
+        for (index, observe_before_init) in [false, true].into_iter().enumerate() {
+            let own = platform
+                .open_window(
+                    WindowHandle::<Blank>::new(WindowId::from(81 + index as u64)).into(),
+                    window_params(None),
+                )
+                .expect("own window");
+            check_a11y_kvo_teardown(own, observe_before_init);
+
+            let host = host_window(class!(NSWindow));
+            let (hosted, _) = open_hosted(&platform, 91 + index as u64, &host, None);
+            check_a11y_kvo_teardown(hosted, observe_before_init);
+            unsafe {
+                let _: () = msg_send![&*host, close];
+            }
+            run_main_queue(0.1);
+        }
+    }
+
+    fn appearance_change_defers_traffic_light_layout() {
+        let platform = MacPlatform::new_attached();
+        let mut params = window_params(None);
+        params.titlebar = Some(gpui::TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(22.), px(18.))),
+            ..Default::default()
+        });
+        let window = platform
+            .open_window(
+                WindowHandle::<Blank>::new(WindowId::from(83)).into(),
+                params,
+            )
+            .expect("titled window");
+        let gpui_view = match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast::<AnyObject>(),
+            _ => panic!("a window has an AppKit view"),
+        };
+        let ns_window = gpui_ns_window(&*window);
+        let close_button: *mut AnyObject =
+            unsafe { msg_send![ns_window, standardWindowButton: 0usize] };
+        assert!(!close_button.is_null(), "close button exists");
+
+        unsafe {
+            let _: () = msg_send![close_button, setFrameOrigin: Point { x: 7., y: 7. }];
+            let _: () = msg_send![gpui_view, viewDidChangeEffectiveAppearance];
+            let immediate: Rect = msg_send![close_button, frame];
+            assert_eq!(
+                (immediate.x, immediate.y),
+                (7., 7.),
+                "appearance change defers traffic light layout instead of mutating synchronously"
+            );
+        }
+
+        run_main_queue(0.1);
+        unsafe {
+            let settled: Rect = msg_send![close_button, frame];
+            assert_eq!((settled.x, settled.y), (22., 18.));
+        }
+
+        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+        window.show_character_palette();
+        drop(window);
+        run_main_queue(0.1);
     }
 }

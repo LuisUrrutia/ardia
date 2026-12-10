@@ -1379,6 +1379,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>>;
     fn activate(&self);
+    fn activate_with_token(&self, _token: &str) {
+        self.activate();
+    }
     /// Requests that the operating system draw attention to this window.
     fn request_attention(&self) {}
     fn is_active(&self) -> bool;
@@ -1486,6 +1489,24 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_keeps_key_appearance(&self, _keeps: bool) {}
     fn set_traffic_light_origin(&self, _origin: Point<Pixels>) {}
     fn set_native_view_corner_radius(&self, _id: crate::NativeViewId, _radii: Corners<Pixels>) {}
+    #[allow(missing_docs)]
+    fn native_view_placements_shown(&self) -> bool {
+        true
+    }
+    #[allow(missing_docs)]
+    fn shades_foreign_windows(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
+    #[allow(missing_docs)]
+    fn wake_native_view_behind(
+        &self,
+        _id: crate::NativeViewId,
+        _behind: crate::NativeViewId,
+    ) -> bool {
+        false
+    }
     /// Draws `scene`, returning whether a frame was submitted. A platform that
     /// skips the frame, like one with no drawable to draw into, returns false.
     fn draw(&self, scene: &Scene) -> bool;
@@ -1495,12 +1516,36 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw_first_frame(&self, _scene: &Scene) -> bool {
         false
     }
+    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+        crate::fast::composition::draw_uncomposed(self, scene)
+    }
+    fn enable_window_composition(&self) -> Result<()> {
+        crate::fast::composition::unsupported("window composition")
+    }
+    fn create_native_surface(
+        &self,
+    ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
+        crate::fast::composition::unsupported("native surface portals")
+    }
+    fn set_composition_order(
+        &self,
+        _fast_surfaces: &[crate::fast::composition::PlatformCompositionSurface],
+    ) -> Result<()> {
+        crate::fast::composition::unsupported("surface ordering")
+    }
+    fn popup_host(&self) -> Option<&dyn crate::fast::beyond_window::PlatformPopupHost> {
+        None
+    }
     fn schedule_frame(&self) {}
     #[allow(missing_docs)]
     fn draw_with_next_commit(&self) {
         self.schedule_frame();
     }
     fn awaits_presentation(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn presented_stale_format(&self) -> bool {
         false
     }
     #[allow(missing_docs)]
@@ -1568,10 +1613,23 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    #[allow(missing_docs)]
+    fn take_native_view_waits_gave_up(&self) -> u32 {
+        0
+    }
+    #[allow(missing_docs)]
+    fn routes_native_view_input(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_native_view_input(&self, _steps: &[crate::NativeViewInputStep]) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }
     fn set_app_id(&mut self, _app_id: &str) {}
+    fn set_icon(&mut self, _icon: Option<Arc<image::RgbaImage>>) -> bool {
+        false
+    }
     fn map_window(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -1648,6 +1706,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_float_image(&self, _scene: &Scene, _scale: f32) -> Result<image::Rgba32FImage> {
         anyhow::bail!("render_to_float_image not implemented for this platform")
     }
+
+    #[allow(missing_docs)]
+    fn set_deep_color(&self, _deep_color: bool) {}
 }
 
 /// A renderer for headless windows that can produce real rendered output.
@@ -2017,6 +2078,11 @@ pub trait PlatformAtlas {
         false
     }
 
+    #[allow(missing_docs)]
+    fn eviction_generation(&self) -> u64 {
+        0
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
@@ -2047,6 +2113,7 @@ pub trait AtlasBackend {
 #[doc(hidden)]
 pub struct AtlasState<Backend> {
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    evictions: u64,
     pub backend: Backend,
 }
 
@@ -2054,6 +2121,7 @@ impl<Backend> AtlasState<Backend> {
     pub fn new(backend: Backend) -> Self {
         Self {
             tiles_by_key: FxHashMap::default(),
+            evictions: 0,
             backend,
         }
     }
@@ -2062,7 +2130,14 @@ impl<Backend> AtlasState<Backend> {
         self.tiles_by_key.contains_key(key)
     }
 
+    pub fn eviction_generation(&self) -> u64 {
+        self.evictions
+    }
+
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
+        if !self.tiles_by_key.is_empty() {
+            self.evictions = self.evictions.wrapping_add(1);
+        }
         self.tiles_by_key.clear();
         reset_backend(&mut self.backend);
     }
@@ -2096,6 +2171,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
 
     pub fn remove(&mut self, key: &AtlasKey) {
         if let Some(tile) = self.tiles_by_key.remove(key) {
+            self.evictions = self.evictions.wrapping_add(1);
             self.backend.remove(tile);
         }
     }
@@ -2152,6 +2228,10 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
+    }
+
+    fn eviction_generation(&self) -> u64 {
+        self.0.lock().eviction_generation()
     }
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
@@ -3302,6 +3382,17 @@ impl PromptButton {
     }
 }
 
+#[allow(missing_docs)]
+pub fn default_prompt_answer(level: PromptLevel, answers: &[PromptButton]) -> usize {
+    match level {
+        PromptLevel::Critical => answers
+            .iter()
+            .position(PromptButton::is_cancel)
+            .unwrap_or(0),
+        PromptLevel::Info | PromptLevel::Warning => 0,
+    }
+}
+
 impl From<&str> for PromptButton {
     fn from(value: &str) -> Self {
         match value.to_lowercase().as_str() {
@@ -3669,15 +3760,40 @@ pub(crate) fn decode_static_image(
     bytes: &[u8],
     format: image::ImageFormat,
 ) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
-        .into_decoder()
-        .context("creating image decoder")?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(decode_limits());
+    let decoder = reader.into_decoder().context("creating image decoder")?;
     decode_static_image_from_decoder(decoder)
 }
 
+const MAX_DECODED_SIDE: u32 = 8192;
+const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
+
+fn decode_limits() -> image::Limits {
+    decode_limits_with_alloc(MAX_DECODED_BYTES)
+}
+
+fn decode_limits_with_alloc(max_alloc: u64) -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODED_SIDE);
+    limits.max_image_height = Some(MAX_DECODED_SIDE);
+    limits.max_alloc = Some(max_alloc);
+    limits
+}
+
 pub(crate) fn decode_static_image_from_decoder(
-    mut decoder: impl image::ImageDecoder,
+    decoder: impl image::ImageDecoder,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    decode_static_image_from_decoder_within(decoder, MAX_DECODED_BYTES)
+}
+
+fn decode_static_image_from_decoder_within(
+    mut decoder: impl image::ImageDecoder,
+    budget: u64,
+) -> Result<SmallVec<[Frame; 1]>> {
+    if decoder.total_bytes() > budget {
+        anyhow::bail!("image is over its memory budget");
+    }
     let orientation = decoder
         .orientation()
         .context("reading decoder's orientation")?;
@@ -3692,16 +3808,41 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
+const MAX_ANIMATION_FRAMES: usize = 2048;
+
+fn frames_within(canvas: (u32, u32), budget: u64) -> usize {
+    let frame_bytes = u64::from(canvas.0) * u64::from(canvas.1) * 4;
+    if frame_bytes == 0 {
+        return 0;
+    }
+    usize::try_from(budget / frame_bytes)
+        .unwrap_or(usize::MAX)
+        .min(MAX_ANIMATION_FRAMES)
+}
+
 fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
+    canvas: (u32, u32),
     format_name: &str,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    decode_animated_frames_within(decoder, canvas, format_name, MAX_DECODED_BYTES)
+}
+
+fn decode_animated_frames_within<'a>(
+    decoder: impl image::AnimationDecoder<'a>,
+    canvas: (u32, u32),
+    format_name: &str,
+    budget: u64,
+) -> Result<SmallVec<[Frame; 1]>> {
+    let most = frames_within(canvas, budget);
+    if most == 0 {
+        anyhow::bail!("{format_name} canvas is over its memory budget");
+    }
     let mut frames = SmallVec::new();
 
-    for frame in decoder.into_frames() {
+    for frame in decoder.into_frames().take(most) {
         match frame {
             Ok(mut frame) => {
-                // Convert from RGBA to BGRA.
                 for pixel in frame.buffer_mut().chunks_exact_mut(4) {
                     pixel.swap(0, 2);
                 }
@@ -3716,21 +3857,35 @@ fn decode_animated_frames<'a>(
     if frames.is_empty() {
         anyhow::bail!("{format_name} could not be decoded: all frames failed");
     }
+    if frames.len() == most {
+        log::debug!("{format_name} keeps at most {most} frames within its memory budget");
+    }
 
     Ok(frames)
 }
 
+fn decode_gif_image_within(bytes: &[u8], budget: u64) -> Result<SmallVec<[Frame; 1]>> {
+    let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
+    image::ImageDecoder::set_limits(&mut decoder, decode_limits_with_alloc(budget))?;
+    let canvas = image::ImageDecoder::dimensions(&decoder);
+    if frames_within(canvas, budget) == 1 {
+        return decode_static_image_from_decoder_within(decoder, budget);
+    }
+    decode_animated_frames_within(decoder, canvas, "GIF", budget)
+}
+
 pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = GifDecoder::new(Cursor::new(bytes))?;
-    decode_animated_frames(decoder, "GIF")
+    decode_gif_image_within(bytes, MAX_DECODED_BYTES)
 }
 
 pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
     let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
+    image::ImageDecoder::set_limits(&mut decoder, decode_limits())?;
 
     if decoder.has_animation() {
         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
-        decode_animated_frames(decoder, "WebP")
+        let canvas = image::ImageDecoder::dimensions(&decoder);
+        decode_animated_frames(decoder, canvas, "WebP")
     } else {
         decode_static_image_from_decoder(decoder)
     }
@@ -3928,6 +4083,56 @@ mod image_tests {
         for pixel in bytes.chunks_exact(4) {
             assert_eq!(pixel, &[0xF8, 0xBD, 0x38, 0xFF]);
         }
+    }
+
+    #[test]
+    fn an_animation_keeps_only_the_frames_within_its_memory_budget() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for shade in 0..5u8 {
+                let buffer = image::RgbaImage::from_pixel(2, 2, Rgba([shade, 0, 0, 255]));
+                encoder.encode_frame(image::Frame::new(buffer)).unwrap();
+            }
+        }
+        let decode = |budget: u64| {
+            decode_animated_frames_within(
+                GifDecoder::new(Cursor::new(&gif)).unwrap(),
+                (2, 2),
+                "GIF",
+                budget,
+            )
+        };
+        assert_eq!(decode(u64::MAX).unwrap().len(), 5);
+        assert_eq!(decode(2 * 2 * 4 * 3).unwrap().len(), 3);
+        assert!(
+            decode(2 * 2 * 4 - 1).is_err(),
+            "a canvas past the budget decodes no frame at all"
+        );
+        assert_eq!(frames_within((8192, 8192), MAX_DECODED_BYTES), 1);
+        assert_eq!(frames_within((8193, 8192), MAX_DECODED_BYTES), 0);
+        assert_eq!(
+            frames_within((1, 1), MAX_DECODED_BYTES),
+            MAX_ANIMATION_FRAMES,
+            "tiny frames are capped by count as well as by bytes"
+        );
+    }
+
+    #[test]
+    fn a_gif_whose_first_frame_fits_the_budget_still_decodes() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for shade in [10u8, 200u8] {
+                let buffer = image::RgbaImage::from_pixel(64, 64, Rgba([shade, 40, 20, 255]));
+                encoder.encode_frame(image::Frame::new(buffer)).unwrap();
+            }
+        }
+        let one_frame = 64 * 64 * 4;
+        let frames = decode_gif_image_within(&gif, one_frame + one_frame / 2).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].buffer().dimensions(), (64, 64));
+        assert!(decode_gif_image_within(&gif, one_frame - 1).is_err());
     }
 
     #[test]
@@ -4319,5 +4524,24 @@ mod tests {
     #[test]
     fn test_window_button_layout_parse_all_invalid() {
         assert!(WindowButtonLayout::parse("asdfghjkl").is_err());
+    }
+}
+
+#[cfg(test)]
+mod prompt_answer_tests {
+    use super::*;
+
+    #[test]
+    fn enter_picks_cancel_on_a_critical_prompt_and_the_first_answer_otherwise() {
+        let destructive = [PromptButton::ok("Remove"), PromptButton::cancel("Cancel")];
+        assert_eq!(
+            default_prompt_answer(PromptLevel::Critical, &destructive),
+            1
+        );
+        assert_eq!(default_prompt_answer(PromptLevel::Warning, &destructive), 0);
+        assert_eq!(default_prompt_answer(PromptLevel::Info, &destructive), 0);
+        let no_cancel = [PromptButton::ok("Delete"), PromptButton::new("Keep")];
+        assert_eq!(default_prompt_answer(PromptLevel::Critical, &no_cancel), 0);
+        assert_eq!(default_prompt_answer(PromptLevel::Critical, &[]), 0);
     }
 }

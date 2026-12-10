@@ -193,6 +193,28 @@ pub struct PeekShown {
 
 pub const LEAST_SHOWN_OPACITY: f32 = 0.01;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeekScrim {
+    #[default]
+    CutsPage,
+    ShadesPage,
+    LeavesPage,
+}
+
+impl PeekScrim {
+    pub fn over_pages(tracks_page_slots: bool, shades_foreign_windows: bool) -> Self {
+        match (tracks_page_slots, shades_foreign_windows) {
+            (false, _) => PeekScrim::CutsPage,
+            (true, true) => PeekScrim::ShadesPage,
+            (true, false) => PeekScrim::LeavesPage,
+        }
+    }
+
+    pub fn page_sits_above(self) -> bool {
+        self != PeekScrim::CutsPage
+    }
+}
+
 fn placed(rest: Rect, transform: Affine) -> (Rect, f32) {
     let shown = transform.apply(rest);
     let x = shown.x + shown.w / 2.0 - rest.w / 2.0;
@@ -230,7 +252,13 @@ pub fn resting_stage(c: &Chrome, page: Rect) -> PeekShown {
     }
 }
 
-pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -> AnyElement {
+pub fn peek_overlay(
+    c: &Chrome,
+    tab: &Tab,
+    body: AnyElement,
+    shown: PeekShown,
+    over_pages: PeekScrim,
+) -> AnyElement {
     let p = c.p;
     let area = c.layout.card;
     let radius = c.layout.frame.radius;
@@ -257,6 +285,8 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
     let chrome_alpha = f.card_alpha * f.chrome_alpha;
     let chrome_shown = chrome_alpha >= LEAST_SHOWN_OPACITY;
     let scrim_shown = f.scrim_alpha >= LEAST_SHOWN_OPACITY;
+    let page_above = over_pages.page_sits_above();
+    let page_shade = scrim * f.scrim_alpha.clamp(0.0, 1.0);
     let (chrome_at, chrome_scale) = placed(card, f.card);
     let (page_at, page_scale) = placed(g.page, f.page);
     let page_scale_safe = page_scale.max(1e-3);
@@ -276,6 +306,9 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
         .when(chrome_shown, |this| {
             this.occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .when(chrome_shown && page_above, |this| {
+            this.child(crate::content::web_slot::page_hole(SMALL_WINDOW_RADIUS))
         })
         .shadow(vec![shadow(
             gpui::black().opacity(frame.shadow_opacity),
@@ -397,6 +430,9 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                     .border_color(p.popover_border)
                     .shadow(vec![shadow(p.shadow.opacity(0.5), 1., 4.)])
                     .child(shaped_small_button(c, button, SMALL_BAR_BUTTON / 2.0))
+                    .when(scrim_shown && page_above, |this| {
+                        this.child(crate::content::web_slot::page_hole(SMALL_BAR_BUTTON / 2.0))
+                    })
             }))
     });
     let chrome = pinchable(chrome, shown.on_pinch.as_ref());
@@ -452,6 +488,13 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                 .rounded(px(radius))
                 .bg(gpui::black().opacity(scrim))
                 .opacity(f.scrim_alpha.clamp(0.0, 1.0))
+                .when(scrim_shown, |this| match over_pages {
+                    PeekScrim::CutsPage => this.child(crate::content::web_slot::page_hole(radius)),
+                    PeekScrim::ShadesPage => {
+                        this.child(crate::content::web_slot::page_shade(page_shade))
+                    }
+                    PeekScrim::LeavesPage => this,
+                })
                 .when(scrim_shown, |this| {
                     this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         emit.send(dismiss.clone(), window, cx);
@@ -510,7 +553,7 @@ pub fn fillet_outline(radius: f32, gap: f32, card_radius: f32) -> Option<Vec<[f3
     }
     let edge = center - (card_radius * card_radius - center * center).sqrt();
     if edge >= radius {
-        return None;
+        return Some(Vec::new());
     }
     let arc = |c: [f32; 2], r: f32, from: f32, to: f32| {
         (0..=ARC_STEPS).map(move |i| {
@@ -575,6 +618,7 @@ fn page_fillets(fillets: PageFillets, alpha: f32) -> impl IntoElement {
                 let card_corner = index >= 2;
                 let outline = fillet_outline(radius, fillets.card_gap, fillets.card_radius);
                 let path = match outline.filter(|_| card_corner) {
+                    Some(outline) if outline.is_empty() => None,
                     Some(outline) => clipped_fillet_path(bounds.origin, corner, away, &outline),
                     None => fillet_path(bounds.origin, corner, away, radius),
                 };
@@ -597,6 +641,24 @@ pub fn native_corner_inside_card(gap: f32, card_radius: f32) -> f32 {
         0.0
     } else {
         reach / (sqrt2 - 1.0) + 0.5
+    }
+}
+
+pub fn peek_native_hole(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::Pixels> {
+    let scale = shown.page.s.max(1e-3);
+    let bottom = shown.bottom_radius / scale;
+    let outside_card = shown.chrome_alpha >= LEAST_SHOWN_OPACITY
+        && fillet_outline(bottom, gap / scale, SMALL_WINDOW_RADIUS / scale)
+            .is_some_and(|outline| outline.is_empty());
+    if !outside_card {
+        return gpui::Corners::default();
+    }
+    let native = peek_native_corners(shown, gap);
+    gpui::Corners {
+        top_left: gpui::px(0.0),
+        top_right: gpui::px(0.0),
+        bottom_right: native.bottom_right,
+        bottom_left: native.bottom_left,
     }
 }
 
@@ -656,12 +718,24 @@ pub fn peek_opened_from<'a>(state: &'a BrowserState, source: &TabId) -> Option<&
 }
 
 pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
-    let peeked = peek_opened_from(c.state, source)?;
+    let active_favicon = if c.host.tab_capture(source).is_some() {
+        None
+    } else {
+        peek_opened_from(c.state, source).map(|peeked| c.favicon(peeked))
+    };
+    let active = active_favicon.is_some();
+    let frame =
+        crate::sidebar::tab_badge_motion::peek_mark(c.window.id.as_str(), source, active_favicon);
+    let favicon = frame.favicon.as_ref().filter(|_| frame.visible())?;
     let glyph = (size * PEEK_MARK_SCALE).round();
     let side = glyph + 2.0 * PEEK_MARK_PLATE;
+    let source_id = source.clone();
     Some(
         div()
             .id("peek-mark")
+            .when(active, |this| {
+                this.debug_selector(move || format!("peek-mark:{}", source_id.as_str()))
+            })
             .a11y(crate::primitives::a11y::Role::Group, "Has a Peek open")
             .absolute()
             .right(px(-side / 2.0))
@@ -670,11 +744,14 @@ pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
             .p(px(PEEK_MARK_PLATE))
             .rounded(px(PEEK_MARK_RADIUS))
             .bg(c.p.popover_fill)
+            .opacity(frame.presence)
+            .scale(frame.scale())
             .child(crate::primitives::favicon::render_favicon(
-                &c.favicon(peeked),
-                glyph,
-                c.p,
+                favicon, glyph, c.p,
             ))
+            .when(frame.moving, |this| {
+                this.child(crate::sidebar::tab_row::frame_pump())
+            })
             .into_any_element(),
     )
 }
@@ -682,6 +759,21 @@ pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scrim_over_pages_above_the_app_never_cuts_them_away() {
+        assert_eq!(PeekScrim::over_pages(false, false), PeekScrim::CutsPage);
+        assert_eq!(PeekScrim::over_pages(false, true), PeekScrim::CutsPage);
+        assert_eq!(PeekScrim::over_pages(true, true), PeekScrim::ShadesPage);
+        assert_eq!(
+            PeekScrim::over_pages(true, false),
+            PeekScrim::LeavesPage,
+            "a platform that cannot shade a page leaves it live instead of cutting it to black"
+        );
+        assert!(!PeekScrim::CutsPage.page_sits_above());
+        assert!(PeekScrim::ShadesPage.page_sits_above());
+        assert!(PeekScrim::LeavesPage.page_sits_above());
+    }
 
     #[test]
     fn the_peek_card_keeps_the_tab_shape_and_centres_it() {
@@ -808,10 +900,27 @@ mod tests {
             crate::content::peek_motion::concentric_with_card(10.0, 9.0),
             10.0
         );
+    }
+
+    #[test]
+    fn no_frame_rounds_the_page_like_the_card_and_paints_no_fillet() {
+        let radius = crate::content::peek_motion::concentric_with_card(0.0, 0.0);
+        assert_eq!(radius, SMALL_WINDOW_RADIUS);
         assert_eq!(
-            crate::content::peek_motion::concentric_with_card(0.0, 1.0),
-            0.0
+            fillet_outline(radius, 0.0, SMALL_WINDOW_RADIUS),
+            Some(Vec::new())
         );
+        let shown = peek_native_corners(
+            &PeekFrame {
+                top_radius: 0.0,
+                bottom_radius: radius,
+                chrome_alpha: 1.0,
+                ..PeekFrame::default()
+            },
+            0.0,
+        );
+        assert_eq!(f32::from(shown.bottom_left), SMALL_WINDOW_RADIUS);
+        assert_eq!(f32::from(shown.top_left), 0.0);
     }
 
     #[test]
