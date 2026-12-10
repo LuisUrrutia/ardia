@@ -1708,7 +1708,109 @@ MAIN_PUSH_VARIABLE = "ARDIA_ALLOW_PUSH_TO_MAIN"
 
 
 MAIN_OVERRIDE_LOG = "ardia-main-push-overrides.log"
-INLINE_MAIN_OVERRIDE = re.compile(rf"\b{MAIN_PUSH_VARIABLE}=")
+SHELLS = {"bash", "sh", "zsh"}
+ASSIGNING_COMMANDS = {"export", "env", "declare", "typeset", "readonly", "local"}
+COMMAND_PREFIXES = {"do", "then", "else", "elif", "if", "while", "until", "time", "nohup", "exec", "command", "builtin", "!"}
+GIT_VALUE_OPTIONS = {"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--attr-source"}
+PUSH_CONFIG_PREFIXES = ("core.hookspath", "push.", "branch.", "remote.")
+GIT_CONFIG_ENVIRONMENT = re.compile(r"^GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+)$")
+NO_VERIFY = "--no-verify"
+
+
+def shell_script(args):
+    command_string = False
+    for arg in args:
+        if arg == "--":
+            continue
+        if arg.startswith("-") and not arg.startswith("--"):
+            command_string = command_string or "c" in arg[1:]
+            continue
+        if arg.startswith("--"):
+            continue
+        return arg if command_string else None
+    return None
+
+
+def command_words(text, depth=0):
+    words = []
+    for kind, value in tokenize(text):
+        if kind == "word":
+            words.append(value)
+        elif kind == "embedded":
+            if depth < 4:
+                yield from command_words(value, depth + 1)
+        elif words:
+            yield words
+            words = []
+    if words:
+        yield words
+
+
+def shell_commands(text, depth=0):
+    for words in command_words(text, depth):
+        assignments = []
+        index = 0
+        assigning = False
+        while index < len(words):
+            word = words[index]
+            plain = value_of(word)
+            if ASSIGNMENT.match(word):
+                assignments.append(word)
+            elif plain in ASSIGNING_COMMANDS:
+                assigning = True
+            elif not (plain in COMMAND_PREFIXES or (assigning and plain.startswith("-"))):
+                break
+            index += 1
+        program = [value_of(word) for word in words[index:]]
+        yield assignments, program
+        if program and os.path.basename(program[0]) in SHELLS and depth < 4:
+            script = shell_script(program[1:])
+            if script:
+                yield from shell_commands(script, depth + 1)
+
+
+def sets_main_override(text):
+    return any(word.startswith(f"{MAIN_PUSH_VARIABLE}=") for assignments, _ in shell_commands(text) for word in assignments)
+
+
+def git_config_keys(program):
+    keys = []
+    index = 1
+    while index < len(program):
+        option = program[index]
+        if option in ("-c", "--config-env") and index + 1 < len(program):
+            keys.append(program[index + 1].split("=", 1)[0])
+            index += 2
+        elif option.startswith("--config-env="):
+            keys.append(option[len("--config-env=") :].split("=", 1)[0])
+            index += 1
+        elif option.startswith("-c") and len(option) > 2:
+            keys.append(option[2:].split("=", 1)[0])
+            index += 1
+        elif option in GIT_VALUE_OPTIONS:
+            index += 2
+        elif option.startswith("-"):
+            index += 1
+        else:
+            return keys, option, program[index + 1 :]
+    return keys, None, []
+
+
+def push_config_override(text):
+    for assignments, program in shell_commands(text):
+        if not program or os.path.basename(program[0]) != "git":
+            continue
+        keys, subcommand, args = git_config_keys(program)
+        if subcommand != "push" or any(arg in NO_EFFECT_PUSHES for arg in args):
+            continue
+        for word in assignments:
+            name = value_of(word).split("=", 1)[0]
+            if GIT_CONFIG_ENVIRONMENT.match(name):
+                return name
+        for key in keys:
+            if key.lower().startswith(PUSH_CONFIG_PREFIXES):
+                return key
+    return None
 
 
 def main_push_allowed():
@@ -1822,6 +1924,18 @@ def push_positionals(args):
     return positionals
 
 
+def skips_hooks(arg):
+    return arg.startswith("--no-v") and NO_VERIFY.startswith(arg)
+
+
+def config_override_message(key):
+    return (
+        f"Blocked: this push sets {key} on the command line, which changes where git sends refs or whether the pre-push "
+        "hook runs, out of the guard's sight. Push without it: `git push -u origin HEAD:<branch>`. Only the owner can "
+        f"skip this, by starting the session with {SKIP_VARIABLE}=1."
+    )
+
+
 def no_verify_message():
     return (
         "Blocked: `git push --no-verify` skips the pre-push hook, the one check that sees where git really sends each "
@@ -1832,7 +1946,7 @@ def no_verify_message():
 
 def inline_override_message():
     return (
-        f"Blocked: this push sets {MAIN_PUSH_VARIABLE} itself, and the pre-push hook can't tell that from the owner's "
+        f"Blocked: this command sets {MAIN_PUSH_VARIABLE} itself, and the pre-push hook can't tell that from the owner's "
         "session. Push the branch under its own name: `git push -u origin HEAD:<branch>`. Only the owner can push "
         f"another branch to main, by starting the session with {MAIN_PUSH_VARIABLE}=1."
     )
@@ -1849,7 +1963,7 @@ def expansion_message(refspec, branch):
 def main_push_from_command(args, directories):
     if any(arg in NO_EFFECT_PUSHES for arg in args):
         return None
-    if "--no-verify" in args:
+    if any(skips_hooks(arg) for arg in args):
         if os.environ.get(SKIP_VARIABLE) != "1":
             return no_verify_message()
         log_skip(cwd)
@@ -1920,8 +2034,13 @@ def unresolved_message(error):
 
 
 def unchecked_push():
-    if PUSH_PATTERN.search(command) and INLINE_MAIN_OVERRIDE.search(command):
+    if MAIN_PUSH_VARIABLE in command and sets_main_override(command):
         return inline_override_message()
+    overridden = push_config_override(command) if "push" in command else None
+    if overridden:
+        if os.environ.get(SKIP_VARIABLE) != "1":
+            return config_override_message(overridden)
+        log_skip(cwd)
     try:
         commands = git_commands(command)
     except Exception as error:
@@ -2035,22 +2154,7 @@ def ci_polling_hint(text):
 
 SHELL_PREFIXES = {"do", "then", "else", "elif", "time", "nohup", "exec", "command", "builtin", "!", "env"}
 HEAVY_CARGO = {"build", "check", "test", "clippy", "run", "nextest", "bench", "doc"}
-SHELLS = {"bash", "sh", "zsh"}
 CARGO_VALUE_OPTIONS = {"--color", "--config", "-C", "-Z"}
-
-
-def shell_script(args):
-    command_string = False
-    for arg in args:
-        if arg == "--":
-            continue
-        if arg.startswith("-") and not arg.startswith("--"):
-            command_string = command_string or "c" in arg[1:]
-            continue
-        if arg.startswith("--"):
-            continue
-        return arg if command_string else None
-    return None
 
 
 def cargo_subcommand(args):

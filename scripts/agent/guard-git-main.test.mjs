@@ -186,12 +186,31 @@ test("command mode refuses what would slip past the hook: --no-verify, built ref
 
 test("a push can't grant itself the main override, and the owner's override is logged", () => {
   const { side } = trackingMainFixture();
-  for (const command of ["ARDIA_ALLOW_PUSH_TO_MAIN=1 git push", "export ARDIA_ALLOW_PUSH_TO_MAIN=1 && git push origin HEAD:main", "v=1; ARDIA_ALLOW_PUSH_TO_MAIN=$v git push -u origin HEAD:feat/test", "env ARDIA_ALLOW_PUSH_TO_MAIN=1 git push"]) {
+  for (const command of [
+    "ARDIA_ALLOW_PUSH_TO_MAIN=1 git push",
+    "export ARDIA_ALLOW_PUSH_TO_MAIN=1 && git push origin HEAD:main",
+    "v=1; ARDIA_ALLOW_PUSH_TO_MAIN=$v git push -u origin HEAD:feat/test",
+    "env ARDIA_ALLOW_PUSH_TO_MAIN=1 git push",
+    "env -i PATH=/usr/bin ARDIA_ALLOW_PUSH_TO_MAIN=1 git push",
+    "declare -x ARDIA_ALLOW_PUSH_TO_MAIN=1; git push",
+    "bash -c 'ARDIA_ALLOW_PUSH_TO_MAIN=1 git push'",
+    "echo $(ARDIA_ALLOW_PUSH_TO_MAIN=1 git push)",
+    "if true; then ARDIA_ALLOW_PUSH_TO_MAIN=1 git push; fi",
+  ]) {
     for (const extra of [{}, { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }]) {
       const { verdict, message } = mainCommandRun(side, command, extra);
       assert.equal(verdict, "blocked", command);
-      assert.match(message, /this push sets ARDIA_ALLOW_PUSH_TO_MAIN itself/, command);
+      assert.match(message, /this command sets ARDIA_ALLOW_PUSH_TO_MAIN itself/, command);
     }
+  }
+  for (const command of [
+    "git log --grep='ARDIA_ALLOW_PUSH_TO_MAIN=1 git push'",
+    'git log --grep="ARDIA_ALLOW_PUSH_TO_MAIN=1 git push" --oneline',
+    "echo 'export ARDIA_ALLOW_PUSH_TO_MAIN=1 && git push' > override-notes.md",
+    "printf '%s\\n' \"env ARDIA_ALLOW_PUSH_TO_MAIN=1 git push\" >> override-notes.md",
+    "grep -n ARDIA_ALLOW_PUSH_TO_MAIN= override-notes.md",
+  ]) {
+    assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
   }
   const log = join(commonOf(side), "ardia-main-push-overrides.log");
   assert.equal(existsSync(log), false);
@@ -203,4 +222,41 @@ test("a push can't grant itself the main override, and the owner's override is l
   assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
   assert.equal(mainCommandRun(side, "git push -u origin HEAD:feat/test", { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }).verdict, "allowed");
   assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
+});
+
+test("command mode refuses every spelling of --no-verify and config that redirects a push or drops its hook", () => {
+  const { side } = trackingMainFixture();
+  for (const flag of ["--no-veri", "--no-verif", "--no-verify", "--no-ver"]) {
+    const { verdict, message } = mainCommandRun(side, `git push ${flag} -u origin HEAD:feat/test`);
+    assert.equal(verdict, "blocked", flag);
+    assert.match(message, /`git push --no-verify` skips the pre-push hook/, flag);
+  }
+  assert.equal(mainCommandRun(side, "git push --no-verbose -u origin HEAD:feat/test").verdict, "allowed");
+  for (const command of [
+    "git -c core.hooksPath=/dev/null push origin HEAD:main",
+    "git -c branch.feat/test.merge=refs/heads/main -c push.default=upstream push --no-veri",
+    "git -c push.default=upstream push",
+    "git -c remote.origin.push=HEAD:refs/heads/main push",
+    "git -c 'branch.feat/test.pushRemote=origin' push",
+    "git -ccore.hooksPath=/dev/null push",
+    "git --config-env=core.hooksPath=EMPTY push",
+    "git --config-env core.hooksPath=EMPTY push",
+    `git -C ${side} -c core.hooksPath=/dev/null push`,
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git push",
+    "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/dev/null'\" git push",
+    "bash -c 'git -c core.hooksPath=/dev/null push'",
+  ]) {
+    const { verdict, message } = mainCommandRun(side, command);
+    assert.equal(verdict, "blocked", command);
+    assert.match(message, /this push sets \S+ on the command line/, command);
+  }
+  for (const command of [
+    "git -c user.name=agent push -u origin HEAD:feat/test",
+    "git -c core.hooksPath=/dev/null status",
+    "git log --grep='git -c core.hooksPath=/dev/null push'",
+    "git -c push.default=upstream push --dry-run",
+  ]) {
+    assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
+  }
+  assert.equal(mainCommandRun(side, "git -c push.default=current push -u origin HEAD:feat/test", { ARDIA_SKIP_PUSH_CHECKS: "1" }).verdict, "allowed");
 });
