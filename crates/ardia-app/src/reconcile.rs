@@ -40,12 +40,27 @@ const BLOCKED_RESTORE_CHROME_HOSTS: &[&str] = &[
     "webuijserror",
 ];
 
+pub(crate) fn retired_plugin_page(url: &str, retired_plugin_pages: &HashSet<String>) -> bool {
+    let Some(rest) = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("ardia://"))
+        .map(|_| &url[8..])
+    else {
+        return false;
+    };
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    retired_plugin_pages.contains(&host.to_ascii_lowercase())
+}
+
 fn engine_restore_url(url: &str, retired_plugin_pages: &HashSet<String>) -> String {
+    if retired_plugin_page(url, retired_plugin_pages) {
+        return String::new();
+    }
     let target = ardia_state::omnibox::url::to_engine_url(url);
     let lower = target.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("chrome://") {
         let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-        if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) || retired_plugin_pages.contains(host) {
+        if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) {
             return String::new();
         }
     }
@@ -6420,6 +6435,10 @@ mod tests {
         assert_eq!(
             engine_restore_url("chrome://extensions", &retired),
             "chrome://extensions"
+        );
+        assert_eq!(
+            engine_restore_url("chrome://notes", &retired),
+            "chrome://notes"
         );
         assert_eq!(
             engine_restore_url("https://notes.example/notes", &retired),

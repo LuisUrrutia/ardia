@@ -81,6 +81,7 @@ impl AppCoordinator {
             || listed.is_incognito()
             || listed.url.is_empty()
             || ardia_ui::pages::is_internal(&listed.url)
+            || crate::reconcile::retired_plugin_page(&listed.url, self.retired_plugin_pages())
             || self.bridge.lock().lifecycle.history_bound.contains(&tab)
         {
             return false;
