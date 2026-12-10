@@ -205,6 +205,13 @@ waitpid($pid, 0);
 exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
 '
 
+with_int='
+$SIG{INT} = shift;
+exec { $ARGV[0] } @ARGV;
+print STDERR "locked: cannot run $ARGV[0]: $!\n";
+exit 127;
+'
+
 release_held() { own_record "$held" && [[ "$(cat "$held" 2>/dev/null)" == "$$ $nonce" ]] && rm -f "$held"; }
 
 write_held() {
@@ -225,7 +232,9 @@ run() {
   fi
   [[ -n "${AC_LOCKED_STARTED:-}" ]] && : >"$AC_LOCKED_STARTED"
   [[ -n "${AC_LOCKED_RAN:-}" ]] && : >"$AC_LOCKED_RAN"
-  AC_LOCKED_HELD="$held_list" AC_LOCKED_AS="$as" AC_LOCKED_STARTED="" AC_LOCKED_RAN="" AC_LOCKED_QUIET_BUSY="" "$@" &
+  local caller_int
+  caller_int=$(perl -e 'print $SIG{INT} // "DEFAULT"')
+  AC_LOCKED_HELD="$held_list" AC_LOCKED_AS="$as" AC_LOCKED_STARTED="" AC_LOCKED_RAN="" AC_LOCKED_QUIET_BUSY="" perl -e "$with_int" "$caller_int" "$@" &
   child=$!
   trap 'kill -INT "$child" 2>/dev/null; wait "$child"; release_held; exit 130' INT
   trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; release_held; exit 143' TERM

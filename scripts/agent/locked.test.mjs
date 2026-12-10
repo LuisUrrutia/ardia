@@ -300,6 +300,15 @@ test("a command's own exit 75 isn't mistaken for a busy lock and run again", { s
   assert.equal(readFileSync(counter, "utf8"), "x\n", "ran once");
 });
 
+test("the command starts with the SIGINT disposition its caller had (#8251)", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { env } = lockRoot(t);
+  const report = ["perl", "-e", 'print $SIG{INT} // "DEFAULT"'];
+  const plain = spawnSync(locked, ["perflab", "--wait", "20", "--", ...report], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(plain.stdout, "DEFAULT", plain.stderr);
+  const ignoring = spawnSync("bash", ["-c", 'trap "" INT; exec "$@"', "_", locked, "perflab", "--wait", "20", "--", ...report], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(ignoring.stdout, "IGNORE", ignoring.stderr);
+});
+
 test("a cargo slot held for a command that is gone is broken by the next caller (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
   const { root, env } = lockRoot(t);
   const slotEnv = { ...cargoEnv(env), AC_CARGO_BUILD_SLOTS: "1" };
