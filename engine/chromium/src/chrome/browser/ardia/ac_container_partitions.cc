@@ -146,6 +146,7 @@ void ClearContainerDomains(base::WeakPtr<Profile> profile,
                            uint32_t mask,
                            bool clear_cache,
                            base::Time begin,
+                           std::string site_domain,
                            base::OnceClosure done,
                            std::vector<std::string> on_disk) {
   if (!profile) {
@@ -174,7 +175,7 @@ void ClearContainerDomains(base::WeakPtr<Profile> profile,
       continue;
     }
     ClearPartition(partition, mask, clear_cache, begin, base::Time::Max(),
-                   std::string(), barrier);
+                   site_domain, barrier);
   }
 }
 
@@ -328,6 +329,7 @@ void ClearContainer(Profile* profile,
 void ClearContainerPartitions(Profile* profile,
                               uint64_t remover_mask,
                               base::Time begin,
+                              const std::string& domain,
                               base::OnceClosure done) {
   const uint32_t mask = PartitionMaskFor(remover_mask);
   const bool clear_cache =
@@ -342,7 +344,7 @@ void ClearContainerPartitions(Profile* profile,
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&ContainerDomainsOnDisk, root),
       base::BindOnce(&ClearContainerDomains, profile->GetWeakPtr(), mask,
-                     clear_cache, begin, std::move(done)));
+                     clear_cache, begin, domain, std::move(done)));
 }
 
 void DeleteContainerPartition(Profile* profile,

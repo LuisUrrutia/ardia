@@ -4255,44 +4255,20 @@ impl AppCoordinator {
             let Some(engine) = me.engine() else {
                 return;
             };
-            let outcome = if let Some(container_id) = container.as_deref() {
-                match me.engine_profile(&profile) {
-                    Some(engine_profile) => match engine
-                        .clear_container(
-                            engine_profile,
-                            container_id,
-                            &[ardia_engine::BrowsingDataKind::SiteData],
-                            None,
-                            Some(&origin),
-                        )
-                        .await
-                    {
-                        Ok(()) => Some(serde_json::json!({ "cookies": 0, "storage": true })),
-                        Err(problem) => {
-                            log::warn!("site data for {origin} wasn't cleared: {problem}");
-                            None
-                        }
-                    },
-                    None => None,
-                }
-            } else if let Some(dir) = me.service_profile_dir(&profile) {
-                let carry_profile = me.store.snapshot().engine_profile(&profile);
-                match me
-                    .clear_one_site(engine, dir, carry_profile, origin.clone())
+            let carry_profile = me.store.snapshot().engine_profile(&profile);
+            let outcome = match me.service_profile_dir(&profile) {
+                Some(dir) => {
+                    me.clear_site_of(
+                        engine,
+                        &profile,
+                        container.as_deref(),
+                        dir,
+                        carry_profile,
+                        &origin,
+                    )
                     .await
-                {
-                    Ok(Ok(value)) => Some(value),
-                    Ok(Err(problem)) => {
-                        log::warn!("site data for {origin} wasn't cleared: {problem}");
-                        None
-                    }
-                    Err(_) => {
-                        log::warn!("site data clear for {origin} did not finish");
-                        None
-                    }
                 }
-            } else {
-                None
+                None => None,
             };
             let (note, complete) = crate::site::site_clear_note(outcome.as_ref());
             if !complete {

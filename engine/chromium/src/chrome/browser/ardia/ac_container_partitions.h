@@ -72,6 +72,7 @@ void ClearContainer(Profile* profile,
 void ClearContainerPartitions(Profile* profile,
                               uint64_t remover_mask,
                               base::Time begin,
+                              const std::string& domain,
                               base::OnceClosure done);
 
 void DeleteContainerPartition(Profile* profile,

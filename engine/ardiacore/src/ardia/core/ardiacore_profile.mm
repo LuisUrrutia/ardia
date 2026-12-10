@@ -100,7 +100,7 @@ class BrowsingDataDone : public content::BrowsingDataRemover::Observer {
       return;
     }
     ardia::ClearContainerPartitions(
-        profile_.get(), mask_, begin_,
+        profile_.get(), mask_, begin_, std::string(),
         base::BindOnce(&BrowsingDataDone::Finish, base::Unretained(this)));
   }
 
