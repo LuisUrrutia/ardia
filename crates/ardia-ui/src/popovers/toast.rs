@@ -1298,6 +1298,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
     toasts_anchored(
         c,
         Rect::new(0.0, page.y, c.layout.width, page.h),
+        page.w,
         None,
         stack,
     )
@@ -1310,12 +1311,13 @@ pub fn toasts_bottom(
     stack: &ToastStack,
 ) -> Option<AnyElement> {
     let bottom_inset = (viewport_height - (page.y + page.h)).max(0.0) + panel::POPOVER_MARGIN;
-    toasts_anchored(c, page, Some(bottom_inset), stack)
+    toasts_anchored(c, page, page.w, Some(bottom_inset), stack)
 }
 
 fn toasts_anchored(
     c: &Chrome,
     page: Rect,
+    page_width: f32,
     bottom_inset: Option<f32>,
     stack: &ToastStack,
 ) -> Option<AnyElement> {
@@ -1351,7 +1353,7 @@ fn toasts_anchored(
                     .child(toast_card(
                         c,
                         toast,
-                        page.w,
+                        page_width,
                         focus_owner == Some(toast.id),
                         CardMotion {
                             late,
