@@ -45,7 +45,20 @@ thread_local! {
     static DISPLAY_CALLBACK_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
-pub(super) struct LayoutCallbackGuard;
+pub(super) struct LayoutCallbackGuard {
+    nested: bool,
+}
+
+impl LayoutCallbackGuard {
+    pub(super) fn record_callback_in_window(&self, writer: Writer, window: &NSWindow) {
+        record_with_reentrant(writer, ptr::from_ref(window) as usize, self.nested);
+    }
+
+    #[cfg(test)]
+    fn record_callback_for_test(&self, writer: Writer, window: usize) {
+        note_in_ledger(writer, window, self.nested);
+    }
+}
 
 impl Drop for LayoutCallbackGuard {
     fn drop(&mut self) {
@@ -54,15 +67,29 @@ impl Drop for LayoutCallbackGuard {
 }
 
 pub(super) fn enter_layout_callback() -> LayoutCallbackGuard {
+    let nested = in_layout_or_display_callback();
     LAYOUT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
-    LayoutCallbackGuard
+    LayoutCallbackGuard { nested }
 }
 
 pub(super) fn in_layout_callback() -> bool {
     LAYOUT_CALLBACK_DEPTH.with(Cell::get) > 0
 }
 
-pub(super) struct DisplayCallbackGuard;
+pub(super) struct DisplayCallbackGuard {
+    nested: bool,
+}
+
+impl DisplayCallbackGuard {
+    pub(super) fn record_callback_in_window(&self, writer: Writer, window: &NSWindow) {
+        record_with_reentrant(writer, ptr::from_ref(window) as usize, self.nested);
+    }
+
+    #[cfg(test)]
+    fn record_callback_for_test(&self, writer: Writer, window: usize) {
+        note_in_ledger(writer, window, self.nested);
+    }
+}
 
 impl Drop for DisplayCallbackGuard {
     fn drop(&mut self) {
@@ -71,8 +98,9 @@ impl Drop for DisplayCallbackGuard {
 }
 
 pub(super) fn enter_display_callback() -> DisplayCallbackGuard {
+    let nested = in_layout_or_display_callback();
     DISPLAY_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
-    DisplayCallbackGuard
+    DisplayCallbackGuard { nested }
 }
 
 pub(super) fn in_layout_or_display_callback() -> bool {
@@ -98,12 +126,19 @@ pub(super) fn record_in_window(writer: Writer, window: &NSWindow) {
 }
 
 fn record(writer: Writer, window: usize) {
+    record_with_reentrant(writer, window, in_layout_or_display_callback());
+}
+
+fn record_with_reentrant(writer: Writer, window: usize, reentrant: bool) {
     if main_thread_marker().is_none() || !watching_turns() {
         return;
     }
+    note_in_ledger(writer, window, reentrant);
+}
+
+fn note_in_ledger(writer: Writer, window: usize, reentrant: bool) {
     let observer = BURST_OBSERVER.get();
     let turn = TURN.load(Ordering::Acquire);
-    let reentrant = in_layout_or_display_callback();
     LEDGER.with(|ledger| {
         if let Ok(mut ledger) = ledger.try_borrow_mut() {
             ledger.note(turn, window, writer, reentrant, observer);
@@ -460,6 +495,109 @@ mod tests {
         assert!(note.starts_with("ardia-layout-writes "), "{note}");
         assert!(note.contains(" exc=layout_loop "), "{note}");
         assert!(note.contains(" dirty="), "{note}");
+        crash_note::clear();
+    }
+
+    #[test]
+    fn first_level_callbacks_are_not_reentrant_while_nested_ones_and_writes_are() {
+        let _guard = crash_note::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        TURN.fetch_add(1, Ordering::AcqRel);
+        crash_note::clear();
+
+        let window = 0x7651usize;
+        {
+            let layout = enter_layout_callback();
+            layout.record_callback_for_test(Writer::Callback, window);
+        }
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=0 glass=0 effect=0 page=0 appearance=0 appearance_changes=0 callbacks=1 reentrant=0"
+            )
+        );
+
+        {
+            let layout = enter_layout_callback();
+            layout.record_callback_for_test(Writer::AppearanceNotice, window);
+        }
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=0 glass=0 effect=0 page=0 appearance=0 appearance_changes=1 callbacks=1 reentrant=0"
+            )
+        );
+
+        {
+            let display = enter_display_callback();
+            display.record_callback_for_test(Writer::Callback, window);
+        }
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=0 glass=0 effect=0 page=0 appearance=0 appearance_changes=1 callbacks=2 reentrant=0"
+            )
+        );
+
+        note_in_ledger(
+            Writer::TrafficLights,
+            window,
+            in_layout_or_display_callback(),
+        );
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=1 glass=0 effect=0 page=0 appearance=0 appearance_changes=1 callbacks=2 reentrant=0"
+            )
+        );
+
+        {
+            let _outer = enter_layout_callback();
+            {
+                let inner = enter_layout_callback();
+                inner.record_callback_for_test(Writer::AppearanceNotice, window);
+            }
+            {
+                let inner_display = enter_display_callback();
+                inner_display.record_callback_for_test(Writer::Callback, window);
+            }
+            note_in_ledger(
+                Writer::TrafficLights,
+                window,
+                in_layout_or_display_callback(),
+            );
+        }
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=2 glass=0 effect=0 page=0 appearance=0 appearance_changes=2 callbacks=3 reentrant=3"
+            )
+        );
+
+        {
+            let _outer = enter_display_callback();
+            {
+                let inner_layout = enter_layout_callback();
+                inner_layout.record_callback_for_test(Writer::Callback, window);
+            }
+            note_in_ledger(Writer::Appearance, window, in_layout_or_display_callback());
+        }
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=2 glass=0 effect=0 page=0 appearance=1 appearance_changes=2 callbacks=4 reentrant=5"
+            )
+        );
+
+        assert!(!in_layout_or_display_callback());
+        note_in_ledger(Writer::LiquidGlass, window, in_layout_or_display_callback());
+        assert_eq!(
+            crash_note::published().as_deref(),
+            Some(
+                "ardia-layout-writes traffic=2 glass=1 effect=0 page=0 appearance=1 appearance_changes=2 callbacks=4 reentrant=5"
+            )
+        );
         crash_note::clear();
     }
 }

@@ -4471,11 +4471,11 @@ fn present_unparked_frame(window_state: &Rc<Mutex<MacWindowState>>) {
 }
 
 extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    let _layout_guard = layout_writes::enter_layout_callback();
+    let layout_guard = layout_writes::enter_layout_callback();
     let window_state = unsafe { get_window_state(this) };
     {
         let lock = window_state.as_ref().lock();
-        layout_writes::record_in_window(Writer::Callback, lock.native_window());
+        layout_guard.record_callback_in_window(Writer::Callback, lock.native_window());
     }
     schedule_traffic_light_layout(&window_state);
 }
@@ -4754,11 +4754,11 @@ extern "C" fn make_backing_layer(this: &AnyObject, _: Sel) -> *mut AnyObject {
 }
 
 extern "C" fn view_did_change_backing_properties(this: &AnyObject, _: Sel) {
-    let _layout_guard = layout_writes::enter_layout_callback();
+    let layout_guard = layout_writes::enter_layout_callback();
     let window_state = unsafe { get_window_state(this) };
     {
         let lock = window_state.as_ref().lock();
-        layout_writes::record_in_window(Writer::Callback, lock.native_window());
+        layout_guard.record_callback_in_window(Writer::Callback, lock.native_window());
     }
     update_window_scale_factor(&window_state);
 }
@@ -4771,7 +4771,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
         }
     }
 
-    let _layout_guard = layout_writes::enter_layout_callback();
+    let layout_guard = layout_writes::enter_layout_callback();
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
 
@@ -4785,7 +4785,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
         return;
     }
 
-    layout_writes::record_in_window(Writer::Callback, lock.native_window());
+    layout_guard.record_callback_in_window(Writer::Callback, lock.native_window());
 
     unsafe {
         let _: () = msg_send![super(this, class!(NSView)), setFrameSize: size];
@@ -4814,14 +4814,14 @@ impl Drop for DisplayLayerGuard<'_> {
 }
 
 extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    let _display_guard = layout_writes::enter_display_callback();
+    let display_guard = layout_writes::enter_display_callback();
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
     if lock.closed.load(Ordering::Acquire) {
         return;
     }
-    layout_writes::record_in_window(Writer::Callback, lock.native_window());
+    display_guard.record_callback_in_window(Writer::Callback, lock.native_window());
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let requested = lock.commit_request.take();
         lock.in_display_layer = true;
@@ -5450,12 +5450,12 @@ fn resolve_do_command(
 }
 
 extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-    let _layout_guard = layout_writes::enter_layout_callback();
+    let layout_guard = layout_writes::enter_layout_callback();
     unsafe {
         let state = get_window_state(this);
         let (executor, closed) = {
             let mut lock = state.lock();
-            layout_writes::record_in_window(Writer::AppearanceNotice, lock.native_window());
+            layout_guard.record_callback_in_window(Writer::AppearanceNotice, lock.native_window());
             if lock.closed.load(Ordering::Acquire) || lock.pending_appearance_change {
                 return;
             }
