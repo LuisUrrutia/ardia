@@ -341,6 +341,10 @@ test("the preflight job stops a release whose official-plugins history has no en
     assert.match(result.output, /official-plugins: no v1\.2\.3-nightly\.2 entry/);
     assert.match(result.output, /::error::apps\/browser\/official-plugins-history\.json needs v1\.2\.3-nightly\.2's entry/);
   }
+  const workflow = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
+  const publishSteps = workflow.split(/\n(?=      - )/).filter((step) => step.includes("release/scripts/publish.sh"));
+  assert.equal(publishSteps.length, 2);
+  for (const step of publishSteps) assert.match(step, /PUBLISH_HISTORY_CHECKED: "1"/);
 });
 
 test("release preflight requires a successful full GPUI run even if scoped PR checks passed", () => {
