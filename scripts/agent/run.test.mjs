@@ -395,26 +395,35 @@ test("--artifact under target/ comes back from the slot's CARGO_TARGET_DIR on an
   rmSync(join(repo, "target"), { recursive: true, force: true });
 });
 
-test("--artifact under target/ still comes back when the other Mac's filesystem stamps whole seconds", { skip: !canLock && "needs lockf or flock" }, () => {
+test("--artifact under target/ comes back even when the command writes it in the same clock tick as the run's start", { skip: !canLock && "needs lockf or flock" }, () => {
   const home = remoteMac("mini9");
-  const coarse = mkdtempSync(join(scratch, "remote-coarse-"));
+  const fakes = mkdtempSync(join(scratch, "remote-clock-"));
+  const ticks = join(fakes, "ticks");
+  mkdirSync(ticks);
   const realFind = execFileSync("bash", ["-c", "command -v find"], { encoding: "utf8" }).trim();
   writeFileSync(
-    join(coarse, "find"),
+    join(fakes, "find"),
     `#!/bin/bash
 [ $# = 3 ] && [ "$2" = -newer ] || exec "${realFind}" "$@"
-seconds() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
-ref=$(seconds "$3") || exit 1
-"${realFind}" "$1" -print 2>/dev/null | while IFS= read -r path; do [ "$(seconds "$path")" -gt "$ref" ] && printf '%s\\n' "$path"; done
+tick() {
+  local count=0 boundary
+  for boundary in "${ticks}"/*; do
+    [ -e "$boundary" ] && [ -n "$("${realFind}" "$1" -prune -newer "$boundary" 2>/dev/null)" ] && count=$((count + 1))
+  done
+  echo "$count"
+}
+ref=$(tick "$3")
+"${realFind}" "$1" -print 2>/dev/null | while IFS= read -r path; do [ "$(tick "$path")" -gt "$ref" ] && printf '%s\\n' "$path"; done
+mktemp "${ticks}/tick.XXXXXX" >/dev/null
 exit 0
 `,
   );
-  chmodSync(join(coarse, "find"), 0o755);
+  chmodSync(join(fakes, "find"), 0o755);
   rmSync(join(repo, "target", "app"), { recursive: true, force: true });
-  const result = spawnSync(runScript, ["--host", "mini9", "--artifact", "target/app", "--", "bash", "-c", 'mkdir -p "$CARGO_TARGET_DIR/app"; echo coarse > "$CARGO_TARGET_DIR/app/bin"'], { cwd: repo, env: env({ FAKE_REMOTE_PATH: coarse }), encoding: "utf8", timeout: 60_000 });
+  const result = spawnSync(runScript, ["--host", "mini9", "--artifact", "target/app", "--", "bash", "-c", 'mkdir -p "$CARGO_TARGET_DIR/app"; echo same-tick > "$CARGO_TARGET_DIR/app/bin"'], { cwd: repo, env: env({ FAKE_REMOTE_PATH: fakes }), encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stderr, /made no target\/app/);
-  assert.equal(readFileSync(join(repo, "target", "app", "bin"), "utf8"), "coarse\n");
+  assert.equal(readFileSync(join(repo, "target", "app", "bin"), "utf8"), "same-tick\n");
   assert.deepEqual(remoteLeftovers(home), { worktrees: 1, refs: "", runs: "" });
   rmSync(join(repo, "target"), { recursive: true, force: true });
 });
