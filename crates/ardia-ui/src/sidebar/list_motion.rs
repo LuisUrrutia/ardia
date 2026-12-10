@@ -88,7 +88,7 @@ pub fn drawn_from<R>(origin: Point<Pixels>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn on_screen(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn on_screen(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(bounds.origin + DRAWN_FROM.with(Cell::get), bounds.size)
 }
 

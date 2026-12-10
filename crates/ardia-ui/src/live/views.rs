@@ -794,6 +794,7 @@ pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyEle
     let key = c.window.id.as_str().to_owned();
     let probe = gpui::canvas(
         move |bounds, _, _| {
+            let bounds = crate::sidebar::list_motion::on_screen(bounds);
             let rect = (
                 crate::scale::points(bounds.origin.x),
                 crate::scale::points(bounds.origin.y),

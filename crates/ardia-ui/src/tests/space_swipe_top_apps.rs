@@ -301,3 +301,79 @@ fn a_space_switch_between_top_app_counts_and_pinned_rows_keeps_every_row_where_i
     }
     assert_clean(wrong);
 }
+
+#[gpui::test]
+fn a_space_switch_keeps_the_letters_and_calendar_anchors_where_their_tile_is_drawn(
+    cx: &mut TestAppContext,
+) {
+    let s = spaces(
+        cx,
+        &look(LOOKS[0]),
+        Space {
+            top_apps: 1,
+            pinned_rows: 0,
+        },
+        Space {
+            top_apps: 0,
+            pinned_rows: 0,
+        },
+    );
+    let window = s.browser.window.as_str().to_owned();
+    let calendar = s.browser.new_tab(cx, "https://calendar.google.com/");
+    s.browser.act(
+        cx,
+        Action::SetPin {
+            tab: calendar.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    s.browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: s.home_rows[0].clone(),
+        },
+    );
+    crate::sidebar::tile_letters::open(&window, Some(calendar.clone()));
+    s.browser.redraw(cx);
+    s.browser.settle_rows(cx);
+    let tile = Box::leak(format!("tile:{}", calendar.as_str()).into_boxed_str());
+    let mut wrong = Vec::new();
+    for (leg, target) in [("to work", s.work.clone()), ("back home", s.home.clone())] {
+        switch(&s.browser, cx, &target);
+        let mut compared_while_paging = 0;
+        for f in 0..=36 {
+            if f > 0 {
+                motion_clock::advance(Duration::from_millis(16));
+                s.browser.redraw(cx);
+            }
+            let Some(drawn) = s.browser.bounds(cx, tile) else {
+                continue;
+            };
+            let drawn = f32::from(drawn.origin.y);
+            let letters = crate::sidebar::tile_letters::anchor(&window, &calendar)
+                .map(|anchor| f32::from(anchor.origin.y));
+            let card = crate::live::views::calendar_anchor(&window).map(|(_, y, _, _)| y);
+            for (anchor, recorded) in [("letters", letters), ("calendar", card)] {
+                let Some(recorded) = recorded else {
+                    wrong.push(format!("{leg} frame {f}: no {anchor} anchor recorded"));
+                    continue;
+                };
+                if paging(&s) {
+                    compared_while_paging += 1;
+                }
+                if (recorded - drawn).abs() > 0.5 {
+                    wrong.push(format!(
+                        "{leg} frame {f}: the {anchor} anchor sits at y={recorded:.1} but the tile is drawn at y={drawn:.1}"
+                    ));
+                }
+            }
+        }
+        if compared_while_paging == 0 {
+            wrong.push(format!(
+                "{leg}: the anchors were never compared while the pager slid"
+            ));
+        }
+    }
+    motion_clock::run_freely();
+    assert_clean(wrong);
+}

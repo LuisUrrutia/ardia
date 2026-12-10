@@ -258,10 +258,16 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     ]
 }
 
+#[cfg(test)]
+pub(crate) fn anchor(window: &str, tab: &TabId) -> Option<Bounds<Pixels>> {
+    ANCHORS.with(|a| a.borrow().get(&(window.to_owned(), tab.clone())).copied())
+}
+
 pub fn anchor_probe(window: &str, tab: &TabId) -> AnyElement {
     let key = (window.to_owned(), tab.clone());
     canvas(
         move |bounds, _, _| {
+            let bounds = crate::sidebar::list_motion::on_screen(bounds);
             ANCHORS.with(|a| a.borrow_mut().insert(key.clone(), bounds));
         },
         |_, _, _, _| {},
