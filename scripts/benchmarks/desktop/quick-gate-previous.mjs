@@ -56,7 +56,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     process.exit(64);
   }
   try {
-    process.stdout.write(await findPreviousNightly(candidate, githubPages(process.env.QUICK_GATE_REPO ?? "ardia-browser/ardia")));
+    process.stdout.write(await findPreviousNightly(candidate, githubPages("ardia-browser/ardia")));
   } catch (error) {
     console.error(`quick-gate-previous: ${error.message}`);
     process.exit(1);
