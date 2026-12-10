@@ -41,11 +41,11 @@ const BLOCKED_RESTORE_CHROME_HOSTS: &[&str] = &[
 ];
 
 pub(crate) fn retired_plugin_page(url: &str, retired_plugin_pages: &HashSet<String>) -> bool {
-    let Some(rest) = url
-        .get(..8)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("ardia://"))
-        .map(|_| &url[8..])
-    else {
+    let Some(rest) = ["ardia://", "chrome://"].iter().find_map(|scheme| {
+        url.get(..scheme.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+            .map(|_| &url[scheme.len()..])
+    }) else {
         return false;
     };
     let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
@@ -6425,6 +6425,7 @@ mod tests {
             "chrome://inducebrowsercrashforrealz",
             "ardia://notes",
             "ardia://Notes/folder?q=1",
+            "chrome://notes/",
         ] {
             assert_eq!(engine_restore_url(blocked, &retired), "", "{blocked}");
         }
@@ -6435,10 +6436,6 @@ mod tests {
         assert_eq!(
             engine_restore_url("chrome://extensions", &retired),
             "chrome://extensions"
-        );
-        assert_eq!(
-            engine_restore_url("chrome://notes", &retired),
-            "chrome://notes"
         );
         assert_eq!(
             engine_restore_url("https://notes.example/notes", &retired),
