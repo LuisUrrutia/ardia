@@ -131,11 +131,9 @@ class SyncModule : Module() {
 
         Function("deviceId") { -> PhoneSync.ownDeviceId(context) }
 
-        AsyncFunction("connect") { phrase: String, promise: Promise ->
-            pickFolder(promise) { tree ->
-                SyncPayloads.connect(tree?.let { controller.connect(phrase, SyncFolderPick.Tree(it)) })
-            }
-        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("connect") Coroutine { phrase: String ->
+            SyncPayloads.connect(controller.connect(phrase, SyncFolderPick.Relay()))
+        }
 
         AsyncFunction("pickFolder") { promise: Promise ->
             requestTree(onBusy = { promise.resolve(null) }) { tree ->

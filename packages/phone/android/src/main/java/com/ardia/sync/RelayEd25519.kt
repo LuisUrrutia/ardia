@@ -1,5 +1,6 @@
 package com.ardia.sync
 
+import com.ardia.sync.core.SyncKeys
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -51,6 +52,8 @@ internal object RelayEd25519 {
 
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    fun deriveRecoverySeed(entropy: ByteArray): ByteArray = SyncKeys.deriveRecoverySeed(entropy)
 
     private fun sha512(bytes: ByteArray): ByteArray =
         MessageDigest.getInstance("SHA-512").digest(bytes)

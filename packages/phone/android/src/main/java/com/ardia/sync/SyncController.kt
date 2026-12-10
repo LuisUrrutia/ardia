@@ -132,6 +132,7 @@ class SyncController(
     private val device: SyncDevice
         get() = made ?: makeDevice().also { created ->
             created.source = source
+            created.onRemoteWake = { requestCycle() }
             made = created
             ready = created
         }

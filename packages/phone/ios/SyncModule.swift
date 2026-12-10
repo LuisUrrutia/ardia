@@ -56,10 +56,8 @@ public final class SyncModule: Module {
 
     AsyncFunction("connect") { (phrase: String, promise: Promise) in
       PageViewModule.main(promise) { () -> [String: Any] in
-        let host = PhoneSyncHost.shared
-        let sync = await host.ready()
-        guard let folder = await FolderPicker.shared.pick() else { return SyncPayloads.object(SyncPayloads.connect(nil)) }
-        return SyncPayloads.object(SyncPayloads.connect(await sync.connect(phrase: phrase, folder: folder)))
+        let sync = await PhoneSyncHost.shared.ready()
+        return SyncPayloads.object(SyncPayloads.connect(await sync.connectRelay(phrase: phrase)))
       }
     }
 
