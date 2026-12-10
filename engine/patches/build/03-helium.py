@@ -85,6 +85,8 @@ SKIP = {
     'helium/settings/drm-settings.patch': 'Settings controls for the skipped drm-consent',
     'helium/ui/drm-page-info.patch': 'the page info row for the skipped drm-consent',
     'helium/ui/drm-permission-prompt.patch': 'the permission prompt for the skipped drm-consent',
+    'helium/core/disable-payment-apis.patch':
+        'turns off the Payment Request API, payment apps and Secure Payment Confirmation, which Ardia keeps',
     'helium/linux/change-chromium-branding.patch': 'Ardia supplies its own desktop identity and isolated user-data directory',
     'helium/linux/rename-chrome-binary.patch': 'Ardia packages the chrome executable and Chromium crashpad handler under its own launcher',
     'ungoogled-chromium/windows/windows-disable-encryption.patch':

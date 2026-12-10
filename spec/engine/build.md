@@ -791,6 +791,7 @@ fetched, and the hunks of its patches that edit them are left out.
 | `helium/macos/chromium-signing` | Helium's signing flow; `scripts/release.sh` signs Ardia |
 | `helium/core/pins/{pin-state,pin-sync,sync-splits,sync-drags,hibernate-on-close,pinned-url,open-links-outside,persistent-pins-pref}`, `helium/ui/{pins-ui,drag-to-pin}` | Helium 0.22.2's shared pinned tabs (and 0.22.4's pref that turns them off), their tab-strip UI and 0.22.4's pinning by drag in that tab strip; Ardia keeps its own pins in the sidebar |
 | `helium/core/drm-consent`, `helium/settings/drm-settings`, `helium/ui/{drm-page-info,drm-permission-prompt}` | Helium 0.23's Widevine consent: every page's key systems lose Widevine until a local-state consent pref and a site permission allow it, granted from Chrome's own prompt and Settings; Ardia keeps its own Widevine flow (`chromium-widevine-without-cdm`, the component updater). The guard fails on any applied patch that reaches the gate (`WidevineConsent`, `IsWidevineAllowed`, `RequestWidevineAccess`) |
+| `helium/core/disable-payment-apis` | Helium 0.23 turns off the Payment Request API, payment apps and Secure Payment Confirmation; Ardia keeps the web payment APIs it ships (its payment sheet is planned in [control-socket.md](../control-socket.md)) |
 | `helium/linux/{change-chromium-branding,rename-chrome-binary}` | Ardia's own Linux desktop identity, data directory and launcher (`chromium-linux-branding.patch`) |
 | `ungoogled-chromium/windows/windows-disable-encryption`, `helium/windows/rbe-linux-workers`, `helium/windows/updater/*` | Windows' unencrypted-storage switch, Helium's remote build and WinSparkle ([build-windows.md](build-windows.md#helium-for-windows)) |
 
@@ -922,13 +923,14 @@ A new Chromium milestone, through Helium 0.23.1, helium-macos 0.23.1.1, helium-l
   lines (all inside `IS_MAC`). Linux no longer gets ungoogled's `portablelinux/use-oauth2-client-switches-as-default`,
   which Helium dropped.
 - **Skips.** New: Helium's Widevine consent (`drm-consent` with its Settings, page info and prompt patches), which
-  hides Widevine from every page until a consent pref and a site permission allow it; `sparkle-sources` and
+  hides Widevine from every page until a consent pref and a site permission allow it; `disable-payment-apis`, which
+  turns off the Payment Request API and Secure Payment Confirmation; `sparkle-sources` and
   `winsparkle-no-autolink` (Sparkle sources Ardia never downloads). Gone from Helium: `migrate-legacy-pins`. Taken as
-  Helium ships them: `disable-payment-apis`, `disable-google-features`, `remove-dead-web-apis`,
+  Helium ships them: `disable-google-features`, `remove-dead-web-apis`,
   `disable-top-chrome-webui-preload`, `widevine-vmp` (inert without CDM host verification), `ublock-selector-tokens`,
   `compact-profile-menu` and `disable-depot-tools-telemetry`. Helium removed its QUIC v2 flag, its sync vault and
   provider patches and its upstream V8 and CRLSet fixes (in 159). The guard passes with the reviewed hits on every
-  platform (mac: 38 skips, 396 applied patches, 4 hits; Linux: 37, 396, 4; Windows: 41 skips, 15 hits).
+  platform (mac: 39 skips, 395 applied patches, 4 hits; Linux: 38, 395, 4; Windows: 42 skips, 396 applied, 15 hits).
 - **Our series.** Two patches left: `chromium-mac-secure-input-window-focus` (159 has upstream 998a3a35) and
   `chromium-remoting-dialog-without-browser-view` (159 has no media remoting dialog). Remade for 159:
   `chromium-helium-branding` (the services row is in `privacy_page.html.ts`; the omnibox's `helium://` copy moved
