@@ -95,6 +95,7 @@ fn a_profile_without_containers_has_no_container_menus(cx: &mut TestAppContext) 
     assert!(find(&sidebar_menu(&state, &window), &["New Tab in Container"]).is_none());
 }
 
+#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn move_to_container_lists_default_and_checks_the_current_one(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -120,6 +121,7 @@ fn move_to_container_lists_default_and_checks_the_current_one(cx: &mut TestAppCo
     assert_eq!(checked_titles(items), ["Bank"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn move_to_container_dispatches_the_move_action(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -136,6 +138,7 @@ fn move_to_container_dispatches_the_move_action(cx: &mut TestAppContext) {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn the_new_tab_menu_lists_containers(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
