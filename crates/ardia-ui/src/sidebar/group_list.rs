@@ -1158,13 +1158,16 @@ pub fn group_block(c: &Chrome, group: &Arc<TabGroup>, children: &[Entry]) -> Any
             .into_any_element(),
         None => block,
     };
+    let page = list_motion::page_key(window, profile);
     let slid = list_motion::sliding(
         window,
+        &page,
         &ardia_state::TabId::from(format!("~group:{}", group.id.as_str()).as_str()),
         &outer,
         !crate::sidebar::pager::paging(window),
         Pushed {
             window: window.to_owned(),
+            page: page.clone(),
             group: group.id.clone(),
             child: block,
         }
@@ -1308,6 +1311,7 @@ fn push_mask(shown: gpui::Bounds<gpui::Pixels>) -> gpui::Bounds<gpui::Pixels> {
 
 struct Pushed {
     window: String,
+    page: String,
     group: GroupId,
     child: AnyElement,
 }
@@ -1358,7 +1362,7 @@ impl gpui::Element for Pushed {
     ) {
         let push = if newly_shown(&self.window, &self.group) {
             list_motion::push_above(
-                &self.window,
+                &self.page,
                 f32::from(bounds.left()),
                 f32::from(bounds.right()),
                 f32::from(bounds.bottom()),

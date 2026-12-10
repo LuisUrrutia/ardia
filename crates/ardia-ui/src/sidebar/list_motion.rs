@@ -74,6 +74,24 @@ thread_local! {
     static JUMPS: RefCell<HashMap<(String, TabId), Instant>> = RefCell::new(HashMap::new());
 }
 
+pub fn page_key(window: &str, profile: &str) -> String {
+    format!("{window}:{profile}")
+}
+
+pub fn page_of(c: &crate::window::chrome::Chrome) -> String {
+    let (profile, _) =
+        crate::sidebar::drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id);
+    page_key(c.window.id.as_str(), profile.as_str())
+}
+
+fn window_of(page: &str) -> &str {
+    page.split(':').next().unwrap_or(page)
+}
+
+fn on_page(page: &str, scope: &str) -> bool {
+    crate::window::forget::owns(page, scope)
+}
+
 pub(crate) fn forget_window(window: &str) {
     SNAPS.with(|m| crate::window::forget::drop_window_pairs(&mut m.borrow_mut(), window));
     PLACES.with(|m| crate::window::forget::drop_window_pairs(&mut m.borrow_mut(), window));
@@ -170,12 +188,14 @@ fn opening(key: &(String, TabId)) -> bool {
 
 pub struct Revealing {
     key: (String, TabId),
+    page: String,
     child: AnyElement,
 }
 
-pub fn revealing(window: &str, tab: &TabId, child: AnyElement) -> Revealing {
+pub fn revealing(window: &str, page: &str, tab: &TabId, child: AnyElement) -> Revealing {
     Revealing {
         key: (window.to_owned(), tab.clone()),
+        page: page.to_owned(),
         child,
     }
 }
@@ -231,7 +251,7 @@ impl Element for Revealing {
             return;
         }
         let push = push_above(
-            &self.key.0,
+            &self.page,
             f32::from(bounds.left()),
             f32::from(bounds.right()),
             f32::from(bounds.bottom()),
@@ -489,26 +509,26 @@ pub fn slide_progress(elapsed: Duration) -> f32 {
     CubicBezier::CORE_ANIMATION_DEFAULT.ease(t.clamp(0.0, 1.0)) as f32
 }
 
-fn fresh(window: &str, place: &RowPlace) -> bool {
-    place.pass != 0 && place.pass == pass(window)
+fn fresh(page: &str, place: &RowPlace) -> bool {
+    place.pass != 0 && place.pass == pass(window_of(page))
 }
 
-pub fn row_top(window: &str, tab: &TabId) -> Option<f32> {
+pub fn row_top(page: &str, tab: &TabId) -> Option<f32> {
     PLACES.with(|places| {
         let places = places.borrow();
-        let place = places.get(&(window.to_owned(), tab.clone()))?;
-        if !fresh(window, place) {
+        let place = places.get(&(page.to_owned(), tab.clone()))?;
+        if !fresh(page, place) {
             return None;
         }
         Some(place.top)
     })
 }
 
-pub fn row_rect(window: &str, tab: &TabId) -> Option<(f32, f32, f32)> {
-    let now_pass = pass(window);
+pub fn row_rect(page: &str, tab: &TabId) -> Option<(f32, f32, f32)> {
+    let now_pass = pass(window_of(page));
     PLACES.with(|places| {
         let places = places.borrow();
-        let place = places.get(&(window.to_owned(), tab.clone()))?;
+        let place = places.get(&(page.to_owned(), tab.clone()))?;
         if place.pass == 0 || place.pass + 1 < now_pass {
             return None;
         }
@@ -520,33 +540,33 @@ pub fn row_rect(window: &str, tab: &TabId) -> Option<(f32, f32, f32)> {
     })
 }
 
-pub fn row_origin_since(window: &str, tab: &TabId, pass: u64) -> Option<Point<f32>> {
+pub fn row_origin_since(page: &str, tab: &TabId, pass: u64) -> Option<Point<f32>> {
     PLACES.with(|places| {
         let places = places.borrow();
-        let place = places.get(&(window.to_owned(), tab.clone()))?;
-        (fresh(window, place) && place.pass > pass).then(|| point(place.left, place.top))
+        let place = places.get(&(page.to_owned(), tab.clone()))?;
+        (fresh(page, place) && place.pass > pass).then(|| point(place.left, place.top))
     })
 }
 
-pub fn row_frames(window: &str) -> Vec<(TabId, f32, f32, f32)> {
+pub fn row_frames(scope: &str) -> Vec<(TabId, f32, f32, f32)> {
     PLACES.with(|places| {
         places
             .borrow()
             .iter()
-            .filter(|((w, _), p)| w == window && fresh(window, p))
+            .filter(|((page, _), p)| on_page(page, scope) && fresh(page, p))
             .map(|((_, id), p)| (id.clone(), p.top, p.left, p.width))
             .collect()
     })
 }
 
-pub fn push_above(window: &str, left: f32, right: f32, bottom: f32) -> f32 {
+pub fn push_above(page: &str, left: f32, right: f32, bottom: f32) -> f32 {
     PLACES.with(|places| {
         let places = places.borrow();
         let below = places
             .iter()
-            .filter(|((w, _), p)| {
-                w == window
-                    && fresh(window, p)
+            .filter(|((on, _), p)| {
+                on == page
+                    && fresh(page, p)
                     && p.left >= left - 0.5
                     && p.left < right
                     && p.top >= bottom - 0.5
@@ -575,8 +595,8 @@ fn offset_of(place: &RowPlace) -> Option<f32> {
 
 fn in_slide(window: &str) -> bool {
     PLACES.with(|places| {
-        places.borrow().iter().any(|((w, _), p)| {
-            w == window
+        places.borrow().iter().any(|((page, _), p)| {
+            on_page(page, window)
                 && p.since
                     .is_some_and(|at| motion_clock::since(at) < Duration::from_millis(SLIDE_MS))
         })
@@ -586,10 +606,9 @@ fn in_slide(window: &str) -> bool {
 pub fn in_motion(window: &str) -> bool {
     let within = |since: Instant, ms: u64| motion_clock::since(since) < Duration::from_millis(ms);
     let sliding = PLACES.with(|places| {
-        places
-            .borrow()
-            .iter()
-            .any(|((w, _), p)| w == window && p.since.is_some_and(|at| within(at, SLIDE_MS)))
+        places.borrow().iter().any(|((page, _), p)| {
+            on_page(page, window) && p.since.is_some_and(|at| within(at, SLIDE_MS))
+        })
     });
     let appearing = APPEARS.with(|appears| {
         appears
@@ -598,18 +617,17 @@ pub fn in_motion(window: &str) -> bool {
             .any(|((w, _), at)| w == window && within(*at, APPEAR_MS))
     });
     let fading = GHOSTS.with(|ghosts| {
-        ghosts
-            .borrow()
-            .get(window)
-            .is_some_and(|list| list.iter().any(|g| within(g.since, CLOSE_FADE_MS)))
+        ghosts.borrow().iter().any(|(page, list)| {
+            on_page(page, window) && list.iter().any(|g| within(g.since, CLOSE_FADE_MS))
+        })
     });
     sliding || appearing || fading
 }
 
-pub fn offset(window: &str, tab: &TabId) -> Option<f32> {
+pub fn offset(page: &str, tab: &TabId) -> Option<f32> {
     PLACES.with(|places| {
         let places = places.borrow();
-        let place = places.get(&(window.to_owned(), tab.clone()))?;
+        let place = places.get(&(page.to_owned(), tab.clone()))?;
         let since = place.since?;
         let elapsed = motion_clock::since(since);
         if elapsed >= Duration::from_millis(SLIDE_MS) {
@@ -621,6 +639,7 @@ pub fn offset(window: &str, tab: &TabId) -> Option<f32> {
 
 fn observe(
     key: &(String, TabId),
+    page: &str,
     profile: &str,
     bounds: Bounds<Pixels>,
     animate: bool,
@@ -631,12 +650,13 @@ fn observe(
     let (base, frame) = origin(&key.0, profile).unwrap_or((0.0, 0));
     let rel = top - base;
     let busy = crate::sidebar::drag_motion::busy(&key.0);
+    let placed = (page.to_owned(), key.1.clone());
     PLACES.with(|places| {
         let mut places = places.borrow_mut();
         let fresh_place = places
-            .get(key)
+            .get(&placed)
             .is_some_and(|p| painted_last_frame(p.frame, frame));
-        let place = places.entry(key.clone()).or_insert(RowPlace {
+        let place = places.entry(placed).or_insert(RowPlace {
             rel,
             top,
             left,
@@ -666,10 +686,13 @@ fn observe(
     })
 }
 
-fn touch(key: &(String, TabId), profile: &str) {
+fn touch(key: &(String, TabId), page: &str, profile: &str) {
     let frame = origin(&key.0, profile).map_or(0, |(_, frame)| frame);
     PLACES.with(|places| {
-        if let Some(place) = places.borrow_mut().get_mut(key) {
+        if let Some(place) = places
+            .borrow_mut()
+            .get_mut(&(page.to_owned(), key.1.clone()))
+        {
             place.pass = pass(&key.0);
             place.frame = frame;
         }
@@ -678,6 +701,7 @@ fn touch(key: &(String, TabId), profile: &str) {
 
 pub struct Sliding {
     key: (String, TabId),
+    page: String,
     profile: String,
     animate: bool,
     child: AnyElement,
@@ -685,6 +709,7 @@ pub struct Sliding {
 
 pub fn sliding(
     window: &str,
+    page: &str,
     tab: &TabId,
     profile: &str,
     animate: bool,
@@ -692,6 +717,7 @@ pub fn sliding(
 ) -> Sliding {
     Sliding {
         key: (window.to_owned(), tab.clone()),
+        page: page.to_owned(),
         profile: profile.to_owned(),
         animate,
         child,
@@ -730,11 +756,19 @@ impl Element for Sliding {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let still = cx.reduce_motion();
-        let shift = observe(&self.key, &self.profile, bounds, self.animate, still);
+        let shift = observe(
+            &self.key,
+            &self.page,
+            &self.profile,
+            bounds,
+            self.animate,
+            still,
+        );
         crate::window::parts::on_reuse(|| {
             let key = self.key.clone();
+            let page = self.page.clone();
             let profile = self.profile.clone();
-            std::rc::Rc::new(move |_, _| touch(&key, &profile))
+            std::rc::Rc::new(move |_, _| touch(&key, &page, &profile))
         });
         match shift {
             Some(dy) => {
@@ -763,11 +797,11 @@ impl Element for Sliding {
     }
 }
 
-pub fn note_row(window: &str, tab: &TabId, snap: RowSnap) {
+pub fn note_row(page: &str, tab: &TabId, snap: RowSnap) {
     SNAPS.with(|snaps| {
         snaps
             .borrow_mut()
-            .insert((window.to_owned(), tab.clone()), snap)
+            .insert((page.to_owned(), tab.clone()), snap)
     });
 }
 
@@ -784,41 +818,40 @@ pub fn closed_rows(
         .collect()
 }
 
-pub fn note_closes(window: &str, closed: &[TabId]) {
+pub fn note_closes(page: &str, closed: &[TabId]) {
     if closed.is_empty() {
         return;
     }
+    let window = window_of(page);
     crate::sidebar::tab_badge_motion::forget_tabs(window, closed);
+    let key = |tab: &TabId| (page.to_owned(), tab.clone());
+    let snaps: Vec<Option<RowSnap>> = SNAPS.with(|snaps| {
+        closed
+            .iter()
+            .map(|tab| snaps.borrow().get(&key(tab)).cloned())
+            .collect()
+    });
+    let places: Vec<Option<RowPlace>> = PLACES.with(|places| {
+        closed
+            .iter()
+            .map(|tab| places.borrow().get(&key(tab)).copied())
+            .collect()
+    });
+    let gone = |(on, tab): &(String, TabId)| on_page(on, window) && closed.contains(tab);
+    SNAPS.with(|snaps| snaps.borrow_mut().retain(|k, _| !gone(k)));
+    PLACES.with(|places| places.borrow_mut().retain(|k, _| !gone(k)));
     if closed.len() > 1 {
-        SNAPS.with(|snaps| {
-            let mut snaps = snaps.borrow_mut();
-            for tab in closed {
-                snaps.remove(&(window.to_owned(), tab.clone()));
-            }
-        });
-        PLACES.with(|places| {
-            let mut places = places.borrow_mut();
-            for tab in closed {
-                places.remove(&(window.to_owned(), tab.clone()));
-            }
-        });
-        GHOSTS.with(|ghosts| ghosts.borrow_mut().remove(window));
+        GHOSTS.with(|ghosts| ghosts.borrow_mut().remove(page));
         ardia_telemetry::counts::count("sidebar_bulk_closes_without_ghosts");
         return;
     }
     let now = motion_clock::now();
-    let found: Vec<Ghost> = closed
-        .iter()
-        .filter_map(|tab| {
-            let key = (window.to_owned(), tab.clone());
-            let snap = SNAPS.with(|snaps| snaps.borrow_mut().remove(&key))?;
-            let place = PLACES.with(|places| {
-                let mut places = places.borrow_mut();
-                let place = places.get(&key).copied()?;
-                let fresh = fresh(window, &place);
-                places.remove(&key);
-                fresh.then_some(place)
-            })?;
+    let found: Vec<Ghost> = snaps
+        .into_iter()
+        .zip(places)
+        .filter_map(|(snap, place)| {
+            let snap = snap?;
+            let place = place.filter(|place| fresh(page, place))?;
             Some(Ghost {
                 snap,
                 top: place.top,
@@ -835,7 +868,7 @@ pub fn note_closes(window: &str, closed: &[TabId]) {
     GHOSTS.with(|ghosts| {
         ghosts
             .borrow_mut()
-            .entry(window.to_owned())
+            .entry(page.to_owned())
             .or_default()
             .extend(found)
     });
@@ -846,16 +879,16 @@ pub fn close_fade(elapsed: Duration) -> f32 {
     1.0 - CubicBezier::EASE_OUT.ease(t.clamp(0.0, 1.0)) as f32
 }
 
-pub fn ghosts_under(window: &str, anchor: &TabId) -> Option<AnyElement> {
+pub fn ghosts_under(page: &str, anchor: &TabId) -> Option<AnyElement> {
     let (top, left) = PLACES.with(|places| {
         places
             .borrow()
-            .get(&(window.to_owned(), anchor.clone()))
+            .get(&(page.to_owned(), anchor.clone()))
             .map(|p| (p.top + offset_of(p).unwrap_or(0.0), p.left))
     })?;
     let live: Vec<Ghost> = GHOSTS.with(|ghosts| {
         let mut ghosts = ghosts.borrow_mut();
-        let list = ghosts.entry(window.to_owned()).or_default();
+        let list = ghosts.entry(page.to_owned()).or_default();
         list.retain(|g| motion_clock::since(g.since) < Duration::from_millis(CLOSE_FADE_MS));
         list.clone()
     });
@@ -983,6 +1016,7 @@ mod tests {
         PASSES.with(|passes| passes.borrow_mut().insert(window.to_owned(), 7));
         observe(
             &(window.to_owned(), TabId::from("first")),
+            window,
             "p",
             bounds(0.),
             false,
@@ -991,6 +1025,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(80));
         observe(
             &(window.to_owned(), TabId::from("last")),
+            window,
             "p",
             bounds(30.),
             false,
@@ -1002,6 +1037,7 @@ mod tests {
         PASSES.with(|passes| passes.borrow_mut().insert(window.to_owned(), 8));
         observe(
             &(window.to_owned(), TabId::from("last")),
+            window,
             "p",
             bounds(30.),
             false,
@@ -1060,7 +1096,11 @@ mod tests {
     impl Drop for FrozenRows {
         fn drop(&mut self) {
             motion_clock::run_freely();
-            PLACES.with(|places| places.borrow_mut().retain(|(w, _), _| w != self.0));
+            PLACES.with(|places| {
+                places
+                    .borrow_mut()
+                    .retain(|(page, _), _| !on_page(page, self.0))
+            });
             PASSES.with(|passes| passes.borrow_mut().remove(self.0));
         }
     }
@@ -1095,6 +1135,21 @@ mod tests {
         assert_eq!(push_above(window, 0.0, 200.0, 98.0), 0.0);
         motion_clock::advance(Duration::from_millis(SLIDE_MS));
         assert_eq!(push_above(window, 0.0, 200.0, 30.0), 0.0);
+    }
+
+    #[test]
+    fn a_row_drawn_on_two_pages_in_one_pass_keeps_each_pages_place() {
+        let window = "two-pages";
+        let _frozen = FrozenRows::at_pass(window, 5);
+        let (home, work) = (page_key(window, "home"), page_key(window, "work"));
+        let bounds = |y: f32| Bounds::new(point(px(0.), px(y)), gpui::size(px(200.), px(30.)));
+        let key = (window.to_owned(), tail());
+        observe(&key, &home, "home", bounds(188.), false, false);
+        observe(&key, &work, "work", bounds(86.), false, false);
+        assert_eq!(row_top(&home, &tail()), Some(f32::from(px(188.))));
+        assert_eq!(row_top(&work, &tail()), Some(f32::from(px(86.))));
+        assert_eq!(row_frames(&home).len(), 1);
+        assert_eq!(row_frames(window).len(), 2);
     }
 
     fn tail() -> TabId {

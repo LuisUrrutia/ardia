@@ -18,7 +18,7 @@ pub(crate) fn drop_window_keys<V, S>(map: &mut HashMap<String, V, S>, window: &s
 }
 
 pub(crate) fn drop_window_pairs<K, V, S>(map: &mut HashMap<(String, K), V, S>, window: &str) {
-    map.retain(|(owner, _), _| owner != window);
+    map.retain(|(owner, _), _| !owns(owner, window));
 }
 
 #[cfg(test)]
@@ -28,7 +28,7 @@ pub(crate) fn count_window_keys<V, S>(map: &HashMap<String, V, S>, window: &str)
 
 #[cfg(test)]
 pub(crate) fn count_window_pairs<K, V, S>(map: &HashMap<(String, K), V, S>, window: &str) -> usize {
-    map.keys().filter(|(owner, _)| owner == window).count()
+    map.keys().filter(|(owner, _)| owns(owner, window)).count()
 }
 
 pub fn forget_window(window: &WindowId, cx: &mut App) {

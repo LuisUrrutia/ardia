@@ -538,11 +538,11 @@ impl Landing {
         )
     }
 
-    fn follow_row(&mut self, window: &str, since: u64, now: Instant) {
+    fn follow_row(&mut self, page: &str, since: u64, now: Instant) {
         let Some(placed) = self
             .row
             .as_ref()
-            .and_then(|row| crate::sidebar::list_motion::row_origin_since(window, row, since))
+            .and_then(|row| crate::sidebar::list_motion::row_origin_since(page, row, since))
         else {
             return;
         };
@@ -830,14 +830,14 @@ fn open_room(window: &str, key: &RoomKey) -> Option<(f32, bool)> {
     })
 }
 
-pub fn landing_ghost(window: &str) -> Option<AnyElement> {
+pub fn landing_ghost(window: &str, page: &str) -> Option<AnyElement> {
     let (landing, p) = with_settle(window, |settle, now| {
         let released = settle.released;
         let released_pass = settle.released_pass;
         let landing = settle.landing.as_mut()?;
         let since = released_pass.unwrap_or(landing.dropped_pass);
         if released {
-            landing.follow_row(window, since, now);
+            landing.follow_row(page, since, now);
         }
         if landing.row.is_some()
             && !landing.placed

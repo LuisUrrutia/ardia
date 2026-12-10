@@ -944,7 +944,7 @@ fn rows(
                 .gap(px(sidebar::row_gap()))
                 .child(list_motion::section_edge_probe(
                     c.window.id.as_str(),
-                    c.window.profile_id.as_str(),
+                    profile.as_str(),
                     list_motion::SectionEdge::ListTop,
                 ))
                 .when(inline_new_tab && new_tab_shown && new_tab_at_top, |this| {
@@ -1364,6 +1364,7 @@ pub(crate) fn vertical_indicator_element(
 fn vertical_active_indicator(c: &Chrome, profile: &ProfileId) -> Option<AnyElement> {
     let window = c.window.id.as_str();
     let profile_key = profile.as_str();
+    let page = list_motion::page_key(window, profile_key);
     let active_tab = c.active?;
     let active_key = if let Some(split) = c.state.split_of(active_tab.id.as_str()).filter(|_| {
         ardia_state::tidy::split_row_panes(c.state, &active_tab.id).contains(&active_tab.id)
@@ -1375,7 +1376,7 @@ fn vertical_active_indicator(c: &Chrome, profile: &ProfileId) -> Option<AnyEleme
     let allow_paint = !drag::active(c)
         && !drag_motion::busy(window)
         && !pager::paging(window)
-        && list_motion::offset(window, &active_key).is_none()
+        && list_motion::offset(&page, &active_key).is_none()
         && list_motion::appearing(window, &active_key).is_none()
         && !c.renaming_tab(&active_tab.id);
     let allow_start = allow_paint && !list_motion::in_motion(window);
@@ -1383,7 +1384,7 @@ fn vertical_active_indicator(c: &Chrome, profile: &ProfileId) -> Option<AnyEleme
         .state
         .group_of(active_tab.id.as_str())
         .map(|g| g.id.clone());
-    let rect = list_motion::row_rect(window, &active_key);
+    let rect = list_motion::row_rect(&page, &active_key);
     let glide = active_indicator::update_vertical(
         window,
         profile_key,

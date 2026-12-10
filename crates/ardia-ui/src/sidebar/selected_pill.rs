@@ -225,10 +225,10 @@ pub fn exit_progress(t: f32) -> (f32, f32) {
     (opacity, 1.0 - left)
 }
 
-pub fn listed_row(state: &ardia_state::BrowserState, window_key: &str, tab: &TabId) -> TabId {
+pub fn listed_row(state: &ardia_state::BrowserState, page: &str, tab: &TabId) -> TabId {
     match state.split_of(tab.as_str()) {
         Some(split)
-            if list_motion::row_top(window_key, tab).is_none()
+            if list_motion::row_top(page, tab).is_none()
                 && ardia_state::tidy::split_row_panes(state, tab).contains(tab) =>
         {
             TabId::from(format!("~split:{}", split.id.as_str()).as_str())
@@ -237,9 +237,9 @@ pub fn listed_row(state: &ardia_state::BrowserState, window_key: &str, tab: &Tab
     }
 }
 
-fn away_now(window_key: &str, pill_key: &str, row: &TabId) -> bool {
+fn away_now(pill_key: &str, row: &TabId) -> bool {
     let view = scroll_edge::handle(pill_key).bounds();
-    list_motion::row_top(window_key, row)
+    list_motion::row_top(pill_key, row)
         .and_then(|top| {
             row_away(
                 top,
@@ -251,12 +251,7 @@ fn away_now(window_key: &str, pill_key: &str, row: &TabId) -> bool {
         .is_some()
 }
 
-fn settle_wake(
-    window_key: String,
-    pill_key: String,
-    row: Option<TabId>,
-    until: Instant,
-) -> AnyElement {
+fn settle_wake(pill_key: String, row: Option<TabId>, until: Instant) -> AnyElement {
     let redraw = crate::window::panes::redraw_part();
     gpui::canvas(
         move |_, window, cx| {
@@ -274,10 +269,7 @@ fn settle_wake(
                         .timer(until.saturating_duration_since(crate::sidebar::motion_clock::now()))
                         .await;
                     let _ = cx.update(|window, cx| {
-                        if row
-                            .as_ref()
-                            .is_some_and(|row| away_now(&window_key, &pill_key, row))
-                        {
+                        if row.as_ref().is_some_and(|row| away_now(&pill_key, row)) {
                             redraw.run(window, cx);
                         }
                     });
@@ -289,12 +281,6 @@ fn settle_wake(
     .absolute()
     .size_0()
     .into_any_element()
-}
-
-fn page_key(c: &Chrome) -> String {
-    let (profile, _) =
-        crate::sidebar::drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id);
-    format!("{}:{profile}", c.window.id)
 }
 
 pub fn active_on_page(c: &Chrome, slot_key: &str, active: Option<&TabId>) -> bool {
@@ -325,8 +311,8 @@ pub fn active_on_page(c: &Chrome, slot_key: &str, active: Option<&TabId>) -> boo
     let handle = scroll_edge::handle(slot_key);
     let view = handle.bounds();
     let scale = crate::scale::current();
-    let row = listed_row(c.state, c.window.id.as_str(), active);
-    let Some(top) = list_motion::row_top(c.window.id.as_str(), &row) else {
+    let row = listed_row(c.state, slot_key, active);
+    let Some(top) = list_motion::row_top(slot_key, &row) else {
         return false;
     };
     row_away(
@@ -339,8 +325,7 @@ pub fn active_on_page(c: &Chrome, slot_key: &str, active: Option<&TabId>) -> boo
 }
 
 pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
-    let window_key = c.window.id.as_str().to_owned();
-    let pill_key = page_key(c);
+    let pill_key = list_motion::page_of(c);
     let handle = scroll_edge::handle(&pill_key);
     let view = handle.bounds();
     let scale = crate::scale::current();
@@ -348,9 +333,9 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let now = crate::sidebar::motion_clock::now();
     let listed = active
         .as_ref()
-        .map(|tab| listed_row(c.state, &window_key, tab));
+        .map(|tab| listed_row(c.state, &pill_key, tab));
     let side = listed.as_ref().and_then(|row| {
-        let top = list_motion::row_top(&window_key, row)?;
+        let top = list_motion::row_top(&pill_key, row)?;
         row_away(
             top,
             sidebar::row_height() * scale,
@@ -404,8 +389,7 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
             .and_then(|s| s.quiet_until)
             .filter(|until| now < *until)
     });
-    let quiet_wake = quiet_until
-        .map(|until| settle_wake(window_key.clone(), pill_key.clone(), listed.clone(), until));
+    let quiet_wake = quiet_until.map(|until| settle_wake(pill_key.clone(), listed.clone(), until));
     let Some(transition) = transition else {
         return quiet_wake;
     };
@@ -439,7 +423,7 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let marks = row_look::row_marks(c.state, &tab);
     let favicon = c.favicon(&tab);
     let reveal_handle = handle;
-    let reveal_key = window_key;
+    let reveal_key = pill_key.clone();
     let reveal_tab = listed.unwrap_or_else(|| tab.id.clone());
     let face = div()
         .id("selected-row-pill")
@@ -530,8 +514,8 @@ pub fn reveal_offset(
     }
 }
 
-fn reveal(handle: &gpui::ScrollHandle, window_key: &str, tab: &TabId) {
-    let Some(top) = list_motion::row_top(window_key, tab) else {
+fn reveal(handle: &gpui::ScrollHandle, page: &str, tab: &TabId) {
+    let Some(top) = list_motion::row_top(page, tab) else {
         return;
     };
     let scale = crate::scale::current();

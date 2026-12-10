@@ -969,8 +969,9 @@ fn keyed_row_wrapper(
     });
     let collapse = room.hidden.then(|| room.collapse.unwrap_or(0.0));
     let drops = DropContext::new(c);
+    let page = list_motion::page_of(c);
     let ghosts = (key == &tab.id && drops.first_row() == Some(&tab.id))
-        .then(|| list_motion::ghosts_under(c.window.id.as_str(), &tab.id))
+        .then(|| list_motion::ghosts_under(&page, &tab.id))
         .flatten();
     div()
         .id(row_id("tabwrap", key.as_str()))
@@ -1036,9 +1037,11 @@ fn keyed_row_wrapper(
         })
         .child(list_motion::revealing(
             c.window.id.as_str(),
+            &page,
             key,
             list_motion::sliding(
                 c.window.id.as_str(),
+                &page,
                 key,
                 &list_motion::origin_key(
                     tab.profile_id.as_str(),
@@ -1085,7 +1088,7 @@ pub fn row_in_motion(c: &Chrome, key: &TabId) -> bool {
         || list_in_motion(c)
         || crate::sidebar::tab_badge_motion::tab_in_motion(window, key)
         || drag_motion::row_room(window, key).is_some()
-        || list_motion::offset(window, key).is_some()
+        || list_motion::offset(&list_motion::page_of(c), key).is_some()
         || list_motion::appearing(window, key).is_some()
 }
 
@@ -1099,7 +1102,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     let favicon = c.favicon(tab);
     let container = row_look::container_mark(c.state, tab);
     list_motion::note_row(
-        c.window.id.as_str(),
+        &list_motion::page_of(c),
         &tab.id,
         list_motion::RowSnap {
             title: title.clone(),
@@ -2155,12 +2158,15 @@ impl gpui::Element for HeldAtFloor {
 
 pub fn sliding_new_tab_row(c: &Chrome) -> AnyElement {
     let window = c.window.id.as_str();
+    let (profile, _) = drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id);
+    let page = list_motion::page_key(window, profile.as_str());
     HeldAtFloor {
-        page: format!("{window}:{}", c.window.profile_id),
+        page: page.clone(),
         child: list_motion::sliding(
             window,
+            &page,
             &TabId::from(NEW_TAB_ROW_KEY),
-            c.window.profile_id.as_str(),
+            profile.as_str(),
             !crate::sidebar::pager::paging(window),
             new_tab_row(c, true),
         )
@@ -2300,7 +2306,10 @@ pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
         })
         .child(drag::note_window_bounds(c))
         .children(at_list_end.then(|| list_end_gap(c)).flatten())
-        .children(drag_motion::landing_ghost(c.window.id.as_str()))
+        .children(drag_motion::landing_ghost(
+            c.window.id.as_str(),
+            &list_motion::page_of(c),
+        ))
         .when(drag::external_live(c), |this| this.child(frame_pump()))
         .children(drag::edge_glow(c))
         .children(crate::sidebar::selected_pill::selected_row_pill(c))

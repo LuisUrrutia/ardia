@@ -1085,7 +1085,15 @@ fn lift(window: &str, s: &mut DragState) {
     let (Some(tab), Some(lanes)) = (s.dragging.clone(), s.lanes.clone()) else {
         return;
     };
-    let placed = crate::sidebar::list_motion::row_frames(window);
+    let page = s
+        .page
+        .as_ref()
+        .or(s.home.as_ref())
+        .map(|p| p.as_str().to_owned());
+    let placed = crate::sidebar::list_motion::row_frames(&match page.as_deref() {
+        Some(profile) => crate::sidebar::list_motion::page_key(window, profile),
+        None => window.to_owned(),
+    });
     let (group_id, members, height) = match &s.subject {
         DragSubject::Group {
             id,
@@ -1133,11 +1141,6 @@ fn lift(window: &str, s: &mut DragState) {
             .collect(),
     );
     let (mut frames, mut source) = row_snapshot(rows, &tab, &lanes);
-    let page = s
-        .page
-        .as_ref()
-        .or(s.home.as_ref())
-        .map(|p| p.as_str().to_owned());
     let edge = |which| {
         page.as_deref()
             .and_then(|p| crate::sidebar::list_motion::section_edge(window, p, which))
@@ -1906,13 +1909,13 @@ pub fn incoming(c: &Chrome) -> Option<Incoming> {
     let state = c.host.store().snapshot();
     let (_, y) = crate::sidebar::strip_drag::incoming(&c.window.id, &state.focus_order)?;
     let drops = DropContext::new(c);
-    let window = c.window.id.as_str();
+    let page = crate::sidebar::list_motion::page_of(c);
     let rows: Vec<(TabId, f32)> = drops
         .order
         .iter()
         .filter(|id| !matches!(drops.pins.get(*id), Some(Some(pin)) if pin.is_tile()))
         .filter_map(|id| {
-            crate::sidebar::list_motion::row_top(window, id)
+            crate::sidebar::list_motion::row_top(&page, id)
                 .map(|top| (id.clone(), crate::scale::points(Pixels::from(top))))
         })
         .collect();
@@ -2308,7 +2311,10 @@ impl DropContext {
                         crate::sidebar::list_motion::closed_rows(&before, &tables.3, |id| {
                             c.state.tab(id.as_str()).is_some()
                         });
-                    crate::sidebar::list_motion::note_closes(c.window.id.as_str(), &closed);
+                    crate::sidebar::list_motion::note_closes(
+                        &crate::sidebar::list_motion::page_of(c),
+                        &closed,
+                    );
                     let jumped = if drag_motion::busy(c.window.id.as_str()) {
                         Vec::new()
                     } else {
@@ -3430,6 +3436,7 @@ fn pinned_tail_slot(state: &DragState) -> Option<Point<f32>> {
 
 pub fn pinned_tail(c: &Chrome) -> AnyElement {
     let window = c.window.id.as_str();
+    let (profile, _) = page_of(c.sections.profile.as_ref(), &c.window.profile_id);
     let height = drag_motion::pinned_end_room(window).unwrap_or(0.0);
     div()
         .relative()
@@ -3438,7 +3445,7 @@ pub fn pinned_tail(c: &Chrome) -> AnyElement {
         .h(Pixels::from(height))
         .child(crate::sidebar::list_motion::section_edge_probe(
             window,
-            c.window.profile_id.as_str(),
+            profile.as_str(),
             crate::sidebar::list_motion::SectionEdge::PinnedTail,
         ))
         .into_any_element()
