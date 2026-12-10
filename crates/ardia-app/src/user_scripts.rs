@@ -3647,32 +3647,95 @@ mod tests {
         }
     }
 
+    fn worker_state(scripts: &UserScripts) -> String {
+        let shared = &scripts.shared;
+        let inner = shared.inner.lock();
+        let now = shared.now();
+        let retry_in = inner.retry_at.map(|at| at.saturating_duration_since(now));
+        format!(
+            "watching {} armed {} stream_live {} rearm {} dirty {} in_pass {} verify_live {} \
+             attempts {} retry_in {retry_in:?} passes {} request {} reply {:?} scripted_starts {}",
+            inner.watching,
+            inner.armed,
+            inner.stream_live,
+            inner.rearm,
+            inner.dirty,
+            inner.in_pass,
+            inner.verify_live,
+            inner.attempts,
+            inner.passes,
+            inner.request,
+            inner.reply.as_ref().map(|(id, _)| *id),
+            shared.scripted_starts.lock().len(),
+        )
+    }
+
+    fn pump_scripts_until(
+        rig: &Rig,
+        scripts: &UserScripts,
+        what: &str,
+        follow_retries: bool,
+        condition: impl Fn() -> bool,
+    ) {
+        let shared = &scripts.shared;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            rig.app.pump();
+            if condition() {
+                return;
+            }
+            if follow_retries {
+                let wait = {
+                    let inner = shared.inner.lock();
+                    inner
+                        .retry_at
+                        .map(|at| at.saturating_duration_since(shared.now()))
+                };
+                if let Some(wait) = wait {
+                    shared.advance_clock(wait);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for {what}: {}", worker_state(scripts));
+    }
+
     fn step_scripted_starts(rig: &Rig, scripts: &UserScripts) {
         let shared = &scripts.shared;
         loop {
             let parked_ahead_of_the_clock = std::cell::Cell::new(None);
-            pump_until(&rig.app, "a refused start to wait on its retry", || {
-                let inner = shared.inner.lock();
-                if shared.scripted_starts.lock().is_empty() {
-                    return true;
-                }
-                let parked = !inner.armed && inner.retry_at.is_some();
-                if parked {
-                    parked_ahead_of_the_clock.set(Some(
-                        !inner.stream_live && inner.retry_at > Some(shared.now()),
-                    ));
-                }
-                parked
-            });
+            pump_scripts_until(
+                rig,
+                scripts,
+                "a refused start to wait on its retry",
+                false,
+                || {
+                    let inner = shared.inner.lock();
+                    if shared.scripted_starts.lock().is_empty() {
+                        return true;
+                    }
+                    let parked = !inner.armed && inner.retry_at.is_some();
+                    if parked {
+                        parked_ahead_of_the_clock.set(Some(
+                            !inner.stream_live && inner.retry_at > Some(shared.now()),
+                        ));
+                    }
+                    parked
+                },
+            );
             let left = shared.scripted_starts.lock().len();
             if left == 0 {
                 return;
             }
             assert_eq!(parked_ahead_of_the_clock.get(), Some(true));
             shared.advance_clock(shared.options.max_retry);
-            pump_until(&rig.app, "the retry to start the stream again", || {
-                shared.scripted_starts.lock().len() < left
-            });
+            pump_scripts_until(
+                rig,
+                scripts,
+                "the retry to start the stream again",
+                false,
+                || shared.scripted_starts.lock().len() < left,
+            );
         }
     }
 
@@ -3700,11 +3763,26 @@ mod tests {
             scripts.shared.scripted_starts.lock().push_back(true);
             set_control(&rig, true);
             scripts.sync();
-            pump_until(&rig.app, "the first live pass", || {
+            pump_scripts_until(&rig, &scripts, "the first live pass", true, || {
                 scripts.shared.inner.lock().stream_live && status_generation(dir.path()) == Some(1)
             });
-            pump_until(&rig.app, "settled", || settled(&scripts));
+            pump_scripts_until(&rig, &scripts, "settled", true, || settled(&scripts));
             assert!(scripts.shared.scripted_starts.lock().is_empty());
+            let publish_refusals = Arc::new(AtomicUsize::new(1));
+            {
+                let refusals = Arc::clone(&publish_refusals);
+                let status_path = scripts_dir(dir.path()).join(STATUS_FILE);
+                let mut blocked = false;
+                *scripts.shared.before_publish.lock() = Some(Box::new(move || {
+                    if std::mem::take(&mut blocked) {
+                        std::fs::remove_dir(&status_path).unwrap();
+                    } else if take_one(&refusals) {
+                        std::fs::remove_file(&status_path).unwrap();
+                        std::fs::create_dir(&status_path).unwrap();
+                        blocked = true;
+                    }
+                }));
+            }
             {
                 let mut inner = scripts.shared.inner.lock();
                 if spent {
@@ -3716,17 +3794,18 @@ mod tests {
             *scripts.shared.scripted_starts.lock() = starts.into();
             scripts.wake();
             step_scripted_starts(&rig, &scripts);
-            pump_until(&rig.app, "armed again", || {
+            pump_scripts_until(&rig, &scripts, "armed again", true, || {
                 let armed = {
                     let inner = scripts.shared.inner.lock();
                     inner.armed && inner.stream_live == live
                 };
                 armed && settled(&scripts)
             });
+            assert_eq!(publish_refusals.load(Ordering::SeqCst), 0);
             assert_eq!(scripts.shared.inner.lock().attempts, 0);
             write_generation(dir.path(), 2, "two");
             scripts.notice();
-            pump_until(&rig.app, "generation 2", || {
+            pump_scripts_until(&rig, &scripts, "generation 2", true, || {
                 status_generation(dir.path()) == Some(2)
             });
             scripts.stop();
