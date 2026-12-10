@@ -88,8 +88,10 @@ fn overlay_class() -> &'static AnyClass {
 }
 
 pub(super) struct Backdrop {
+    floor: Retained<NSView>,
     blur: Retained<NSVisualEffectView>,
     overlay: Option<Overlay>,
+    full_screen: bool,
 }
 
 struct Overlay {
@@ -164,10 +166,29 @@ impl Backdrop {
         blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         blur.setState(NSVisualEffectState::FollowsWindowActiveState);
         host.addSubview_positioned_relativeTo(&blur, NSWindowOrderingMode::Below, None);
+        let floor = full_screen_floor(host.bounds());
+        host.addSubview_positioned_relativeTo(&floor, NSWindowOrderingMode::Below, Some(&blur));
         Self {
+            floor,
             blur,
             overlay: None,
+            full_screen: false,
         }
+    }
+
+    pub(super) fn set_full_screen(&mut self, full_screen: bool) {
+        if self.full_screen == full_screen {
+            return;
+        }
+        self.full_screen = full_screen;
+        with_disabled_actions(|| {
+            self.blur.setBlendingMode(if full_screen {
+                NSVisualEffectBlendingMode::WithinWindow
+            } else {
+                NSVisualEffectBlendingMode::BehindWindow
+            });
+            self.floor.setHidden(!full_screen);
+        });
     }
 
     pub(super) fn update(
@@ -230,16 +251,33 @@ impl Backdrop {
     }
 
     pub(super) fn views(&self) -> impl Iterator<Item = &NSView> {
-        std::iter::once(&**self.blur)
+        [&*self.floor, &**self.blur]
+            .into_iter()
             .chain(self.overlay.as_ref().map(|overlay| &*overlay.layers.view))
     }
 
     pub(super) fn remove(self) {
+        self.floor.removeFromSuperview();
         self.blur.removeFromSuperview();
         if let Some(overlay) = self.overlay {
             overlay.layers.view.removeFromSuperview();
         }
     }
+}
+
+fn full_screen_floor(frame: NSRect) -> Retained<NSView> {
+    let floor: Retained<NSView> =
+        unsafe { msg_send![msg_send![overlay_class(), alloc], initWithFrame: frame] };
+    floor.setWantsLayer(true);
+    floor.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    floor.setHidden(true);
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*floor, layer] };
+    if let Some(layer) = layer {
+        unsafe { set_layer_color(&layer, Some(&NSColor::blackColor())) };
+    }
+    floor
 }
 
 fn configure_blur(blur: &NSVisualEffectView, spec: Option<&BackdropLayerSpec>) {
@@ -804,6 +842,61 @@ mod tests {
         backdrop.update(&host, Some(&dark), &BackdropGradients::default(), 2., false);
         assert!(backing_shown(&backdrop));
         backdrop.remove();
+    }
+
+    #[test]
+    fn a_full_screen_backdrop_blurs_an_opaque_floor_instead_of_what_is_behind_the_window() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let mut backdrop = Backdrop::new(&host);
+        backdrop.update(
+            &host,
+            Some(&BackdropLayerSpec::default()),
+            &BackdropGradients::default(),
+            2.,
+            true,
+        );
+        let floor_shown = |backdrop: &Backdrop| {
+            let hidden = backdrop.floor.isHidden();
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*backdrop.floor, layer] };
+            let color: *const CGColor =
+                unsafe { msg_send![&*layer.expect("layer-backed floor"), backgroundColor] };
+            assert_eq!(backdrop.floor.frame().size, frame.size, "the floor fills the window");
+            !hidden && !color.is_null() && unsafe { CGColor::alpha(Some(&*color)) } == 1.
+        };
+        let subviews = host.subviews();
+        assert_eq!(
+            subviews.indexOfObject(&backdrop.floor) + 1,
+            subviews.indexOfObject(&backdrop.blur),
+            "the floor sits right under the blur"
+        );
+        assert_eq!(
+            backdrop.blur.blendingMode(),
+            NSVisualEffectBlendingMode::BehindWindow
+        );
+        assert!(!floor_shown(&backdrop), "a windowed backdrop blurs what's behind it");
+
+        backdrop.set_full_screen(true);
+        assert_eq!(
+            backdrop.blur.blendingMode(),
+            NSVisualEffectBlendingMode::WithinWindow
+        );
+        assert!(floor_shown(&backdrop), "full screen blurs the opaque floor");
+
+        backdrop.set_full_screen(false);
+        assert_eq!(
+            backdrop.blur.blendingMode(),
+            NSVisualEffectBlendingMode::BehindWindow
+        );
+        assert!(!floor_shown(&backdrop), "leaving full screen restores the live blur");
+        assert_eq!(
+            backdrop.views().count(),
+            3,
+            "the floor stays with the back layers"
+        );
+        backdrop.remove();
+        assert_eq!(host.subviews().count(), 0);
     }
 
     fn backing_is_opaque_and_shown(backdrop: &Backdrop) -> bool {

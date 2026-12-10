@@ -1787,7 +1787,9 @@ impl MacWindow {
             let size = this.host_view().map(|host| host.bounds().size);
             let scale_factor = f64::from(this.scale_factor());
             let is_key = backdrop_looks_key_window(this.native_window());
+            let full_screen = this.is_fullscreen();
             if let (Some(size), Some(backdrop)) = (size, &mut this.backdrop) {
+                backdrop.set_full_screen(full_screen);
                 backdrop.relayout(size, scale_factor, is_key);
             }
         }
@@ -3600,7 +3602,7 @@ fn restore_visual_effects(
 }
 
 fn update_backdrop(window_state: &Mutex<MacWindowState>) {
-    let (host, backdrop, spec, gradients, scale_factor, is_key, keeps_key) = {
+    let (host, backdrop, spec, gradients, scale_factor, is_key, keeps_key, full_screen) = {
         let mut lock = window_state.lock();
         let liquid = lock.background_appearance == WindowBackgroundAppearance::LiquidGlass;
         let backdrop = lock.backdrop.take();
@@ -3613,11 +3615,13 @@ fn update_backdrop(window_state: &Mutex<MacWindowState>) {
             f64::from(lock.scale_factor()),
             backdrop_looks_key_window(window),
             key_appearance::forces(window),
+            lock.is_fullscreen(),
         )
     };
     let backdrop = match host {
         Some(host) => {
             let mut backdrop = backdrop.unwrap_or_else(|| backdrop::Backdrop::new(&host));
+            backdrop.set_full_screen(full_screen);
             backdrop.set_keeps_key(keeps_key);
             backdrop.update(&host, spec.as_ref(), &gradients, scale_factor, is_key);
             Some(backdrop)
