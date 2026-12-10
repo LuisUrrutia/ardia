@@ -312,7 +312,7 @@ function preflightStep() {
   return body.split("\n").map((line) => line.slice(10)).join("\n");
 }
 
-function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates" }) {
+function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", historyRecorded = true }) {
   const dir = mkdtempSync(join(tmpdir(), "ac-preflight-step-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -324,7 +324,7 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   const checkRunsFile = join(dir, "check-runs.tsv");
   writeFileSync(checkRunsFile, `${checkRuns}\n`);
   stub(join(bin, "gh"), `case "$*" in *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
-  stub(join(bin, "python3"), "exit 0");
+  stub(join(bin, "python3"), historyRecorded ? "exit 0" : 'echo "official-plugins: no $4 entry" >&2; exit 1');
   stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
   const result = spawnSync("bash", ["-c", preflightStep()], {
     cwd: dir,
@@ -333,6 +333,15 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   });
   return { status: result.status, output: result.stdout + result.stderr };
 }
+
+test("the preflight job stops a release whose official-plugins history has no entry for its tag", () => {
+  for (const dryRun of [true, false]) {
+    const result = runPreflightStep({ dryRun, published: false, alreadyReleased: "none", historyRecorded: false });
+    assert.notEqual(result.status, 0);
+    assert.match(result.output, /official-plugins: no v1\.2\.3-nightly\.2 entry/);
+    assert.match(result.output, /::error::apps\/browser\/official-plugins-history\.json needs v1\.2\.3-nightly\.2's entry/);
+  }
+});
 
 test("release preflight requires a successful full GPUI run even if scoped PR checks passed", () => {
   const onlyPr = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", fullGpui: false });

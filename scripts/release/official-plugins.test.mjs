@@ -189,12 +189,16 @@ test("the history lists every release tag that pinned an official plugin still i
 test("release-check passes only when the history has the tag's entry for each pinned plugin's macOS artifact", () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-history-"));
   const pinned = realPin.plugins.filter((plugin) => plugin.artifacts["macos-arm64"]?.sha256);
-  const entries = (tag, version) => Object.fromEntries(pinned.map((plugin) => [plugin.name, [{ release: tag, version: version ?? plugin.version, artifact: plugin.artifacts["macos-arm64"].sha256 }]]));
+  const entries = (tag, version, artifact) => Object.fromEntries(pinned.map((plugin) => [plugin.name, [{ release: tag, version: version ?? plugin.version, artifact: artifact ?? plugin.artifacts["macos-arm64"].sha256 }]]));
   writeFileSync(join(dir, "recorded.json"), JSON.stringify({ version: 1, plugins: entries("v9.9.9") }));
   assert.match(run(["--history", join(dir, "recorded.json"), "release-check", "v9.9.9"]), /v9\.9\.9 records each pinned official plugin/);
   assert.match(run(["--history", join(dir, "recorded.json"), "release-check", "v9.9.10"], { ok: false }), /no v9\.9\.10 entry matching the pin/);
-  writeFileSync(join(dir, "stale.json"), JSON.stringify({ version: 1, plugins: entries("v9.9.9", "0.0.1") }));
-  assert.match(run(["--history", join(dir, "stale.json"), "release-check", "v9.9.9"], { ok: false }), /no v9\.9\.9 entry matching the pin/);
+  for (const [version, artifact] of [["0.0.1", undefined], [undefined, "0".repeat(64)]]) {
+    writeFileSync(join(dir, "stale.json"), JSON.stringify({ version: 1, plugins: entries("v9.9.9", version, artifact) }));
+    const refused = run(["--history", join(dir, "stale.json"), "release-check", "v9.9.9"], { ok: false });
+    assert.match(refused, /v9\.9\.9: \S+'s entry says \S+ [0-9a-f]{64}, the tag pins \S+ [0-9a-f]{64}/);
+    assert.doesNotMatch(refused, /add \{/);
+  }
 });
 
 test("a history missing a pinned release fails the check, and a malformed one is refused", { skip: !hasTags && "no v* tags in this clone" }, () => {
