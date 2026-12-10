@@ -444,20 +444,19 @@ const LOADER_AND_EMULATOR_PREFIXES: &[&str] = &["ld-", "ld.so", "qemu-"];
 
 const ABI_LETTERS: &[char] = &['t', 'd', 'm', 'u'];
 
-fn runner_family(stem: &str) -> &str {
-    let mut family = stem.strip_suffix("-dbg").unwrap_or(stem);
-    loop {
-        let trimmed =
-            family.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '-' | '_'));
-        let unsuffixed = trimmed.trim_end_matches(ABI_LETTERS);
-        if unsuffixed.len() == trimmed.len()
-            || trimmed.len() - unsuffixed.len() > 2
-            || !unsuffixed.ends_with(|c: char| c.is_ascii_digit())
-        {
-            return trimmed;
-        }
-        family = unsuffixed;
+fn is_version_suffix(rest: &str) -> bool {
+    let rest = rest.strip_suffix("-dbg").unwrap_or(rest);
+    if rest.is_empty() {
+        return true;
     }
+    let numbered = rest.strip_prefix(['-', '_']).unwrap_or(rest);
+    let unsuffixed = numbered.trim_end_matches(ABI_LETTERS);
+    numbered.len() - unsuffixed.len() <= 2
+        && unsuffixed.starts_with(|c: char| c.is_ascii_digit())
+        && unsuffixed.ends_with(|c: char| c.is_ascii_digit())
+        && unsuffixed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
 pub fn acts_for_others(path: &str) -> bool {
@@ -469,10 +468,10 @@ pub fn acts_for_others(path: &str) -> bool {
         return true;
     }
     let stem = name.split('.').next().unwrap_or(&name);
-    let family = runner_family(stem);
     [SHELLS, INTERPRETERS, CODE_HOSTS, RELAYS]
         .iter()
-        .any(|names| names.contains(&stem) || names.contains(&family))
+        .flat_map(|names| names.iter())
+        .any(|root| stem.strip_prefix(root).is_some_and(is_version_suffix))
 }
 
 #[cfg(target_os = "linux")]
@@ -1426,6 +1425,17 @@ pub(crate) mod tests {
             "/usr/bin/BASH",
             "/usr/bin/SoCat",
             "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python",
+            "/usr/local/bin/box64-dbg",
+            "/usr/local/bin/box64-1.0",
+            "/usr/local/bin/box64_2",
+            "/usr/local/bin/box86-dbg",
+            "/usr/local/bin/box86-0.3.8",
+            "/usr/lib/wine/wine64-1.0",
+            "/usr/lib/wine/wine64-preloader-dbg",
+            "/usr/bin/FEXInterpreter-2503",
+            "/usr/bin/socat-dbg",
+            "/usr/bin/python3-dbg",
+            "/usr/bin/python3_12",
         ] {
             assert!(acts_for_others(path), "{path}");
         }
@@ -1452,6 +1462,14 @@ pub(crate) mod tests {
             "/usr/bin/swiftlint",
             "/usr/local/bin/socatx",
             "/Applications/Claude.app/Contents/MacOS/Claude",
+            "/usr/bin/box-dbg",
+            "/usr/bin/box-1.0",
+            "/usr/bin/box2",
+            "/usr/bin/box64x",
+            "/usr/bin/nc-",
+            "/usr/bin/python3x",
+            "/usr/bin/python3tdm",
+            "/usr/bin/wine64-preloaderx",
         ] {
             assert!(!acts_for_others(path), "{path}");
         }
