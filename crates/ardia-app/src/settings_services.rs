@@ -1084,8 +1084,8 @@ async fn import_passwords_csv<E: ardia_engine::BrowserEngine + ?Sized>(
             return Ok(json!({ "cancelled": true }));
         };
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let credentials = crate::import_readers::csv::passwords(&text)?;
-        let total = credentials.len();
+        let (credentials, dropped) = crate::import_readers::csv::passwords(&text)?;
+        let total = credentials.len() + dropped;
         let mut saved = 0usize;
         for credential in credentials {
             let origin = origin_of_login(&credential.url);

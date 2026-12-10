@@ -71,7 +71,7 @@ pub fn rows(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-pub fn passwords(text: &str) -> Result<Vec<Credential>, String> {
+pub fn passwords(text: &str) -> Result<(Vec<Credential>, usize), String> {
     let all = rows(text);
     let header: Vec<String> = all
         .first()
@@ -90,7 +90,7 @@ pub fn passwords(text: &str) -> Result<Vec<Credential>, String> {
             .filter(|v| !v.is_empty())
             .cloned()
     };
-    Ok(all
+    let credentials: Vec<Credential> = all
         .iter()
         .skip(1)
         .filter_map(|row| {
@@ -103,7 +103,9 @@ pub fn passwords(text: &str) -> Result<Vec<Credential>, String> {
                 realm: field(row, realm),
             })
         })
-        .collect())
+        .collect();
+    let dropped = all.len() - 1 - credentials.len();
+    Ok((credentials, dropped))
 }
 
 #[cfg(test)]
@@ -128,11 +130,16 @@ mod tests {
             "safari/Safari Export/Passwords.csv",
         ))
         .unwrap();
-        let creds = passwords(&text).unwrap();
+        let (creds, _) = passwords(&text).unwrap();
         assert_eq!(creds[0].url, "https://apple.example/");
         assert_eq!(creds[0].username, "me@example.com");
         assert_eq!(creds[0].password.as_str(), "pa,ss\"word");
         assert!(passwords("name,note\nx,y").is_err());
         assert!(passwords("").is_err());
+        let (kept, dropped) = passwords(
+            "url,username,password\nhttps://a.example/,me,pw\nhttps://b.example/,me,\n,me,pw\n",
+        )
+        .unwrap();
+        assert_eq!((kept.len(), dropped), (1, 2));
     }
 }
