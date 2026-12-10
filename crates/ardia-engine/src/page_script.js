@@ -460,9 +460,18 @@
   let pipTrace = false;
   let pipHandlerSet = null;
   const playingMedia = new Set();
+  const pausedState = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "paused").get;
+  const isMediaElement = (m) => {
+    try {
+      apply(pausedState, m, []);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
   const holdPlayback = (e) => {
     const m = e.target;
-    if (!(m instanceof HTMLMediaElement)) return null;
+    if (!isMediaElement(m)) return null;
     if (e.type === "play" || e.type === "playing") playingMedia.add(m);
     else if (e.type === "pause" || e.type === "ended" || e.type === "emptied") playingMedia.delete(m);
     if (blockAutoplay && e.type === "play" && !askedToPlay()) {
@@ -539,15 +548,10 @@
     });
   const detachedMediaWatchers = [];
   const play = HTMLMediaElement.prototype.play;
-  const pausedState = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "paused").get;
   const pauseMedia = HTMLMediaElement.prototype.pause;
   const connectedState = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
   HTMLMediaElement.prototype.play = asNative(play, (target, self, args) => {
-    let media = false;
-    try {
-      apply(pausedState, self, []);
-      media = true;
-    } catch (e) {}
+    const media = isMediaElement(self);
     if (media && !tracked.has(self) && !apply(connectedState, self, [])) {
       tracked.add(self);
       for (const e of mediaEvents) self.addEventListener(e, onMediaEvent);

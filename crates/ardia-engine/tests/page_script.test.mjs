@@ -8,6 +8,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
+const mediaBrand = new WeakSet();
 
 function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
   const source = readFileSync(scriptPath, "utf8");
@@ -292,8 +293,10 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     constructor(init = {}) {
       super({ ...init, localName: "video", namespaceURI: XHTML_NS });
       this._paused = true;
+      mediaBrand.add(this);
     }
     get paused() {
+      if (!mediaBrand.has(this)) throw new TypeError("Illegal invocation");
       return this._paused;
     }
     play() {
@@ -1713,6 +1716,46 @@ test("a script that a document.write after load inserts can't stop play ahead of
     assert.equal(video.paused, true, write);
     assert.equal(refusedPlays(env), 1, write);
   }
+});
+
+test("a play event stopped through another frame's Event method is still held on a blocked site", () => {
+  const stopThroughFrame = (frame) => {
+    const env = blockedSite();
+    env.sandbox.stopInFrame = frame.sandbox.Event.prototype.stopImmediatePropagation;
+    env.document.writtenScripts.push(() => vm.runInContext(`addEventListener("play", (e) => stopInFrame.call(e), true)`, env.context));
+    env.document.write("<video autoplay>");
+    const video = unaskedVideo(env);
+    env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event("play", { target: video }));
+    return { video, env };
+  };
+  const frame = blockedSite();
+  const held = stopThroughFrame(frame);
+  assert.equal(held.video.paused, true, "the frame's page script holds a play event it is asked to stop");
+  assert.equal(refusedPlays(frame), 1);
+
+  const pressed = blockedSite();
+  pressOnPage(pressed);
+  const asked = stopThroughFrame(pressed);
+  assert.equal(asked.video.paused, false, "a press in the frame lets the play through");
+
+  const allowed = loadPageScript({ overrides: { DOMException } });
+  allowed.setUserActive(false);
+  const open = stopThroughFrame(allowed);
+  assert.equal(open.video.paused, false, "a frame whose site doesn't block leaves it playing");
+  assert.equal(refusedPlays(allowed), 0);
+});
+
+test("a stopped event that isn't a media element's play is left alone by a blocked frame", () => {
+  const frame = blockedSite();
+  const stray = { paused: false };
+  const play = new frame.sandbox.Event("play", { target: stray });
+  const pause = new frame.sandbox.Event("pause", { target: unaskedVideo(frame) });
+  for (const event of [play, pause]) {
+    frame.sandbox.Event.prototype.stopImmediatePropagation.call(event);
+    assert.equal(event._stopped, true);
+  }
+  assert.equal(stray.paused, false);
+  assert.equal(refusedPlays(frame), 0);
 });
 
 test("a page stopping play where the block lets it through leaves the video playing", () => {
