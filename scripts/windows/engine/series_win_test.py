@@ -89,6 +89,17 @@ class LedgerTest(unittest.TestCase):
         rows, failed = self.apply(plan)
         self.assertEqual([r[1] for r in rows], ['already applied'])
 
+    def test_a_names_only_ledger_still_verifies_a_patch_that_went_in_with_fuzz(self):
+        plan = [self.patch('fuzzed.patch', 'a.txt', 'a line 5\n', 'a line five\n')]
+        fuzzed = BASE['a.txt'].replace('a line 2\n', 'a line two\n').replace('a line 5\n', 'a line five\n')
+        self.write_tree({'a.txt': fuzzed})
+        with open(build.state_path(self.tree), 'w') as f:
+            f.write('fuzzed.patch\n')
+        rows, failed = self.apply(plan)
+        self.assertEqual(failed, 0)
+        self.assertEqual(build.read_ledger(self.tree), [(0, 'fuzzed.patch', build.patch_digest(plan[0][1]))])
+        self.assertEqual(self.tree_files()['a.txt'], fuzzed)
+
     def test_a_recorded_patch_whose_content_changed_is_refused_before_anything_is_patched(self):
         first = self.patch('one.patch', 'a.txt', 'a line 3\n', 'a line three\n')
         self.apply([first])
