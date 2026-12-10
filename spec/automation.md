@@ -47,6 +47,11 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   executable's file name or the last part of its signing identifier names one, so `/usr/bin/ssh` (`com.apple.ssh`), a
   renamed copy of `/bin/zsh` that still carries `com.apple.zsh`, a team-signed `node` or a Homebrew `socat` get Allow
   Once and Don't Allow only, and an Always Allow saved for one before is no longer used (`ControlPeer::acts_for_others`).
+  The same goes for an Electron app under its own name whose `RunAsNode` fuse is on, since `ELECTRON_RUN_AS_NODE=1`
+  turns it, or any of its helpers, into a Node interpreter: Ardia reads the fuse wire (the
+  `dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX` sentinel, a version byte, a count, then the fuses with `RunAsNode` first) from the
+  `Electron Framework` of every `.app` bundle that holds the executable, at most 512 MiB of it, and a wire with
+  `RunAsNode` on, a wire version it doesn't know or a framework it can't read in full leaves the program unkeyed.
   They live in `<data dir>/ArdiaControlApprovals.json` (0600 with no access list, read only if it's a private regular
   file of the user's with no access list letting anyone else in, from a folder that passes the same check, and written
   by an `O_EXCL` temp file stripped of any inherited access list and flushed to disk (`F_FULLFSYNC`, `fsync` where
@@ -86,7 +91,9 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   `qemu-*`; a relay such as `socat`, `nc`, `ncat`, `netcat`, `websocat`, `curl --unix-socket`, `ssh`, `sshd`,
   `sshd-session`, `dropbear` or `systemd-socket-proxyd`; matched case-insensitively on the name before its first dot,
   so `nc.openbsd` is `nc` and `FEXInterpreter` is FEX; `control_peer::acts_for_others`), whose hash says nothing
-  about the script it runs or whom it forwards, have no hash and can only be allowed once. A renamed copy or hard link of such a program
+  about the script it runs or whom it forwards, have no hash and can only be allowed once. So does an Electron app
+  under its own name, such as `/usr/share/code/code`, whose `RunAsNode` fuse is on: the fuse wire sits in the
+  executable, and the read that hashes it also finds it (`ElectronFuses`). A renamed copy or hard link of such a program
   counts too when the same file is installed under a runner's name on `PATH` or in `/usr/local/bin`, `/usr/bin`,
   `/bin` or their `sbin` folders (`copies_a_runner`: a file of the same size that is the same inode or has the same
   SHA-256), so `cp /usr/bin/python3 ~/bin/agent` can't turn one Always Allow into every script. That scan runs on its own
