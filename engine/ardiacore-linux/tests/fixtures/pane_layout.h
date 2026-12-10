@@ -122,7 +122,6 @@ struct Layer {
 }
 
 namespace views {
-inline const int* const kHostViewKey = nullptr;
 inline bool manages_layers = true;
 }
 
@@ -132,11 +131,9 @@ struct Window {
   void Hide() { visible = false; }
   bool IsVisible() const { return visible; }
   ui::Layer* layer() { return &layer_; }
-  const void* GetProperty(const int*) const { return host_view; }
   bool visible = true;
   int shows = 0;
   bool parented = false;
-  const void* host_view = nullptr;
   ui::Layer layer_;
 };
 }
@@ -288,19 +285,17 @@ struct NativeViewHolder {
   ui::Layer* layer() { return native_ ? &layer_ : nullptr; }
   bool Holds(gfx::NativeView native) {
     if (native_ != native || !native->parented) return false;
-    return manages_layers ? native->layer()->parent() == &layer_ : native->host_view == this;
+    return native->layer()->parent() == &layer_;
   }
   void Attach(gfx::NativeView native) {
     native_ = native;
     native->parented = true;
-    if (manages_layers) native->layer_.parent_ = &layer_;
-    else native->host_view = this;
+    native->layer_.parent_ = &layer_;
   }
   void Detach() {
     gfx::NativeView native = std::exchange(native_, nullptr);
     native->parented = false;
     if (native->layer_.parent_ == &layer_) native->layer_.parent_ = nullptr;
-    if (native->host_view == this) native->host_view = nullptr;
     clip_installed = false;
     clip_rect = gfx::Rect();
     native->Hide();
