@@ -4407,6 +4407,17 @@ mod little_frame_tests {
             engine_profile_of_tab(&app, &engine, &tab),
             Some(home_engine)
         );
+        let walled_page = app.engine_tab(&tab).expect("container page");
+        let container_opens = |engine: &ardia_engine::MockBrowserEngine| {
+            engine
+                .calls()
+                .iter()
+                .filter(|call| {
+                    matches!(call, MockCall::OpenContainerTab(_, Some(id)) if *id == container.to_string())
+                })
+                .count()
+        };
+        let opened_before = container_opens(&engine);
         app.dispatch_action(Action::DeleteContainer {
             profile: home,
             container: container.clone(),
@@ -4418,6 +4429,9 @@ mod little_frame_tests {
             container.to_string(),
         )));
         assert!(!engine.profile_info(home_engine).unwrap().destroyed);
+        let page = app.engine_tab(&tab).expect("the tab reopens");
+        assert_ne!(page, walled_page, "the container's page is retired");
+        assert_eq!(container_opens(&engine), opened_before);
         assert_eq!(
             engine_profile_of_tab(&app, &engine, &tab),
             Some(home_engine)
@@ -4462,7 +4476,7 @@ mod little_frame_tests {
     }
 
     #[test]
-    fn clearing_profile_data_uses_the_base_profile_for_its_partitions() {
+    fn clearing_profile_data_asks_the_engine_once_for_the_profile_itself() {
         let (app, engine) = coordinator_with_mock();
         let window = app.store().snapshot().window_order[0].clone();
         let home = app.store().snapshot().profile_order[0].clone();

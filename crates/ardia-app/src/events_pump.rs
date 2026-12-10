@@ -1928,17 +1928,8 @@ impl AppCoordinator {
         let placeholder = self.bridge.lock().placeholders.remove(&state_window);
         let state_tab = match placeholder {
             Some(placeholder) if self.store.snapshot().tab(placeholder.as_str()).is_some() => {
-                let state = self.store.snapshot();
-                let container = opener
-                    .and_then(|opener| self.state_tab(opener))
-                    .and_then(|opener| state.tab(opener.as_str()))
-                    .and_then(|opener| opener.container_id.clone());
-                if container.is_some() {
-                    let _ = self.store.dispatch(Action::MoveTabToContainer {
-                        tab: placeholder.clone(),
-                        container,
-                    });
-                }
+                let opener = opener.and_then(|opener| self.state_tab(opener));
+                self.give_opener_container(&placeholder, opener.as_ref());
                 placeholder
             }
             _ => {
@@ -2295,6 +2286,21 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("link_tabs_listed_blank");
             self.gate_link_tab_after_click(tab, pending, info, true);
         });
+    }
+
+    pub(crate) fn give_opener_container(&self, tab: &TabId, opener: Option<&TabId>) {
+        let container = opener
+            .and_then(|opener| self.store.snapshot().tab(opener.as_str()).cloned())
+            .and_then(|opener| opener.container_id.clone());
+        if container.is_none() {
+            return;
+        }
+        if let Err(problem) = self.store.dispatch(Action::MoveTabToContainer {
+            tab: tab.clone(),
+            container,
+        }) {
+            log::warn!("{tab} opened from a container page but can't carry it: {problem}");
+        }
     }
 
     fn list_engine_tab(
