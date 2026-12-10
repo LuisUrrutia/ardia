@@ -38,6 +38,8 @@ done
 [[ "${1:-}" == "--" ]] && shift
 [[ $# -gt 0 ]] || { echo "deadline: no command; see --help" >&2; exit 64; }
 
+stop_requested=0
+trap 'stop_requested=1' INT TERM HUP
 flag="$(mktemp "${TMPDIR:-/tmp}/deadline.XXXXXX")"
 rm -f "$flag"
 sentinel="$(mktemp "${TMPDIR:-/tmp}/deadline-run.XXXXXX")"
@@ -114,7 +116,21 @@ finish() {
     kill -KILL -- "-$leader" $pids 2> /dev/null
   fi
 }
-trap 'finish; rm -f "$flag" "$sentinel" "$record"; exit 130' INT TERM HUP
+leads_its_group() {
+  ! kill -0 "$leader" 2> /dev/null || [[ "$(ps -o pgid= -p "$leader" 2> /dev/null)" -eq "$leader" ]]
+}
+stop() {
+  for _ in {1..100}; do
+    leads_its_group && break
+    sleep 0.01
+  done
+  leads_its_group || kill -KILL "$leader" 2> /dev/null
+  finish
+  rm -f "$flag" "$sentinel" "$record"
+  exit 130
+}
+trap stop INT TERM HUP
+[[ "$stop_requested" == 0 ]] || stop
 
 wait "$leader"
 status=$?
