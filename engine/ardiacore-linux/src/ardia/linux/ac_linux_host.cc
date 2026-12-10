@@ -569,20 +569,14 @@ class ViewportView : public views::WebView {
 
   void ApplyCornerRadii(const gfx::RoundedCornersF& radii) {
     if (ClipsContent()) {
-      if (layer()) {
-        layer()->SetMasksToBounds(true);
-        layer()->SetRoundedCornerRadius(radii);
-        layer()->SetIsFastRoundedCorner(true);
-        holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
-        return;
-      }
-      holder()->SetNativeViewCornerRadii(radii);
+      layer()->SetMasksToBounds(true);
+      layer()->SetRoundedCornerRadius(radii);
+      layer()->SetIsFastRoundedCorner(true);
+      holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
       return;
     }
-    if (layer()) {
-      layer()->SetMasksToBounds(false);
-      layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
-    }
+    layer()->SetMasksToBounds(false);
+    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
     holder()->SetNativeViewCornerRadii(radii);
   }
 
