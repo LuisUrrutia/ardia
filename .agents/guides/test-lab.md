@@ -19,6 +19,8 @@ Override the root with `ARDIA_LAB_ROOT`. Every script takes `--help`.
 
 Every remote command takes its paths as shell-quoted arguments (`remote_sh` in `lib.sh`), run ids may hold only `[A-Za-z0-9._-]`, and a package or dmg is staged on the lab Mac under a fixed name (`package.<ext>`, `input.dmg`), so a file name never reaches a remote shell as code. Concurrent runs keep their own run and guest directories, and release downloads take a per-asset kernel `flock` that frees itself when its holder dies.
 
+The release cache and Linux VM host-key pin wait up to 600 seconds to acquire a shared file lock before failing with the lock's name. Set `ARDIA_LAB_LOCK_TIMEOUT_SECONDS` on the host running the script to change that limit. The limit applies to acquiring the lock. Once acquired, the protected command runs on its own budget.
+
 ## Health Check
 
 ```sh
