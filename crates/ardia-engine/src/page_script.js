@@ -518,6 +518,15 @@
       }
     });
   }
+  const holdStoppedPlay = guard((e) => {
+    if (blockAutoplay && e.type === "play") holdPlayback(e);
+  });
+  const stopImmediate = Event.prototype.stopImmediatePropagation;
+  if (typeof stopImmediate === "function")
+    Event.prototype.stopImmediatePropagation = asNative(stopImmediate, (target, self, args) => {
+      holdStoppedPlay(self);
+      return apply(target, self, args);
+    });
   const listenInShadowRoot = guard((root) => {
     for (const type of ["play", "pause"]) apply(listenNative, root, [type, onShadowMedia, true]);
   });

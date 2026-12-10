@@ -316,6 +316,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       super({ nodeType: 9, baseURI: "https://site.example/dir/page" });
       this.loadState = "complete";
       this.ignoresWrites = false;
+      this.writtenScripts = [];
       this.documentElement = new HTMLElement({ localName: "html" });
       this.body = new HTMLElement({ localName: "body" });
       this.head = new HTMLElement({ localName: "head" });
@@ -337,6 +338,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       for (const part of parts) String(part);
       if (this.ignoresWrites) return;
       if (this.loadState !== "loading") this.startParsing();
+      for (const script of this.writtenScripts) script();
     }
     writeln(...parts) {
       this.write(...parts);
@@ -1699,6 +1701,39 @@ test("a press on the page after document.open() still lets a blocked site's scri
   pressOnPage(env);
   await video.play();
   assert.equal(video.paused, false);
+});
+
+test("a script that a document.write after load inserts can't stop play ahead of a blocked site's autoplay hold", () => {
+  for (const write of ["write", "writeln"]) {
+    const env = blockedSite();
+    env.document.writtenScripts.push(() => vm.runInContext(`addEventListener("play", (e) => e.stopImmediatePropagation(), true)`, env.context));
+    env.document[write]("<video autoplay>");
+    const video = unaskedVideo(env);
+    env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event("play", { target: video }));
+    assert.equal(video.paused, true, write);
+    assert.equal(refusedPlays(env), 1, write);
+  }
+});
+
+test("a page stopping play where the block lets it through leaves the video playing", () => {
+  const allowedSite = () => {
+    const env = loadPageScript({ overrides: { DOMException } });
+    env.setUserActive(false);
+    return env;
+  };
+  const blockedSiteAfterPress = () => {
+    const env = blockedSite();
+    pressOnPage(env);
+    return env;
+  };
+  for (const open of [allowedSite, blockedSiteAfterPress]) {
+    const env = open();
+    vm.runInContext(`addEventListener("play", (e) => e.stopImmediatePropagation(), true)`, env.context);
+    const video = unaskedVideo(env);
+    env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event("play", { target: video }));
+    assert.equal(video.paused, false, open.name);
+    assert.equal(refusedPlays(env), 0, open.name);
+  }
 });
 
 test("a document.write the browser ignores leaves the page as it was", () => {
