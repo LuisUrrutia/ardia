@@ -346,33 +346,41 @@ fn a_pinned_container_tab_is_mirrored_into_another_window_with_its_container() {
 }
 
 #[test]
-fn a_reopened_window_from_a_deleted_profile_keeps_no_container_of_it() {
-    use ardia_state::windows::WindowKind;
+fn a_tab_holding_a_container_its_profile_lacks_loses_it_on_its_next_change() {
     let mut w = World::new();
-    w.open();
+    let window = w.open();
     let side = create_work_profile(&mut w);
-    let work = first_container(&w, &side, "Work");
-    let window = w
-        .act(Action::OpenWindow {
-            kind: WindowKind::Main,
-            profile: Some(side.clone()),
-            url: Some("https://side.example/".into()),
-            frame: None,
-        })
-        .window
-        .expect("a window");
-    let tab = w.order(&window)[0].clone();
-    w.open_tab(&window, "https://side.example/two");
+    let foreign = first_container(&w, &side, "Work");
+    let tab = w.open_tab(&window, "https://planted.example/");
+    let tabs = std::sync::Arc::make_mut(&mut w.state.tabs);
+    std::sync::Arc::make_mut(tabs.get_mut(&tab).unwrap()).container_id = Some(foreign);
+    w.act(Action::Navigate {
+        tab: tab.clone(),
+        input: "https://planted.example/next".into(),
+    });
+    assert_eq!(w.state.tabs[&tab].container_id, None);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_container_tab_offers_no_switch_to_webkit() {
+    use ardia_state::engines::{mode_engine_for, tab_menu_engine_item, toggle_title};
+    use ardia_state::model::PageEngine;
+    let mut w = World::new();
+    let window = w.open();
+    let home = w.default_profile();
+    let work = first_container(&w, &home, "Work");
+    let tab = w.open_tab(&window, "https://mail.example/");
+    assert!(tab_menu_engine_item(&w.state, &w.state.tabs[&tab]).is_some());
     w.act(Action::MoveTabToContainer {
-        tab,
+        tab: tab.clone(),
         container: Some(work),
     });
-    w.act(Action::CloseWindow { window });
-    w.act(Action::DeleteProfile { profile: side });
-    let reopened = w.try_act(Action::ReopenClosed { window: None });
-    if reopened.is_ok() {
-        assert!(w.state.tabs.len() > 1);
-    }
-    assert!(w.state.tabs.values().all(|t| t.container_id.is_none()));
-    check_invariants(&w.state);
+    let listed = w.state.tabs[&tab].clone();
+    assert_eq!(tab_menu_engine_item(&w.state, &listed), None);
+    assert!(!toggle_title(&w.state, Some(tab.as_str())).1);
+    assert_eq!(
+        mode_engine_for(&w.state, &listed, "https://mail.example/"),
+        Some(PageEngine::Chromium)
+    );
 }

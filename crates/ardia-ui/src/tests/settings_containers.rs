@@ -200,3 +200,16 @@ fn clearing_a_container_asks_first_then_clears_only_that_container(cx: &mut Test
     assert_eq!(cleared(&host), [work]);
     assert_eq!(names(&host).len(), 4, "the container itself stays");
 }
+
+#[gpui::test]
+fn typing_the_name_goes_on_after_the_icon_picker_closes(cx: &mut TestAppContext) {
+    let (host, handle, mut v) = settings(cx);
+    scroll_to(&mut v, "container-name-field");
+    command(cx, handle, "settings:containerAdd");
+    command(cx, handle, "settings:containerIcon");
+    command(cx, handle, "settings:containerIconClose");
+    cx.simulate_input(handle.into(), "Gym");
+    cx.run_until_parked();
+    command(cx, handle, "settings:containerSave");
+    assert_eq!(names(&host).last().map(String::as_str), Some("Gym"));
+}

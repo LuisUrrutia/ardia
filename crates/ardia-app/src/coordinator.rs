@@ -7062,6 +7062,7 @@ mod tests {
 
     #[test]
     fn a_page_that_stays_cancels_a_container_change_instead_of_closing_its_siblings() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, _) = plain_app();
         let window = app.focused_window().unwrap();
         let home = app.store().snapshot().profile_order[0].clone();

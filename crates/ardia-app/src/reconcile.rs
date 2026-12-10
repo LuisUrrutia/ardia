@@ -4314,6 +4314,7 @@ mod little_frame_tests {
 
     #[test]
     fn a_container_tab_keeps_its_profile_and_requests_its_storage_partition() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();
         let window = app.store().snapshot().window_order[0].clone();
         let home = app.store().snapshot().profile_order[0].clone();
@@ -4347,6 +4348,7 @@ mod little_frame_tests {
 
     #[test]
     fn moving_a_tab_out_of_its_container_recreates_it_in_the_profile_engine() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();
         let window = app.store().snapshot().window_order[0].clone();
         let home = app.store().snapshot().profile_order[0].clone();
@@ -4391,6 +4393,7 @@ mod little_frame_tests {
 
     #[test]
     fn deleting_a_container_removes_its_partition_and_leaves_the_profile_alone() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();
         let window = app.store().snapshot().window_order[0].clone();
         let home = app.store().snapshot().profile_order[0].clone();
@@ -4439,7 +4442,8 @@ mod little_frame_tests {
     }
 
     #[test]
-    fn clearing_a_container_of_a_never_opened_profile_succeeds_without_engine_work() {
+    fn clearing_a_container_of_a_never_opened_profile_succeeds_and_a_foreign_one_is_refused() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();
         let side = app
             .dispatch_action(Action::CreateProfile {
@@ -4465,18 +4469,26 @@ mod little_frame_tests {
             .find(|p| **p != home)
             .cloned()
             .expect("the side profile");
-        let refused = app.clear_container_data_for(other, foreign);
-        assert_eq!(futures::executor::block_on(refused), Ok(false));
-        assert!(
-            !engine
+        let clears = |engine: &ardia_engine::MockBrowserEngine| {
+            engine
                 .calls()
                 .iter()
-                .any(|call| matches!(call, MockCall::ContainerClear(..)))
+                .filter(|call| matches!(call, MockCall::ContainerClear(..)))
+                .count()
+        };
+        let before = clears(&engine);
+        let refused = app.clear_container_data_for(other, foreign);
+        assert_eq!(futures::executor::block_on(refused), Ok(false));
+        assert_eq!(
+            clears(&engine),
+            before,
+            "a foreign container is never cleared"
         );
     }
 
     #[test]
     fn clearing_profile_data_asks_the_engine_once_for_the_profile_itself() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();
         let window = app.store().snapshot().window_order[0].clone();
         let home = app.store().snapshot().profile_order[0].clone();

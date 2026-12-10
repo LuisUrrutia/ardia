@@ -340,7 +340,7 @@ impl SettingsWindowView {
         } else if command == ICON {
             self.open_container_icon_picker(window, cx);
         } else if command == ICON_CLOSE {
-            self.close_container_icon_picker(cx);
+            self.close_container_icon_picker(window, cx);
         } else if command == SAVE {
             self.save_container_sheet(window, cx);
         }
@@ -503,10 +503,11 @@ impl SettingsWindowView {
         cx.notify();
     }
 
-    fn close_container_icon_picker(&mut self, cx: &mut Context<Self>) {
+    fn close_container_icon_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(sheet) = self.container_sheet.as_mut() {
             sheet.picker = None;
         }
+        crate::primitives::text_input::focus_input(&self.container_name, window, cx);
         cx.notify();
     }
 
@@ -514,17 +515,15 @@ impl SettingsWindowView {
         &mut self,
         _: &Entity<IconPickerView>,
         event: &IconPickerEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sheet) = self.container_sheet.as_mut() {
-            match event {
-                IconPickerEvent::Choose(icon) => sheet.icon = icon.clone(),
-                IconPickerEvent::Close => {}
-            }
-            sheet.picker = None;
+        if let Some(sheet) = self.container_sheet.as_mut()
+            && let IconPickerEvent::Choose(icon) = event
+        {
+            sheet.icon = icon.clone();
         }
-        cx.notify();
+        self.close_container_icon_picker(window, cx);
     }
 
     pub(crate) fn on_container_name(
