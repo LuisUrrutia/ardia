@@ -796,7 +796,11 @@ fetched, and the hunks of its patches that edit them are left out.
 | `ungoogled-chromium/windows/windows-disable-encryption`, `helium/windows/rbe-linux-workers`, `helium/windows/updater/*` | Windows' unencrypted-storage switch, Helium's remote build and WinSparkle ([build-windows.md](build-windows.md#helium-for-windows)) |
 
 The `guard` stage checks, before anything is applied, that every skipped patch is still in Helium's series and that no
-applied patch's added lines touch what a skip protects, beyond the reviewed hits in `GUARD_ALLOWED`. Some patches
+applied patch's added lines, and no line of a Helium source file step 3 copies from `chromium/`, touch what a skip
+protects, beyond the reviewed hits in `GUARD_ALLOWED`. A skipped feature's own sources (`SKIPPED_FEATURE_SOURCES`:
+Sparkle and WinSparkle with their glue and update helper, Helium's Widevine consent) are never copied, so a patch that
+reached for them would fail the build instead of building them in; the guard fails when Helium drops one of them or
+its skip leaves the list. Some patches
 can't be skipped because later ones build on them (`proxy-extension-downloads`, `spoof-extension-downloader-platform`,
 ungoogled's `disable-webstore-urls` and `fix-building-with-prunned-binaries`, Helium's uBlock patches); our series
 undoes what they do instead (below).
@@ -918,7 +922,7 @@ A new Chromium milestone, through Helium 0.23.1, helium-macos 0.23.1.1, helium-l
   Helium applies the whole series on every platform, and its platform patches build on each other
   (`honor-swiftshader-buildflag` on `respect-swiftshader-buildflag`), so step 3 now copies `chromium/` and applies
   the whole series everywhere, with one skip list; skips of a platform repository's own series stay per repository.
-  Each tree gains the other platforms' patches Helium ships on it, guarded to their own platform in code. The
+  Each tree gains the other platforms' patches Helium ships on it, guarded to their own platform in code. Helium's sources of the skipped features (Sparkle, WinSparkle, the Widevine consent) aren't copied, and the guard scans every source it does copy. The
   `helium.desktop` fix-up runs on every platform, and Windows' guard allowlists the Mac keychain patch's `os_crypt`
   lines (all inside `IS_MAC`). Linux no longer gets ungoogled's `portablelinux/use-oauth2-client-switches-as-default`,
   which Helium dropped.

@@ -7,14 +7,15 @@ entirely: no stage fetches them, and the hunks of Helium's patches that edit the
 
   pins           the Helium checkouts are at the pinned commits, unmodified, made for this Chromium; deps.ini
                  downloads nothing Ardia doesn't omit
-  guard          every skipped patch is still in Helium's series, and no applied patch's added lines touch what a
-                 skip protects (Safe Storage, passwords, Sparkle, the product dir, mDNS, Widevine's consent gate)
-                 beyond the reviewed allowlist
-  patches        helium-chromium's own source files (its chromium/ directory, minus the omitted downloads) copied
-                 into the tree, then helium-chromium's series (every platform's patches since 0.23, applied on each
-                 platform as Helium does), then helium-macos's, minus SKIP (one list for every platform) and minus
-                 the omitted downloads' files; patch -p1 -l -N with no fuzz (Helium allows 2; a patch that needs it
-                 fails here instead)
+  guard          every skipped patch is still in Helium's series, and no applied patch's added lines, nor any line
+                 of the Helium sources step 3 copies, touch what a skip protects (Safe Storage, passwords, Sparkle,
+                 the product dir, mDNS, Widevine's consent gate) beyond the reviewed allowlist; a skipped
+                 feature's own sources (SKIPPED_FEATURE_SOURCES) are never copied, and their skips must stay
+  patches        helium-chromium's own source files (its chromium/ directory, minus the omitted downloads and the
+                 skipped features' sources) copied into the tree, then helium-chromium's series (every platform's
+                 patches since 0.23, applied on each platform as Helium does), then helium-macos's, minus SKIP (one
+                 list for every platform) and minus the omitted downloads' files; patch -p1 -l -N with no fuzz
+                 (Helium allows 2; a patch that needs it fails here instead)
   fixups         saving passwords, addresses and cards on by default
   domsub         Helium's domain substitution, minus domsub-keep-store.txt (the Web Store and extension updates)
   namesub        Helium's name_substitution.py --sub and i18n_apply.py
@@ -141,6 +142,20 @@ FIXUPS = [
 
 OMITTED = ('third_party/ublock/', 'components/helium_onboarding/', 'third_party/search_engines_data/resources_internal/')
 
+SKIPPED_FEATURE_SOURCES = {
+    'chrome/browser/component_updater/helium_widevine_install.': 'helium/core/drm-consent.patch',
+    'chrome/browser/media/helium_widevine.': 'helium/core/drm-consent.patch',
+    'chrome/browser/media/helium_widevine_permission.': 'helium/ui/drm-permission-prompt.patch',
+    'chrome/browser/ui/views/permissions/helium_widevine_permission_bubble_view.': 'helium/ui/drm-permission-prompt.patch',
+    'chrome/browser/mac/sparkle_glue.': 'helium/macos/updater/sparkle-glue.patch',
+    'chrome/updater/sparkle.gni': 'helium/macos/updater/sparkle2-integration.patch',
+    'third_party/sparkle/': 'helium/macos/updater/sparkle-glue.patch',
+    'chrome/browser/win/winsparkle_glue.': 'helium/windows/updater/glue.patch',
+    'chrome/updater/winsparkle.gni': 'helium/windows/updater/build-wiring.patch',
+    'third_party/winsparkle/': 'helium/windows/updater/build-wiring.patch',
+    'chrome/installer/helium_update_helper/': 'helium/windows/updater/helper.patch',
+}
+
 STAGES = ['pins', 'guard', 'patches', 'fixups', 'domsub', 'namesub', 'brand-namesub', 'version', 'resources']
 MUTATING = {'patches', 'fixups', 'domsub', 'namesub', 'brand-namesub', 'version', 'resources'}
 
@@ -153,6 +168,16 @@ def pins():
     config = configparser.ConfigParser(interpolation=None)
     config.read(HERE / 'helium-pins.ini')
     return config
+
+
+HELIUM_SOURCES = 'chromium'
+
+
+def helium_sources(ctx):
+    root = ctx.hc / HELIUM_SOURCES
+    if not root.is_dir():
+        return []
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file())
 
 
 def series(repo):
@@ -241,6 +266,22 @@ def guard_hits(name, path):
                 yield name, marker, line, target
 
 
+def skipped_feature_skip(rel):
+    return next((skip for prefix, skip in SKIPPED_FEATURE_SOURCES.items() if rel.startswith(prefix)), None)
+
+
+def copied_sources(ctx):
+    return [rel for rel in helium_sources(ctx) if not rel.startswith(OMITTED) and not skipped_feature_skip(rel)]
+
+
+def source_guard_hits(ctx, rel):
+    name = f'{HELIUM_SOURCES}/{rel}'
+    for line in (ctx.hc / HELIUM_SOURCES / rel).read_text(encoding='utf-8', errors='replace').splitlines():
+        for marker, any_case in GUARD_MARKERS:
+            if (marker.lower() in line.lower()) if any_case else (marker in line):
+                yield name, marker, line, rel
+
+
 def stage_guard(ctx):
     problems = []
     names = {name for _, name, _ in helium_patches(ctx)}
@@ -257,12 +298,25 @@ def stage_guard(ctx):
             seen.add(key)
             if key not in GUARD_ALLOWED:
                 problems.append(f'{name} ({target}) touches what a skip protects [{marker}]: {line[:160]}')
+    sources = copied_sources(ctx)
+    for rel in sources:
+        for name, marker, line, target in source_guard_hits(ctx, rel):
+            key = (name, marker, line)
+            seen.add(key)
+            if key not in GUARD_ALLOWED:
+                problems.append(f'Helium source {target} touches what a skip protects [{marker}]: {line[:160]}')
+    present = helium_sources(ctx)
+    for prefix, skip in SKIPPED_FEATURE_SOURCES.items():
+        if skip not in skips:
+            problems.append(f'Helium\'s {prefix}* is left out for {skip}, which is no longer skipped: re-review it')
+        if not any(rel.startswith(prefix) for rel in present):
+            problems.append(f'Helium no longer has {prefix}*: re-check SKIPPED_FEATURE_SOURCES')
     allowed = GUARD_ALLOWED
     for key in sorted(allowed - seen):
         problems.append(f'allowlisted guard hit is gone (re-review and update GUARD_ALLOWED): {key}')
     if problems:
         raise StageError('\n'.join(problems))
-    print(f'{len(skips)} skips guarded; {len(candidates)} applied patches checked, '
+    print(f'{len(skips)} skips guarded; {len(candidates)} applied patches and {len(sources)} Helium sources checked, '
           f'{len(allowed)} allowlisted hits')
 
 
@@ -345,19 +399,9 @@ def write_report(ctx, rows):
     ctx.report.write_text('repo\tpatch\tstatus\tdetail\n' + ''.join('\t'.join(r) + '\n' for r in rows))
 
 
-HELIUM_SOURCES = 'chromium'
-
-
-def helium_sources(ctx):
-    root = ctx.hc / HELIUM_SOURCES
-    if not root.is_dir():
-        return []
-    return sorted(path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file())
-
-
 def mount_helium_sources(ctx):
     root = ctx.hc / HELIUM_SOURCES
-    wanted = [rel for rel in helium_sources(ctx) if not rel.startswith(OMITTED)]
+    wanted = copied_sources(ctx)
     conflicts = [rel for rel in wanted if (ctx.tree / rel).is_symlink()
                  or (ctx.tree / rel).exists() and (ctx.tree / rel).read_bytes() != (root / rel).read_bytes()]
     if conflicts:
@@ -376,7 +420,8 @@ def mount_helium_sources(ctx):
 def stage_patches(ctx):
     rows, applied = [], 0
     copied, omitted = mount_helium_sources(ctx)
-    print(f'copied {copied} of Helium\'s source files, {omitted} in the omitted downloads left out')
+    print(f'copied {copied} of Helium\'s source files; {omitted} left out (the omitted downloads\' and the skipped '
+          f'features\' sources)')
     skips = platform_skips(ctx.platform_repo)
     skipped = {name: path for _, name, path in helium_patches(ctx) if name in skips}
     for tag, name, path in helium_patches(ctx):

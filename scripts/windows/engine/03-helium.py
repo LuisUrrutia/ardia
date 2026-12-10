@@ -41,6 +41,10 @@ WINDOWS_REPO_SKIP = {
 WINDOWS_GUARD_MARKERS = [('os_crypt', False), ('DPAPI', False), ('app_bound', True), ('elevation_service', False)]
 
 WINDOWS_GUARD_ALLOWED = {
+    ('chromium/components/sync/service/sync_client.cc', 'os_crypt',
+     '#include "components/os_crypt/async/common/encryptor.h"'),
+    ('chromium/components/sync/service/sync_client.cc', 'os_crypt',
+     '    scoped_refptr<os_crypt_async::Encryptor> encryptor) {'),
     ('helium/macos/prevent-reset-on-keychain-unavailability.patch', 'os_crypt',
      '+++ b/components/os_crypt/common/keychain_password_mac.h'),
     ('helium/macos/prevent-reset-on-keychain-unavailability.patch', 'os_crypt',
