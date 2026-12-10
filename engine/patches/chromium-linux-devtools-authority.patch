@@ -1,6 +1,6 @@
 --- a/chrome/browser/devtools/BUILD.gn
 +++ b/chrome/browser/devtools/BUILD.gn
-@@ -535,6 +535,11 @@
+@@ -559,6 +559,11 @@
    if (!is_android) {
      deps += [ "//chrome/browser/ui:browser_tab_strip_tracker" ]
    }
@@ -14,7 +14,7 @@
  static_library("test_support") {
 --- a/chrome/browser/devtools/devtools_window.h
 +++ b/chrome/browser/devtools/devtools_window.h
-@@ -14,6 +14,9 @@
+@@ -15,6 +15,9 @@
  #include "base/scoped_observation.h"
  #include "base/time/time.h"
  #include "build/build_config.h"
@@ -24,7 +24,7 @@
  #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
  #include "chrome/browser/devtools/devtools_toggle_action.h"
  #include "chrome/browser/devtools/devtools_ui_bindings.h"
-@@ -103,6 +106,9 @@
+@@ -105,6 +108,9 @@
                         public policy::PolicyService::Observer {
   public:
    static const char kDevToolsApp[];
@@ -34,7 +34,7 @@
 
    DevToolsWindow(const DevToolsWindow&) = delete;
    DevToolsWindow& operator=(const DevToolsWindow&) = delete;
-@@ -331,6 +337,14 @@
+@@ -333,6 +339,14 @@
    void AttachToBrowser(BrowserWindowInterface* browser);
 
   private:
@@ -49,7 +49,7 @@
    friend class DevToolsWindowTesting;
    friend class DevToolsWindowCreationObserver;
    friend class HatsNextWebDialogBrowserTest;
-@@ -520,6 +534,9 @@
+@@ -527,6 +541,9 @@
    void Show(const DevToolsToggleAction& action);
    void DoAction(const DevToolsToggleAction& action);
    void LoadCompleted();

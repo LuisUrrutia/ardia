@@ -14,7 +14,7 @@
  namespace {
  
  typedef std::vector<DevToolsWindow*> DevToolsWindows;
-@@ -2285,9 +2292,25 @@ void DevToolsWindow::OpenInNewTab(
+@@ -2288,9 +2295,25 @@ void DevToolsWindow::OpenInNewTab(
    } else {
      params.initiator_origin = url::Origin();
    }
