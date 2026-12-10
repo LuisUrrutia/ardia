@@ -395,6 +395,30 @@ test("--artifact under target/ comes back from the slot's CARGO_TARGET_DIR on an
   rmSync(join(repo, "target"), { recursive: true, force: true });
 });
 
+test("--artifact under target/ still comes back when the other Mac's filesystem stamps whole seconds", { skip: !canLock && "needs lockf or flock" }, () => {
+  const home = remoteMac("mini9");
+  const coarse = mkdtempSync(join(scratch, "remote-coarse-"));
+  const realFind = execFileSync("bash", ["-c", "command -v find"], { encoding: "utf8" }).trim();
+  writeFileSync(
+    join(coarse, "find"),
+    `#!/bin/bash
+[ $# = 3 ] && [ "$2" = -newer ] || exec "${realFind}" "$@"
+seconds() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+ref=$(seconds "$3") || exit 1
+"${realFind}" "$1" -print 2>/dev/null | while IFS= read -r path; do [ "$(seconds "$path")" -gt "$ref" ] && printf '%s\\n' "$path"; done
+exit 0
+`,
+  );
+  chmodSync(join(coarse, "find"), 0o755);
+  rmSync(join(repo, "target", "app"), { recursive: true, force: true });
+  const result = spawnSync(runScript, ["--host", "mini9", "--artifact", "target/app", "--", "bash", "-c", 'mkdir -p "$CARGO_TARGET_DIR/app"; echo coarse > "$CARGO_TARGET_DIR/app/bin"'], { cwd: repo, env: env({ FAKE_REMOTE_PATH: coarse }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /made no target\/app/);
+  assert.equal(readFileSync(join(repo, "target", "app", "bin"), "utf8"), "coarse\n");
+  assert.deepEqual(remoteLeftovers(home), { worktrees: 1, refs: "", runs: "" });
+  rmSync(join(repo, "target"), { recursive: true, force: true });
+});
+
 test("--host refuses an option-like host, a non-Mac runner, and --local or --ci beside it", () => {
   for (const args of [["--host", ""], ["--host", "-oProxyCommand=touch /tmp/x"], ["--host", "mini9", "--runner", "ubuntu"], ["--host", "mini9", "--ci"], ["--local", "--host", "mini9"]]) {
     const result = spawnSync(runScript, [...args, "--", "true"], { cwd: repo, env: env(), encoding: "utf8", timeout: 30_000 });
