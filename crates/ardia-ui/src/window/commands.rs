@@ -1561,6 +1561,16 @@ impl BrowserWindowView {
                     self.host.toggle_reader(tab);
                 }
             }
+            Command::ToggleAdaptiveDarkModeForSite => {
+                let url = tab
+                    .as_ref()
+                    .and_then(|tab| self.state.tab(tab.as_str()))
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                for msg in crate::site::model::toggle_adaptive_dark(&self.state, &url) {
+                    self.handle(msg, window, cx);
+                }
+            }
             Command::TogglePageEngine => {
                 if let Some(tab) = arg
                     .map(ardia_state::TabId::new)
@@ -1602,6 +1612,7 @@ impl BrowserWindowView {
             | Command::SetBookmarksBar
             | Command::ToggleCompactToolbar
             | Command::ToggleFullUrl
+            | Command::ToggleAdaptiveDarkMode
             | Command::ToggleJavaScriptFromAppleEvents
             | Command::ToggleMinimalism => {
                 log::debug!("{id} needs a choice the window doesn't have")

@@ -661,6 +661,27 @@ pub fn featured_permissions(settings: &SiteSettings, in_use: InUse) -> Vec<&'sta
         .collect()
 }
 
+pub fn adaptive_dark_offered(url: &str, app_dark: bool, webkit_page: bool) -> bool {
+    app_dark && !webkit_page && ardia_state::adaptive_dark::site_of(url).is_some()
+}
+
+pub fn toggle_adaptive_dark(state: &ardia_state::BrowserState, url: &str) -> Vec<crate::msg::Msg> {
+    let Some((patch, on)) = ardia_state::adaptive_dark::toggle_site_patch(state, url) else {
+        return Vec::new();
+    };
+    vec![
+        crate::msg::Msg::Store(ardia_state::Action::UpdateSettings {
+            patch,
+            from_sync: false,
+        }),
+        crate::msg::Msg::Count(if on {
+            "adaptive_dark_mode_site_turned_on"
+        } else {
+            "adaptive_dark_mode_site_turned_off"
+        }),
+    ]
+}
+
 pub const AUTO_PIP: &str = "autoPictureInPicture";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
