@@ -1051,7 +1051,7 @@ pub fn label_of(info: &FolderInfo) -> String {
 
 pub fn label_of_on(platform: Platform, info: &FolderInfo) -> String {
     if crate::sync_api::relay_url(&info.path).is_some() {
-        "Ardia Sync Relay".into()
+        "Ardia Sync".into()
     } else if crate::sync_api::google_drive_account(&info.path).is_some() {
         "Google Drive".into()
     } else {
@@ -1949,7 +1949,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
     let mut out = div()
         .debug_selector(|| "sync-section".into())
         .relative()
-        .child(header(&p, "Sync", None, None));
+        .child(header(&p, "Ardia Sync", None, None));
     if engine.state == SyncState::Unavailable {
         return out
             .child(crate::primitives::list::group(
@@ -1957,7 +1957,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 vec![row(
                     &p,
                     None,
-                    Some("Sync".into()),
+                    Some("Ardia Sync".into()),
                     Some("Sync isn’t available in this build.".into()),
                     Vec::new(),
                 )],
@@ -1995,7 +1995,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
         let mut rows = vec![row(
             &p,
             Some(sync_icon(false, &p)),
-            Some("Sync".into()),
+            Some("Ardia Sync".into()),
             Some(off_detail(info.as_ref())),
             vec![
                 button(
@@ -2188,7 +2188,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
         row(
             &p,
             Some(sync_icon(!locked, &p)),
-            Some("Sync".into()),
+            Some("Ardia Sync".into()),
             Some(engine.status_line(status.last_synced_at, engine.pending, since)),
             vec![
                 first,
