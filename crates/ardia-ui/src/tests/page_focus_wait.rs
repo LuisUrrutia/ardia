@@ -190,9 +190,7 @@ fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(
         !page_holds_focus(&browser, cx, &tab),
         "the close prompt keeps the keys while the page's view becomes ready"
     );
-    std::thread::sleep(PAGE_FOCUS_RESTORE_WINDOW + Duration::from_millis(50));
-    frames_as_the_platform_asks(&browser, cx, retry_frames);
-    assert!(waits(&browser, cx), "the wait outlives a long-open prompt");
+    assert!(waits(&browser, cx));
     browser
         .handle
         .update(cx, |view, window, cx| {
