@@ -30,12 +30,10 @@ export function previousNightly(releases, candidate) {
 }
 
 export async function findPreviousNightly(candidate, fetchPage, { maxPages = MAX_PAGES } = {}) {
-  const seen = [];
   for (let page = 1; page <= maxPages; page++) {
     const releases = await fetchPage(page);
     if (!Array.isArray(releases)) throw new Error(`page ${page} of the releases isn't a list`);
-    seen.push(...releases);
-    const found = previousNightly(seen, candidate);
+    const found = previousNightly(releases, candidate);
     if (found || releases.length < PAGE_SIZE) return found;
   }
   return "";
