@@ -526,3 +526,116 @@ fn reselecting_a_woken_page_that_has_not_drawn_still_holds_the_outgoing_page(
     assert_eq!(painted(&browser, cx), [(second_view, 1.0)]);
     crate::sidebar::motion_clock::run_freely();
 }
+
+fn switch_profile(browser: &Browser, cx: &mut TestAppContext, profile: &ardia_state::ProfileId) {
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: profile.clone(),
+        },
+    );
+}
+
+#[gpui::test]
+fn switching_from_an_empty_profile_onto_a_cold_page_never_shows_it_before_it_draws(
+    cx: &mut TestAppContext,
+) {
+    switch_from_a_profile_with_no_page_onto_a_cold_page(cx, false);
+}
+
+#[gpui::test]
+fn switching_from_a_new_tab_profile_onto_a_cold_page_never_shows_it_before_it_draws(
+    cx: &mut TestAppContext,
+) {
+    switch_from_a_profile_with_no_page_onto_a_cold_page(cx, true);
+}
+
+fn switch_from_a_profile_with_no_page_onto_a_cold_page(
+    cx: &mut TestAppContext,
+    opens_a_new_tab: bool,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let browser = Browser::open(cx);
+    let live = browser.new_tab(cx, "https://x.example/home");
+    browser
+        .host
+        .set_native_views(live.clone(), Some(handle_of(0x4100_0400)), None);
+    browser.redraw(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Empty".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    let empty = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|profile| **profile != home)
+        .cloned()
+        .expect("the empty profile");
+    switch_profile(&browser, cx, &empty);
+    if opens_a_new_tab {
+        browser.new_tab(cx, "");
+    }
+    browser.redraw(cx);
+    assert_eq!(painted(&browser, cx), [], "the empty profile shows no page");
+    let _ = browser.host.take_finished_tab_switches();
+
+    crate::sidebar::motion_clock::step_by_hand();
+    browser.host.set_page_frame(live.clone(), cold(41));
+    switch_profile(&browser, cx, &home);
+    let live_view = view_id(&browser, cx, &live);
+    assert_eq!(
+        painted(&browser, cx),
+        [(live_view, 0.0)],
+        "new tab {opens_a_new_tab}: a page that has not drawn yet stays out of sight instead of flashing its blank view"
+    );
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        vec![(browser.window.clone(), live.clone())],
+        "with no page to keep up, the engine shows the incoming page at once"
+    );
+
+    browser.host.set_page_frame(live.clone(), drawn(41));
+    assert_eq!(painted(&browser, cx), [(live_view, 0.0)]);
+
+    browser.host.set_page_frame(live.clone(), drawn(42));
+    assert_eq!(
+        painted(&browser, cx),
+        [(live_view, 1.0)],
+        "the page's first frame shows it in the same frame"
+    );
+    assert_eq!(browser.host.take_finished_tab_switches(), Vec::new());
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_cold_page_with_no_page_to_keep_up_is_shown_once_the_hold_runs_out(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let blank = browser.new_tab(cx, "");
+    browser.redraw(cx);
+    let live = browser.new_tab(cx, "https://x.example/late");
+    browser
+        .host
+        .set_native_views(live.clone(), Some(handle_of(0x4100_0500)), None);
+    browser.act(cx, Action::ActivateTab { tab: blank });
+    browser.redraw(cx);
+    browser.host.set_page_frame(live.clone(), cold(51));
+    browser.act(cx, Action::ActivateTab { tab: live.clone() });
+    let live_view = view_id(&browser, cx, &live);
+    assert_eq!(painted(&browser, cx), [(live_view, 0.0)]);
+    crate::sidebar::motion_clock::advance(SWITCH_HOLD_MAX);
+    assert_eq!(painted(&browser, cx), [(live_view, 1.0)]);
+    crate::sidebar::motion_clock::run_freely();
+}
