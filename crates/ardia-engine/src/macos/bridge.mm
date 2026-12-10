@@ -4126,7 +4126,10 @@ NSAlert *BuildAlert(NSDictionary *spec, NSTextField *__autoreleasing *field) {
   }
   id fieldSpec = spec[@"field"];
   if ([fieldSpec isKindOfClass:NSDictionary.class]) {
-    NSTextField *text = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+    NSTextField *text = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 24)];
+    NSCell *cell = text.cell;
+    cell.usesSingleLineMode = YES;
+    cell.scrollable = YES;
     text.stringValue = OptStr(fieldSpec, @"value") ?: @"";
     text.placeholderString = OptStr(fieldSpec, @"placeholder");
     alert.accessoryView = text;
@@ -4298,6 +4301,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char 
   return Guarded([&]() -> ArdiaBridgeStatus {
     NSTextField *field = nil;
     NSAlert *alert = BuildAlert(Parse(json), &field);
+    NSCell *cell = field.cell;
     NSMutableArray *buttons = [NSMutableArray array];
     for (NSButton *button in alert.buttons)
       [buttons addObject:@{@"title" : button.title ?: @"", @"key" : button.keyEquivalent ?: @"", @"destructive" : @(button.hasDestructiveAction)}];
@@ -4308,7 +4312,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char 
       @"buttons" : buttons,
       @"cancel" : EscapeButton(alert),
       @"suppression" : alert.showsSuppressionButton ? alert.suppressionButton.title : NSNull.null,
-      @"field" : field ? @{@"value" : field.stringValue ?: @"", @"placeholder" : field.placeholderString ?: @""} : NSNull.null,
+      @"field" : field ? @{
+        @"value" : field.stringValue ?: @"",
+        @"placeholder" : field.placeholderString ?: @"",
+        @"width" : @(NSWidth(field.frame)),
+        @"singleLine" : @(cell.usesSingleLineMode),
+        @"scrollable" : @(cell.isScrollable),
+        @"wraps" : @(cell.wraps),
+      } : NSNull.null,
     });
     return ARDIA_BRIDGE_OK;
   });
