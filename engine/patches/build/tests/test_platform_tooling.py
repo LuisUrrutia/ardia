@@ -502,6 +502,27 @@ class HeliumTests(unittest.TestCase):
                 'helium/core/shared.patch', 'ungoogled-chromium/windows/windows-fix-command-ids.patch',
                 'helium/windows/change-branding.patch', 'helium/ui/macosx-not-a-platform.patch'])
 
+    def test_helium_sources_are_copied_without_the_omitted_downloads_and_never_over_other_files(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            hc, tree = root / 'hc', root / 'src'
+            sources = {'components/helium_services/schema.cc': 'schema', 'chrome/browser/same.cc': 'same',
+                       'third_party/ublock/BUILD.gn': 'ublock'}
+            for rel, text in sources.items():
+                (hc / 'chromium' / rel).parent.mkdir(parents=True, exist_ok=True)
+                (hc / 'chromium' / rel).write_text(text)
+            (tree / 'chrome/browser').mkdir(parents=True)
+            (tree / 'chrome/browser/same.cc').write_text('same')
+            ctx = argparse.Namespace(hc=hc, tree=tree)
+            self.assertEqual(helium.mount_helium_sources(ctx), (1, 1))
+            self.assertEqual((tree / 'components/helium_services/schema.cc').read_text(), 'schema')
+            self.assertFalse((tree / 'third_party/ublock').exists())
+            (hc / 'chromium/chrome/browser/new.cc').write_text('new')
+            (tree / 'chrome/browser/same.cc').write_text('changed')
+            with self.assertRaisesRegex(helium.StageError, 'chrome/browser/same.cc'):
+                helium.mount_helium_sources(ctx)
+            self.assertFalse((tree / 'chrome/browser/new.cc').exists())
+
     def test_linux_icon_generation_never_calls_sips(self):
         with mock.patch.object(helium.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name if name in ('sips', 'magick') else None), mock.patch.object(helium.subprocess, 'run', return_value=argparse.Namespace(returncode=0)) as run:
             helium.resize_icon(pathlib.Path('input.png'), pathlib.Path('output.png'), 48, 'linux')

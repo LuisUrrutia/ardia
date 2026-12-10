@@ -10,7 +10,9 @@ entirely: no stage fetches them, and the hunks of Helium's patches that edit the
   guard          every skipped patch is still in Helium's series, and no applied patch's added lines touch what a
                  skip protects (Safe Storage, passwords, Sparkle, the product dir, mDNS, Widevine's consent gate)
                  beyond the reviewed allowlist
-  patches        helium-chromium's series, then helium-macos's, minus SKIP, minus the other platforms' patches
+  patches        helium-chromium's own source files (its chromium/ directory, minus the omitted downloads) copied
+                 into the tree, then helium-chromium's series, then helium-macos's, minus SKIP, minus the other
+                 platforms' patches
                  (a macos, linux or windows directory in the name; helium-chromium carries every platform's since
                  0.23) and minus the omitted downloads' files; patch -p1 -l -N with no fuzz (Helium allows 2; a
                  patch that needs it fails here instead)
@@ -172,7 +174,7 @@ def helium_patches(ctx):
                            'macos' if ctx.platform == 'mac' else 'linux')
 
 
-HELIUM_BUILD_INPUTS = ('patches', 'chromium_version.txt', 'version.txt', 'revision.txt', 'deps.ini', 'downloads.ini', 'flags.gn', 'domain_substitution.list', 'domain_regex.list', 'pruning.list', 'resources', 'i18n', 'utils')
+HELIUM_BUILD_INPUTS = ('patches', 'chromium', 'chromium_version.txt', 'version.txt', 'revision.txt', 'deps.ini', 'downloads.ini', 'flags.gn', 'domain_substitution.list', 'domain_regex.list', 'pruning.list', 'resources', 'i18n', 'utils')
 
 
 def git(repo, *args):
@@ -346,8 +348,38 @@ def write_report(ctx, rows):
     ctx.report.write_text('repo\tpatch\tstatus\tdetail\n' + ''.join('\t'.join(r) + '\n' for r in rows))
 
 
+HELIUM_SOURCES = 'chromium'
+
+
+def helium_sources(ctx):
+    root = ctx.hc / HELIUM_SOURCES
+    if not root.is_dir():
+        return []
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file())
+
+
+def mount_helium_sources(ctx):
+    root = ctx.hc / HELIUM_SOURCES
+    wanted = [rel for rel in helium_sources(ctx) if not rel.startswith(OMITTED)]
+    conflicts = [rel for rel in wanted if (ctx.tree / rel).is_symlink()
+                 or (ctx.tree / rel).exists() and (ctx.tree / rel).read_bytes() != (root / rel).read_bytes()]
+    if conflicts:
+        raise StageError('the tree already has other files where Helium\'s sources go: ' + ', '.join(conflicts[:20]))
+    copied = 0
+    for rel in wanted:
+        target = ctx.tree / rel
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(root / rel, target)
+        copied += 1
+    return copied, len(helium_sources(ctx)) - len(wanted)
+
+
 def stage_patches(ctx):
     rows, applied = [], 0
+    copied, omitted = mount_helium_sources(ctx)
+    print(f'copied {copied} of Helium\'s source files, {omitted} in the omitted downloads left out')
     skips = platform_skips(ctx.platform)
     skipped = {name: path for _, name, path in helium_patches(ctx) if name in skips}
     for tag, name, path in helium_patches(ctx):
