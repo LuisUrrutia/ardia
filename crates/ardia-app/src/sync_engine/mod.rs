@@ -602,6 +602,7 @@ impl SyncEngine {
             let doc = self.doc.lock();
             doc.enabled.then(|| doc.folder.clone()).flatten()
         };
+        let cleanup_pending = self.pending_drive_cleanup().is_some();
         let chosen = answer_folder_path(
             ardia_ui::platform_copy::PLATFORM,
             path,
@@ -609,18 +610,28 @@ impl SyncEngine {
             |path| vault::has_sync_data(Path::new(path)),
         )
         .or_else(|| {
+            let default_folder = self.default_folder_path();
+            if default_folder
+                .as_deref()
+                .is_some_and(|p| vault::has_sync_data(Path::new(p)))
+            {
+                return default_folder;
+            }
+            if cleanup_pending && drive::configured() {
+                return None;
+            }
             if keys::uses_keychain(&self.data_dir, self.scratch) {
                 Some(ardia_ui::sync_api::relay_location(
                     ardia_ui::sync_api::DEFAULT_RELAY_URL,
                 ))
             } else {
-                self.default_folder_path()
+                default_folder
             }
         })
         .map(|path| self.folder_info(Some(&path)));
         folder_answer_with(
             chosen,
-            self.pending_drive_cleanup().is_some(),
+            cleanup_pending,
             drive::configured(),
             self.icloud_available(),
         )

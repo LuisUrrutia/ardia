@@ -767,6 +767,10 @@ async fn stream_ws(
         Ok(reg) => reg,
         Err(_) => return error_json(StatusCode::CONFLICT, "device_cloned"),
     };
+    if let Err(err) = state.store.device_public_key(&chain_tag, &device_id).await {
+        state.hub.unregister(&chain_tag, &device_id, conn_id);
+        return store_err_response(err);
+    }
     let relay_url = state.config.public_url.clone();
     ws.on_upgrade(move |socket| {
         handle_ws(
