@@ -2,35 +2,88 @@ mod crash_note;
 mod ledger;
 
 use crate::main_thread_marker;
+use block2::RcBlock;
 use core_foundation::base::CFRelease;
 use core_foundation_sys::base::kCFAllocatorDefault;
 use core_foundation_sys::runloop::{
     CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopGetMain, CFRunLoopObserverCreate,
-    CFRunLoopObserverRef, kCFRunLoopAfterWaiting, kCFRunLoopCommonModes, kCFRunLoopEntry,
+    CFRunLoopObserverRef, kCFRunLoopAfterWaiting, kCFRunLoopCommonModes,
 };
 use ledger::Ledger;
 pub use ledger::Writer;
-use objc2::rc::Retained;
+use objc2::{
+    class, ffi, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+    sel,
+};
 use objc2_app_kit::{NSView, NSWindow};
+use objc2_foundation::NSString;
+use parking_lot::Mutex;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     ffi::c_void,
-    ptr,
+    mem, ptr,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 type BurstObserver = fn(Writer);
+type ReportException = unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject);
 
 static TURN: AtomicU64 = AtomicU64::new(0);
+static HOOKED_APP_CLASSES: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+const MAX_WINDOWS_TO_SCAN: usize = 16;
+const MAX_VIEWS_PER_WINDOW: usize = 512;
 
 thread_local! {
     static LEDGER: RefCell<Ledger> = RefCell::new(Ledger::default());
     static BURST_OBSERVER: Cell<Option<BurstObserver>> = const { Cell::new(None) };
     static WATCHING_TURNS: Cell<Option<bool>> = const { Cell::new(None) };
+    static LAYOUT_CALLBACK_DEPTH: Cell<u32> = const { Cell::new(0) };
+    static DISPLAY_CALLBACK_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(super) struct LayoutCallbackGuard;
+
+impl Drop for LayoutCallbackGuard {
+    fn drop(&mut self) {
+        LAYOUT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+pub(super) fn enter_layout_callback() -> LayoutCallbackGuard {
+    LAYOUT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+    LayoutCallbackGuard
+}
+
+pub(super) fn in_layout_callback() -> bool {
+    LAYOUT_CALLBACK_DEPTH.with(Cell::get) > 0
+}
+
+pub(super) struct DisplayCallbackGuard;
+
+impl Drop for DisplayCallbackGuard {
+    fn drop(&mut self) {
+        DISPLAY_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+pub(super) fn enter_display_callback() -> DisplayCallbackGuard {
+    DISPLAY_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+    DisplayCallbackGuard
+}
+
+pub(super) fn in_layout_or_display_callback() -> bool {
+    in_layout_callback() || DISPLAY_CALLBACK_DEPTH.with(Cell::get) > 0
 }
 
 pub fn observe_layout_write_bursts(observer: Option<BurstObserver>) {
     BURST_OBSERVER.set(observer);
+    if observer.is_some() && main_thread_marker().is_some() {
+        let _ = watching_turns();
+    }
 }
 
 pub(super) fn record_in_view(writer: Writer, view: &NSView) {
@@ -50,9 +103,10 @@ fn record(writer: Writer, window: usize) {
     }
     let observer = BURST_OBSERVER.get();
     let turn = TURN.load(Ordering::Acquire);
+    let reentrant = in_layout_or_display_callback();
     LEDGER.with(|ledger| {
         if let Ok(mut ledger) = ledger.try_borrow_mut() {
-            ledger.note(turn, window, writer, observer);
+            ledger.note(turn, window, writer, reentrant, observer);
         }
     });
 }
@@ -73,7 +127,7 @@ fn watching_turns() -> bool {
     let watching = unsafe {
         let observer = CFRunLoopObserverCreate(
             kCFAllocatorDefault,
-            kCFRunLoopEntry | kCFRunLoopAfterWaiting,
+            kCFRunLoopAfterWaiting,
             1,
             0,
             begin_turn,
@@ -88,5 +142,324 @@ fn watching_turns() -> bool {
         }
     };
     WATCHING_TURNS.set(Some(watching));
+    if watching {
+        install_exception_hook();
+    }
     watching
+}
+
+pub(crate) fn classify_exception_reason(reason: &str) -> Option<&'static str> {
+    if reason.contains("needing another Layout Window pass")
+        || reason.contains("_postWindowNeedsLayout")
+    {
+        Some("layout_loop")
+    } else if reason.contains("needing another Update Constraints")
+        || reason.contains("_postWindowNeedsUpdateConstraints")
+    {
+        Some("constraints_loop")
+    } else if reason.contains("layoutSubtreeIfNeeded on a view which is already being laid out") {
+        Some("reentrant_layout")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn classify_view_class(name: &str) -> &'static str {
+    match name {
+        "GPUILiquidGlassView" | "GPUILiquidGlassVibrancyView" | "NSGlassEffectView" => {
+            "liquid_glass"
+        }
+        "GPUILiquidGlassGroupView"
+        | "GPUILiquidGlassGroupContainerView"
+        | "GPUILiquidGlassSlotView"
+        | "NSGlassEffectContainerView" => "glass_group",
+        "GPUIVisualEffectView" | "GPUICompositedGroupView" | "GPUICompositedContentView" => {
+            "visual_effect"
+        }
+        "GPUIBackdropBlurView"
+        | "GPUIBackdropHostView"
+        | "GPUIBlurredView"
+        | "NSVisualEffectView" => "backdrop",
+        "GPUIView" | "GPUIOverlayView" | "GPUIBeyondWindowView" => "gpui_view",
+        "GPUINativeViewContainer" => "page_container",
+        _ if name.contains("Titlebar")
+            || name.contains("ThemeFrame")
+            || name.contains("TitledFrame") =>
+        {
+            "titlebar"
+        }
+        _ if name.contains("ThemeCloseWidget")
+            || name.contains("ThemeWidget")
+            || name.contains("WindowButton") =>
+        {
+            "traffic_light"
+        }
+        _ if name.contains("RenderWidgetHostView") => "render_widget",
+        _ if name.contains("BridgedContentView") => "bridged_content",
+        _ if name.starts_with("ArdiaPiP") => "pip",
+        _ if name.starts_with("WK")
+            || name.starts_with("ArdiaWebKit")
+            || name.starts_with("ArdiaGpuiAutofill") =>
+        {
+            "webkit"
+        }
+        _ if name.starts_with("NS") || name.starts_with("_NS") => "appkit_other",
+        _ => "other",
+    }
+}
+
+fn find_dirty_view_category(check_constraints: bool) -> &'static str {
+    let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
+    if app.is_null() {
+        return "none";
+    }
+    let windows: *mut AnyObject = unsafe { msg_send![app, windows] };
+    if windows.is_null() {
+        return "none";
+    }
+    let window_count: usize = unsafe { msg_send![windows, count] };
+    for w_index in 0..window_count.min(MAX_WINDOWS_TO_SCAN) {
+        let window: *mut AnyObject = unsafe { msg_send![windows, objectAtIndex: w_index] };
+        if window.is_null() {
+            continue;
+        }
+        let content: *mut AnyObject = unsafe { msg_send![window, contentView] };
+        if content.is_null() {
+            continue;
+        }
+        let root: *mut AnyObject = unsafe {
+            let superview: *mut AnyObject = msg_send![content, superview];
+            if superview.is_null() {
+                content
+            } else {
+                superview
+            }
+        };
+        if let Some(category) = scan_subtree_for_dirty_view(root, check_constraints) {
+            return category;
+        }
+    }
+    "none"
+}
+
+fn scan_subtree_for_dirty_view(
+    root: *mut AnyObject,
+    check_constraints: bool,
+) -> Option<&'static str> {
+    let mut queue = Vec::with_capacity(64);
+    queue.push(root);
+    let mut visited = 0usize;
+    let mut index = 0usize;
+    let mut fallback = None;
+    while index < queue.len() && visited < MAX_VIEWS_PER_WINDOW {
+        let view = queue[index];
+        index += 1;
+        visited += 1;
+        if view.is_null() {
+            continue;
+        }
+        let dirty: Bool = unsafe {
+            if check_constraints {
+                msg_send![view, needsUpdateConstraints]
+            } else {
+                msg_send![view, needsLayout]
+            }
+        };
+        if dirty.as_bool() {
+            let class: &AnyClass = unsafe { msg_send![view, class] };
+            let name = class.name().to_str().unwrap_or("");
+            let category = classify_view_class(name);
+            if category != "titlebar" && category != "appkit_other" {
+                return Some(category);
+            }
+            if fallback.is_none() {
+                fallback = Some(category);
+            }
+        }
+        let subviews: *mut AnyObject = unsafe { msg_send![view, subviews] };
+        if !subviews.is_null() {
+            let count: usize = unsafe { msg_send![subviews, count] };
+            for sub_index in 0..count {
+                if queue.len() >= MAX_VIEWS_PER_WINDOW {
+                    break;
+                }
+                let sub: *mut AnyObject = unsafe { msg_send![subviews, objectAtIndex: sub_index] };
+                queue.push(sub);
+            }
+        }
+    }
+    fallback
+}
+
+pub(crate) fn note_exception_object(exception: *mut AnyObject) {
+    if exception.is_null() {
+        return;
+    }
+    let reason: Option<Retained<NSString>> = unsafe { msg_send![exception, reason] };
+    let Some(reason) = reason else {
+        return;
+    };
+    let text = reason.to_string();
+    let Some(kind) = classify_exception_reason(&text) else {
+        return;
+    };
+    let dirty = find_dirty_view_category(kind == "constraints_loop");
+    let turn = TURN.load(Ordering::Acquire);
+    LEDGER.with(|ledger| {
+        if let Ok(mut ledger) = ledger.try_borrow_mut() {
+            ledger.note_exception(turn, kind, dirty);
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+enum NextReport {
+    Own(Imp),
+    Superclass(&'static AnyClass),
+}
+
+fn install_exception_hook() {
+    let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
+    if app.is_null() {
+        return;
+    }
+    let class: &'static AnyClass = unsafe { msg_send![app, class] };
+    let key = class as *const AnyClass as usize;
+    let mut hooked = HOOKED_APP_CLASSES.lock();
+    let hooked = hooked.get_or_insert_with(HashSet::new);
+    if hooked.contains(&key) {
+        return;
+    }
+    let selector = sel!(reportException:);
+    let Some(method) = class.instance_method(selector) else {
+        return;
+    };
+    let superclass = class.superclass();
+    let inherited = superclass
+        .and_then(|superclass| superclass.instance_method(selector))
+        .is_some_and(|above| ptr::eq(above, method));
+    let next = if inherited {
+        let Some(superclass) = superclass else {
+            return;
+        };
+        NextReport::Superclass(superclass)
+    } else {
+        NextReport::Own(method.implementation())
+    };
+    let block = RcBlock::new(move |this: *mut AnyObject, exception: *mut AnyObject| {
+        note_exception_object(exception);
+        let Some(this) = (unsafe { this.as_ref() }) else {
+            return;
+        };
+        match next {
+            NextReport::Own(original) => unsafe {
+                mem::transmute::<Imp, ReportException>(original)(this, selector, exception);
+            },
+            NextReport::Superclass(superclass) => unsafe {
+                let _: () = msg_send![super(this, superclass), reportException: exception];
+            },
+        }
+    });
+    let ours = unsafe { ffi::imp_implementationWithBlock(RcBlock::as_ptr(&block).cast()) };
+    if inherited {
+        let types = unsafe { ffi::method_getTypeEncoding(method) };
+        let class_mut = class as *const AnyClass as *mut AnyClass;
+        if !unsafe { ffi::class_addMethod(class_mut, selector, ours, types) }.as_bool() {
+            return;
+        }
+    } else {
+        unsafe { method.set_implementation(ours) };
+    }
+    hooked.insert(key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_appkit_layout_loop_exception_reasons() {
+        assert_eq!(
+            classify_exception_reason(
+                "The window has been marked as needing another Layout Window pass, but it has already had more Layout Window passes than there are views in the window."
+            ),
+            Some("layout_loop")
+        );
+        assert_eq!(
+            classify_exception_reason(
+                "The window has been marked as needing another Update Constraints in Window pass"
+            ),
+            Some("constraints_loop")
+        );
+        assert_eq!(
+            classify_exception_reason(
+                "It's not legal to call -layoutSubtreeIfNeeded on a view which is already being laid out."
+            ),
+            Some("reentrant_layout")
+        );
+        assert_eq!(classify_exception_reason("index 3 beyond bounds"), None);
+    }
+
+    #[test]
+    fn classifies_view_classes_into_fixed_privacy_safe_categories() {
+        assert_eq!(classify_view_class("GPUILiquidGlassView"), "liquid_glass");
+        assert_eq!(classify_view_class("NSGlassEffectView"), "liquid_glass");
+        assert_eq!(
+            classify_view_class("GPUILiquidGlassSlotView"),
+            "glass_group"
+        );
+        assert_eq!(
+            classify_view_class("NSGlassEffectContainerView"),
+            "glass_group"
+        );
+        assert_eq!(classify_view_class("GPUIVisualEffectView"), "visual_effect");
+        assert_eq!(classify_view_class("GPUIBackdropBlurView"), "backdrop");
+        assert_eq!(classify_view_class("GPUIView"), "gpui_view");
+        assert_eq!(classify_view_class("NSTitlebarContainerView"), "titlebar");
+        assert_eq!(
+            classify_view_class("NativeWidgetMacNSWindowTitledFrame"),
+            "titlebar"
+        );
+        assert_eq!(classify_view_class("_NSThemeCloseWidget"), "traffic_light");
+        assert_eq!(
+            classify_view_class("GPUINativeViewContainer"),
+            "page_container"
+        );
+        assert_eq!(
+            classify_view_class("RenderWidgetHostViewCocoa"),
+            "render_widget"
+        );
+        assert_eq!(classify_view_class("BridgedContentView"), "bridged_content");
+        assert_eq!(classify_view_class("ArdiaPiPHandle"), "pip");
+        assert_eq!(classify_view_class("WKWebView"), "webkit");
+        assert_eq!(classify_view_class("NSView"), "appkit_other");
+        assert_eq!(classify_view_class("SomeCustomClass"), "other");
+    }
+
+    #[test]
+    fn note_exception_object_records_layout_loop_breadcrumb_in_crash_note() {
+        let _guard = crash_note::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crash_note::clear();
+
+        let name = NSString::from_str("NSGenericException");
+        let reason = NSString::from_str(
+            "The window has been marked as needing another Layout Window pass, but it has already had more Layout Window passes than there are views in the window.",
+        );
+        let exception: Retained<AnyObject> = unsafe {
+            msg_send![
+                class!(NSException),
+                exceptionWithName: &*name,
+                reason: &*reason,
+                userInfo: ptr::null::<AnyObject>()
+            ]
+        };
+        note_exception_object(Retained::as_ptr(&exception).cast_mut());
+        let note = crash_note::published().expect("layout exception publishes crash note");
+        assert!(note.starts_with("ardia-layout-writes "), "{note}");
+        assert!(note.contains(" exc=layout_loop "), "{note}");
+        assert!(note.contains(" dirty="), "{note}");
+        crash_note::clear();
+    }
 }
