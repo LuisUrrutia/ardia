@@ -162,10 +162,24 @@ fn a_page_that_came_back_with_a_new_view_takes_focus_on_that_view(cx: &mut TestA
     );
 }
 
+fn frames_on_the_test_clock(browser: &Browser, cx: &mut TestAppContext, frames: usize) {
+    for _ in 0..frames {
+        cx.executor().advance_clock(FRAME);
+        cx.update_window(browser.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
 fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(cx: &mut TestAppContext) {
-    let (browser, tabs) = opened(cx, 4);
-    let tab = tabs[1].clone();
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://focus0.test/page");
+    browser.new_tab(cx, "https://focus1.test/page");
+    browser.redraw(cx);
+    browser.settle_rows(cx);
     browser.act(cx, Action::ActivateTab { tab: tab.clone() });
     assert!(waits(&browser, cx));
     browser
@@ -183,7 +197,7 @@ fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(cx: &m
         None,
     );
     let retry_frames = (PAGE_FOCUS_RETRY.as_micros() / FRAME.as_micros()) as usize + 3;
-    frames_as_the_platform_asks(&browser, cx, retry_frames);
+    frames_on_the_test_clock(&browser, cx, retry_frames);
     assert!(
         !page_holds_focus(&browser, cx, &tab),
         "the close prompt keeps the keys while the page's view becomes ready"
@@ -195,7 +209,7 @@ fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(cx: &m
             view.handle(crate::msg::Msg::ConfirmClose(false), window, cx)
         })
         .expect("the window is open");
-    frames_as_the_platform_asks(&browser, cx, retry_frames);
+    frames_on_the_test_clock(&browser, cx, retry_frames);
     assert!(
         page_holds_focus(&browser, cx, &tab),
         "keeping the window hands the keys to the page that became ready under the prompt"
