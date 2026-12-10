@@ -472,6 +472,36 @@ class HeliumTests(unittest.TestCase):
         self.assertIn('helium/linux/change-chromium-branding.patch', skips)
         self.assertIn('helium/macos/change-keychain-name.patch', helium.platform_skips('mac'))
 
+    def test_each_platform_takes_only_its_own_platform_patches_from_the_shared_series(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            hc, linux, macos = root / 'hc', root / 'linux', root / 'macos'
+            (hc / 'patches').mkdir(parents=True)
+            (macos / 'patches').mkdir(parents=True)
+            linux.mkdir()
+            (hc / 'patches/series').write_text('\n'.join((
+                'helium/core/shared.patch', 'ungoogled-chromium/macos/fix-disabling-safebrowsing.patch',
+                'ungoogled-chromium/windows/windows-fix-command-ids.patch', '# helium/linux/commented.patch', '',
+                'helium/macos/clean-main-menu.patch', 'helium/linux/use-default-theme.patch',
+                'helium/windows/change-branding.patch', 'helium/ui/macosx-not-a-platform.patch')) + '\n')
+            (macos / 'patches/series').write_text('helium/macos/updater/sparkle-sources.patch\n')
+            def names(platform, hm, platform_repo):
+                ctx = argparse.Namespace(hc=hc, hm=hm, platform=platform, platform_repo=platform_repo)
+                return [(tag, name) for tag, name, _ in helium.helium_patches(ctx)]
+            self.assertEqual(names('mac', macos, 'helium-macos'), [
+                ('helium-chromium', 'helium/core/shared.patch'),
+                ('helium-chromium', 'ungoogled-chromium/macos/fix-disabling-safebrowsing.patch'),
+                ('helium-chromium', 'helium/macos/clean-main-menu.patch'),
+                ('helium-chromium', 'helium/ui/macosx-not-a-platform.patch'),
+                ('helium-macos', 'helium/macos/updater/sparkle-sources.patch')])
+            self.assertEqual(names('linux', linux, 'helium-linux'), [
+                ('helium-chromium', 'helium/core/shared.patch'),
+                ('helium-chromium', 'helium/linux/use-default-theme.patch'),
+                ('helium-chromium', 'helium/ui/macosx-not-a-platform.patch')])
+            self.assertEqual([name for _, name, _ in helium.platform_series(((hc, 'helium-chromium'),), 'windows')], [
+                'helium/core/shared.patch', 'ungoogled-chromium/windows/windows-fix-command-ids.patch',
+                'helium/windows/change-branding.patch', 'helium/ui/macosx-not-a-platform.patch'])
+
     def test_linux_icon_generation_never_calls_sips(self):
         with mock.patch.object(helium.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name if name in ('sips', 'magick') else None), mock.patch.object(helium.subprocess, 'run', return_value=argparse.Namespace(returncode=0)) as run:
             helium.resize_icon(pathlib.Path('input.png'), pathlib.Path('output.png'), 48, 'linux')

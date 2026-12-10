@@ -8,9 +8,12 @@ entirely: no stage fetches them, and the hunks of Helium's patches that edit the
   pins           the Helium checkouts are at the pinned commits, unmodified, made for this Chromium; deps.ini
                  downloads nothing Ardia doesn't omit
   guard          every skipped patch is still in Helium's series, and no applied patch's added lines touch what a
-                 skip protects (Safe Storage, passwords, Sparkle, the product dir, mDNS) beyond the reviewed allowlist
-  patches        helium-chromium's series, then helium-macos's, minus SKIP and minus the omitted downloads' files;
-                 patch -p1 -l -N with no fuzz (Helium allows 2; a patch that needs it fails here instead)
+                 skip protects (Safe Storage, passwords, Sparkle, the product dir, mDNS, Widevine's consent gate)
+                 beyond the reviewed allowlist
+  patches        helium-chromium's series, then helium-macos's, minus SKIP, minus the other platforms' patches
+                 (a macos, linux or windows directory in the name; helium-chromium carries every platform's since
+                 0.23) and minus the omitted downloads' files; patch -p1 -l -N with no fuzz (Helium allows 2; a
+                 patch that needs it fails here instead)
   fixups         saving passwords, addresses and cards on by default
   domsub         Helium's domain substitution, minus domsub-keep-store.txt (the Web Store and extension updates)
   namesub        Helium's name_substitution.py --sub and i18n_apply.py
@@ -55,6 +58,7 @@ SKIP = {
     'helium/macos/change-product-dir-name.patch': 'moves the fallback product dir to net.imput.helium',
     'helium/macos/updater/sparkle-glue.patch': 'Sparkle inside the framework; the app has its own updater',
     'helium/macos/updater/sparkle2-integration.patch': 'Sparkle inside the framework',
+    'helium/macos/updater/sparkle-sources.patch': 'Sparkle\'s own sources, which Ardia never downloads',
     'helium/ui/crash-dialog.patch': 'a startup infobar asking to upload crashes to crash.helium.computer',
     'helium/core/use-system-python3.patch': 'Helium\'s build setup: .gn script_executable (reruns every action)',
     'helium/core/rbe-nativelink-config.patch': 'Helium\'s remote build setup',
@@ -67,7 +71,6 @@ SKIP = {
     'helium/core/pins/hibernate-on-close.patch': 'Helium\'s shared pinned tabs: closing a pin hibernates it',
     'helium/core/pins/pinned-url.patch': 'Helium\'s shared pinned tabs: a pin returns to the URL it was pinned at',
     'helium/core/pins/open-links-outside.patch': 'Helium\'s shared pinned tabs: other sites open from a pin in new tabs',
-    'helium/core/pins/migrate-legacy-pins.patch': 'Helium\'s shared pinned tabs: per-window pins merged into one set',
     'helium/core/pins/persistent-pins-pref.patch': 'Helium\'s shared pinned tabs: a pref and Settings toggle for them',
     'helium/ui/pins-ui.patch': 'Helium\'s tab strip UI for its shared pins; Ardia draws its own sidebar',
     'helium/ui/drag-to-pin.patch':
@@ -76,6 +79,12 @@ SKIP = {
         'clears data when the last Browser closes, including when Ardia unloads an idle profile',
     'helium/settings/clear-data-on-exit-settings.patch':
         'exposes controls for the unsupported clear-data-on-exit behavior',
+    'helium/core/drm-consent.patch':
+        'hides Widevine from every page until a consent pref and a site permission allow it; Ardia keeps its own '
+        'Widevine flow',
+    'helium/settings/drm-settings.patch': 'Settings controls for the skipped drm-consent',
+    'helium/ui/drm-page-info.patch': 'the page info row for the skipped drm-consent',
+    'helium/ui/drm-permission-prompt.patch': 'the permission prompt for the skipped drm-consent',
 }
 
 LINUX_SKIP = {
@@ -96,6 +105,7 @@ GUARD_MARKERS = [
     ('sparkle', True), ('feedURL', False),
     ('chrome_paths_mac.mm', False), ('net.imput.helium', False),
     ('dns_sd_', False), ('service_discovery', False), ('enable_mdns', False),
+    ('WidevineConsent', False), ('IsWidevineAllowed', False), ('RequestWidevineAccess', False),
 ]
 
 GUARD_ALLOWED = {
@@ -133,17 +143,33 @@ def pins():
     return config
 
 
+HELIUM_PLATFORMS = ('macos', 'linux', 'windows')
+
+
 def series(repo):
-    for line in (repo / 'patches/series').read_text().splitlines():
+    path = repo / 'patches/series'
+    if not path.is_file():
+        return
+    for line in path.read_text().splitlines():
         line = line.strip()
         if line and not line.startswith('#'):
             yield line
 
 
-def helium_patches(ctx):
-    for repo, tag in ((ctx.hc, 'helium-chromium'), (ctx.hm, ctx.platform_repo)):
+def for_platform(name, helium_platform):
+    return all(part == helium_platform or part not in HELIUM_PLATFORMS for part in name.split('/')[:-1])
+
+
+def platform_series(repos, helium_platform):
+    for repo, tag in repos:
         for name in series(repo):
-            yield tag, name, repo / 'patches' / name
+            if for_platform(name, helium_platform):
+                yield tag, name, repo / 'patches' / name
+
+
+def helium_patches(ctx):
+    return platform_series(((ctx.hc, 'helium-chromium'), (ctx.hm, ctx.platform_repo)),
+                           'macos' if ctx.platform == 'mac' else 'linux')
 
 
 HELIUM_BUILD_INPUTS = ('patches', 'chromium_version.txt', 'version.txt', 'revision.txt', 'deps.ini', 'downloads.ini', 'flags.gn', 'domain_substitution.list', 'domain_regex.list', 'pruning.list', 'resources', 'i18n', 'utils')

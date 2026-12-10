@@ -38,6 +38,7 @@ WINDOWS_SKIP = {
     'helium/windows/updater/winsparkle-drop-3rdparty-deps.patch': 'WinSparkle; the app has its own updater',
     'helium/windows/updater/winsparkle-api-extensions.patch': 'WinSparkle; the app has its own updater',
     'helium/windows/updater/winsparkle-headless-ui.patch': 'WinSparkle; the app has its own updater',
+    'helium/windows/updater/winsparkle-no-autolink.patch': 'WinSparkle; the app has its own updater',
     'helium/windows/updater/glue.patch': 'WinSparkle; the app has its own updater',
     'helium/windows/updater/build-wiring.patch': 'WinSparkle; the app has its own updater',
     'helium/windows/updater/register.patch': 'WinSparkle; the app has its own updater',
@@ -72,9 +73,7 @@ def windows_pins():
 
 
 def windows_helium_patches(ctx):
-    for repo, tag in ((ctx.hc, 'helium-chromium'), (ctx.hm, 'helium-windows')):
-        for name in mac.series(repo):
-            yield tag, name, repo / 'patches' / name
+    return mac.platform_series(((ctx.hc, 'helium-chromium'), (ctx.hm, 'helium-windows')), 'windows')
 
 
 def stage_pins_windows(ctx):
