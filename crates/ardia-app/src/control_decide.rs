@@ -376,7 +376,16 @@ struct Desk {
 
 static DESK: PerScope<Desk> = PerScope::new();
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_DESK_LOCK: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+}
+
 fn with_desk<R>(run: impl FnOnce(&mut Desk) -> R) -> R {
+    #[cfg(test)]
+    if let Some(reached) = BEFORE_DESK_LOCK.take() {
+        reached.send(()).expect("desk lock waiter is listening");
+    }
     DESK.with(run)
 }
 
@@ -1792,12 +1801,14 @@ mod tests {
             );
         });
         let (held, holding) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel();
+        let (before_lock, lock_reached) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             scope.run(|| {
                 with_desk(|_| {
                     held.send(()).expect("holder ready");
-                    released.recv().expect("release holder");
+                    lock_reached
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("answer reached the desk lock");
                     clock.set(move || due);
                 });
             });
@@ -1805,13 +1816,13 @@ mod tests {
         holding.recv().expect("the desk is held");
         let answered = std::thread::spawn(move || {
             scope.run(|| {
+                BEFORE_DESK_LOCK.set(Some(before_lock));
                 answer(
                     connection,
                     &json!({"decide": "late-1", "answer": {"url": "https://x.test/"}}),
                 )
             })
         });
-        release.send(()).expect("desk released");
         holder.join().expect("holder");
         let answered = answered.join().expect("answer");
         with_desk(|desk| desk.responders.remove(&connection));
