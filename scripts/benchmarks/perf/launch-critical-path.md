@@ -408,8 +408,10 @@ How to read a slow launch once these ship (nightly first, since stable builds ca
 prewarm); when `startup_ms - main_ms`, `chromium_ms - startup_ms` or `engine_ms - chromium_ms` holds the 5 to 10 s, that
 stretch is the one to optimise. A high `load_1m` with `launched_hidden` true points at a Mac still busy logging in. In a
 lab release build run hidden, `main_ms` should be a few tens of ms and `engine_ms` ~150 ms, as in the table above.
-`premain_ms` with a large `premain_offcpu_ms` on a `cold` launch means a library loaded before `main()` (#8222: the
-248 MB Chromium Framework through `-weak_library`). Two checks stop that shipping: `scripts/release/gpui-premain-dylibs.mjs`
+`premain_ms` with a large `premain_offcpu_ms` on a `cold` launch is the OS paging in and signature-checking the
+executable and what it loads before `main()`. On mini2 (#8222, a 155 MB dev-profile executable) a first launch from a
+new path took 1.7 to 2.1 s, nearly all off-CPU, with or without `-weak_library` Chromium Framework; that load added
+about 10 ms of CPU warm. Two checks stop that shipping: `scripts/release/gpui-premain-dylibs.mjs`
 (run by `build-gpui-macos.sh` and `launch-check.sh`) refuses an executable that makes dyld load anything outside the OS
 before `main()`, and the quick nightly gate judges `launch → before main()`, acmark's process start → libraries loaded
 (`native-bench --fresh-copy` measures it cold).

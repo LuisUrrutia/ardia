@@ -8,9 +8,9 @@ const USAGE = `usage: scripts/release/gpui-premain-dylibs.mjs <Ardia.app | Mach-
 
 Fails when the app's executable makes dyld load a library from outside the OS before main(): every
 LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB and LC_LAZY_LOAD_DYLIB of every
-architecture (otool -l) must name /usr/lib/ or /System/Library/, or match PREMAIN_ALLOWED. A large framework
-loaded there is mapped and signature-checked before Ardia's first line runs: 1.9 to 3.1 s on a cold launch
-for the 248 MB Chromium Framework (#8222). An allowed entry the executable no longer loads is printed as a
+architecture (otool -l) must name /usr/lib/ or /System/Library/, or match PREMAIN_ALLOWED. A library loaded
+there is mapped, bound and signature-checked before Ardia's first line runs, on every launch (#8222). An
+allowed entry the executable no longer loads is printed as a
 note, never a failure, so dropping one passes and its entry can go in the same or a later change.
 Exit: 0 pass, 1 a library outside the OS loads before main(), 2 otool couldn't read it, 64 usage.`;
 
