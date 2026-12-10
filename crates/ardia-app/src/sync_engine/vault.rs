@@ -834,7 +834,7 @@ impl Vault {
         known: &HashSet<String>,
     ) -> Result<Listing, TransportError> {
         let scope_tag = self.keys.scope_tag(scope);
-        let (fetched, present) = relay
+        let crate::sync_engine::relay::PullResult { fetched, present } = relay
             .pull_scope(&scope_tag, known)
             .map_err(TransportError::from)?;
         let mut listing = Listing {

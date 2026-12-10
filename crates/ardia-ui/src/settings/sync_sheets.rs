@@ -2009,28 +2009,18 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 primary,
             ],
         )];
-        if crate::sync_api::relay_offered() || crate::sync_api::google_drive_offered() {
+        if crate::sync_api::google_drive_offered() {
             let choosing = view.sync.choosing_google_drive;
-            let mut buttons = vec![button(
-                view,
-                "sync-choose-folder",
-                "Choose Folder…",
-                ButtonKind::Plain,
-                choosing,
-                cmd("chooseFolder"),
-            )];
-            if crate::sync_api::relay_offered() {
-                buttons.push(button(
+            let buttons = vec![
+                button(
                     view,
-                    "sync-choose-relay",
-                    "Use Ardia Relay",
+                    "sync-choose-folder",
+                    "Choose Folder…",
                     ButtonKind::Plain,
-                    choosing || busy,
-                    cmd("chooseRelay"),
-                ));
-            }
-            if crate::sync_api::google_drive_offered() {
-                buttons.push(button(
+                    choosing,
+                    cmd("chooseFolder"),
+                ),
+                button(
                     view,
                     "sync-choose-drive",
                     if choosing {
@@ -2041,8 +2031,8 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                     ButtonKind::Plain,
                     choosing || busy,
                     cmd("chooseGoogleDrive"),
-                ));
-            }
+                ),
+            ];
             rows.push(row(
                 &p,
                 None,

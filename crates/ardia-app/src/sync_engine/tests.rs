@@ -1360,3 +1360,67 @@ fn a_legacy_icloud_folder_counts_as_chosen_only_when_it_holds_sync_data() {
         assert!(populated.has_sync_data, "{name}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn relay_two_devices_sync_instantly_over_live_relay() {
+    let Ok(url) = std::env::var("ARDIA_TEST_RELAY_URL") else {
+        return;
+    };
+    let loc = ardia_ui::sync_api::relay_location(&url);
+    let a = mac("MacBook Pro");
+    let b = mac("Linux Workstation");
+
+    a.engine.turn_on(&loc).expect("turn_on on live relay");
+    a.store
+        .dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("appearance", "dark"),
+            from_sync: false,
+        })
+        .unwrap();
+    let _tab = add_tab(&a, "https://ardia.dev/relay-live-e2e");
+    a.cycles(2);
+
+    b.engine
+        .enter_phrase(&loc, &a.words())
+        .expect("enter_phrase on live relay");
+    b.cycles(2);
+    a.cycles(1);
+    b.cycles(1);
+
+    assert_eq!(
+        b.store.snapshot().settings.appearance,
+        ardia_state::settings::Appearance::Dark,
+        "Device B must receive initial synced settings from Device A over live relay"
+    );
+
+    b.engine.start_loop();
+    thread::sleep(Duration::from_millis(350));
+
+    let started = Instant::now();
+    a.store
+        .dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("appearance", "light"),
+            from_sync: false,
+        })
+        .unwrap();
+    a.cycles(1);
+
+    wait_until(
+        || b.store.snapshot().settings.appearance == ardia_state::settings::Appearance::Light,
+        "Device B must wake from live WebSocket and apply appearance=light without manual cycle",
+    );
+    let elapsed_ms = started.elapsed().as_millis();
+    eprintln!(
+        "LIVE_RELAY_SYNC_ENGINE_E2E_OK: Device A -> Relay WS -> Device B applied in {elapsed_ms} ms"
+    );
+    assert!(
+        elapsed_ms < 5_000,
+        "live relay sync should apply in under 5s, took {elapsed_ms}ms"
+    );
+
+    let b_id = b.dev_id();
+    assert!(a.engine.remove_device(&b_id), "revoke Device B on relay");
+    b.engine.stop(false);
+    a.engine.stop(false);
+}

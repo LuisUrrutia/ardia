@@ -28,7 +28,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const DEVICE_KEY_PREFIX: &str = "relay-ed25519-";
 
 static HTTP: LazyLock<Option<(tokio::runtime::Runtime, reqwest::Client)>> = LazyLock::new(|| {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .ok()?;
@@ -39,6 +40,11 @@ static HTTP: LazyLock<Option<(tokio::runtime::Runtime, reqwest::Client)>> = Lazy
         .ok()?;
     Some((runtime, client))
 });
+
+pub struct PullResult {
+    pub fetched: Vec<(String, Vec<u8>)>,
+    pub present: Vec<String>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayError {
@@ -413,7 +419,7 @@ impl Relay {
         &self,
         scope_tag: &str,
         known_ids: &std::collections::HashSet<String>,
-    ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), RelayError> {
+    ) -> Result<PullResult, RelayError> {
         let mut since = 0i64;
         let mut epoch = self.state.lock().log_epoch;
         let mut fetched: Vec<(String, Vec<u8>)> = Vec::new();
@@ -494,7 +500,7 @@ impl Relay {
                 break;
             }
         }
-        Ok((fetched, present))
+        Ok(PullResult { fetched, present })
     }
 
     pub fn get_blob(&self, scope_tag: &str, file_id: &str) -> Result<Vec<u8>, RelayError> {
@@ -583,100 +589,48 @@ impl Relay {
 
     pub fn spawn_stream(self: &Arc<Self>, on_wake: Arc<dyn Fn() + Send + Sync>) -> StreamGuard {
         let stop = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let Some((runtime, _)) = HTTP.as_ref() else {
+            return StreamGuard { stop, notify };
+        };
         let stop_bg = Arc::clone(&stop);
+        let notify_bg = Arc::clone(&notify);
         let relay = Arc::clone(self);
         let session_id = uuid::Uuid::new_v4().to_string();
-        std::thread::Builder::new()
-            .name("ardia-sync-relay-ws".into())
-            .spawn(move || {
-                let mut backoff_ms = 500u64;
-                while !stop_bg.load(Ordering::Acquire) {
-                    let base = relay.base_url();
-                    let path = format!("/v1/chains/{}/stream", relay.chain_tag);
-                    let query = format!("session_id={session_id}&replace=true");
-                    match connect_ws(&relay, &base, &path, &query) {
-                        Ok(mut ws) => {
-                            backoff_ms = 500;
-                            let mut last_ping = Instant::now();
-                            while !stop_bg.load(Ordering::Acquire) {
-                                match ws.read() {
-                                    Ok(Message::Text(text)) => {
-                                        if let Ok(event) =
-                                            serde_json::from_str::<StreamEvent>(text.as_str())
-                                        {
-                                            match event {
-                                                StreamEvent::Op {
-                                                    scope_tag,
-                                                    file_id,
-                                                    inline_b64,
-                                                    ..
-                                                } => {
-                                                    if let Some(b64) = inline_b64
-                                                        && let Ok(bytes) = STANDARD.decode(&b64)
-                                                    {
-                                                        let mut st = relay.state.lock();
-                                                        if st.inline_cache.len() < 128 {
-                                                            st.inline_cache.insert(
-                                                                (scope_tag, file_id),
-                                                                bytes,
-                                                            );
-                                                        }
-                                                    }
-                                                    on_wake();
-                                                }
-                                                StreamEvent::Compacted { .. }
-                                                | StreamEvent::KeyRotated { .. } => {
-                                                    on_wake();
-                                                }
-                                                StreamEvent::Revoked => {
-                                                    on_wake();
-                                                    return;
-                                                }
-                                                StreamEvent::Goaway { jitter_ms } => {
-                                                    sleep_interruptible(
-                                                        &stop_bg,
-                                                        Duration::from_millis(jitter_ms.min(5_000)),
-                                                    );
-                                                    break;
-                                                }
-                                                StreamEvent::Hello { .. }
-                                                | StreamEvent::Pong { .. } => {}
-                                            }
-                                        }
-                                    }
-                                    Ok(Message::Ping(p)) => {
-                                        let _ = ws.send(Message::Pong(p));
-                                    }
-                                    Ok(Message::Close(_)) => break,
-                                    Ok(_) => {}
-                                    Err(tungstenite::Error::Io(ref err))
-                                        if err.kind() == std::io::ErrorKind::WouldBlock
-                                            || err.kind() == std::io::ErrorKind::TimedOut =>
-                                    {
-                                        if last_ping.elapsed() >= Duration::from_secs(25) {
-                                            last_ping = Instant::now();
-                                            if ws
-                                                .send(Message::Text("{\"type\":\"ping\"}".into()))
-                                                .is_err()
-                                            {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                            let _ = ws.close(None);
-                        }
-                        Err(_) => {
-                            sleep_interruptible(&stop_bg, Duration::from_millis(backoff_ms));
-                            backoff_ms = (backoff_ms * 2).min(15_000);
-                        }
+        runtime.spawn(async move {
+            let mut backoff_ms = 500u64;
+            while !stop_bg.load(Ordering::Acquire) {
+                let relay_step = Arc::clone(&relay);
+                let stop_step = Arc::clone(&stop_bg);
+                let wake_step = Arc::clone(&on_wake);
+                let session_step = session_id.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    run_ws_session(&relay_step, &stop_step, &wake_step, &session_step)
+                })
+                .await;
+                match outcome {
+                    Ok(WsOutcome::Revoked) => return,
+                    Ok(WsOutcome::Goaway(jitter_ms)) => {
+                        backoff_ms = 500;
+                        wait_or_stop(
+                            &notify_bg,
+                            &stop_bg,
+                            Duration::from_millis(jitter_ms.min(5_000)),
+                        )
+                        .await;
+                    }
+                    Ok(WsOutcome::ClosedAfterConnect) => {
+                        backoff_ms = 500;
+                        wait_or_stop(&notify_bg, &stop_bg, Duration::from_millis(250)).await;
+                    }
+                    Ok(WsOutcome::ConnectFailed) | Err(_) => {
+                        wait_or_stop(&notify_bg, &stop_bg, Duration::from_millis(backoff_ms)).await;
+                        backoff_ms = (backoff_ms * 2).min(15_000);
                     }
                 }
-            })
-            .ok();
-        StreamGuard { stop }
+            }
+        });
+        StreamGuard { stop, notify }
     }
 
     fn sign(
@@ -761,12 +715,104 @@ impl Relay {
 
 pub struct StreamGuard {
     stop: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.notify.notify_waiters();
     }
+}
+
+enum WsOutcome {
+    Revoked,
+    Goaway(u64),
+    ClosedAfterConnect,
+    ConnectFailed,
+}
+
+async fn wait_or_stop(notify: &tokio::sync::Notify, stop: &AtomicBool, duration: Duration) {
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = tokio::time::timeout(duration, notify.notified()).await;
+}
+
+fn run_ws_session(
+    relay: &Relay,
+    stop: &AtomicBool,
+    on_wake: &Arc<dyn Fn() + Send + Sync>,
+    session_id: &str,
+) -> WsOutcome {
+    let base = relay.base_url();
+    let path = format!("/v1/chains/{}/stream", relay.chain_tag);
+    let query = format!("session_id={session_id}&replace=true");
+    let Ok(mut ws) = connect_ws(relay, &base, &path, &query) else {
+        return WsOutcome::ConnectFailed;
+    };
+    let mut last_ping = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                if let Ok(event) = serde_json::from_str::<StreamEvent>(text.as_str()) {
+                    match event {
+                        StreamEvent::Op {
+                            scope_tag,
+                            file_id,
+                            inline_b64,
+                            ..
+                        } => {
+                            if let Some(b64) = inline_b64
+                                && let Ok(bytes) = STANDARD.decode(&b64)
+                            {
+                                let mut st = relay.state.lock();
+                                if st.inline_cache.len() < 128 {
+                                    st.inline_cache.insert((scope_tag, file_id), bytes);
+                                }
+                            }
+                            on_wake();
+                        }
+                        StreamEvent::Compacted { .. } | StreamEvent::KeyRotated { .. } => {
+                            on_wake();
+                        }
+                        StreamEvent::Revoked => {
+                            on_wake();
+                            let _ = ws.close(None);
+                            return WsOutcome::Revoked;
+                        }
+                        StreamEvent::Goaway { jitter_ms } => {
+                            let _ = ws.close(None);
+                            return WsOutcome::Goaway(jitter_ms);
+                        }
+                        StreamEvent::Hello { .. } | StreamEvent::Pong { .. } => {}
+                    }
+                }
+            }
+            Ok(Message::Ping(p)) => {
+                let _ = ws.send(Message::Pong(p));
+            }
+            Ok(Message::Close(_)) => break,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(ref err))
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                if last_ping.elapsed() >= Duration::from_secs(25) {
+                    last_ping = Instant::now();
+                    if ws
+                        .send(Message::Text("{\"type\":\"ping\"}".into()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = ws.close(None);
+    WsOutcome::ClosedAfterConnect
 }
 
 struct RawResponse {
@@ -862,13 +908,6 @@ fn connect_ws(
     );
     let (ws, _) = tungstenite::client(req, stream).map_err(|_| RelayError::Unavailable)?;
     Ok(ws)
-}
-
-fn sleep_interruptible(stop: &AtomicBool, duration: Duration) {
-    let deadline = Instant::now() + duration;
-    while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 fn classify_error(status: StatusCode, body: &[u8], retry_after: &Option<u64>) -> RelayError {

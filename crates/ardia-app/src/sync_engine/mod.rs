@@ -531,6 +531,20 @@ impl SyncEngine {
 
     pub fn folder_info(&self, path: Option<&str>) -> FolderInfo {
         let default = self.default_folder().unwrap_or_default();
+        if path.is_none() && keys::uses_keychain(&self.data_dir, self.scratch) {
+            let location =
+                ardia_ui::sync_api::relay_location(ardia_ui::sync_api::DEFAULT_RELAY_URL);
+            return FolderInfo {
+                path: location,
+                default_path: default.to_string_lossy().into_owned(),
+                icloud_available: self.icloud_available(),
+                in_icloud: false,
+                exists: true,
+                writable: true,
+                has_sync_data: false,
+                drive_cleanup_pending: false,
+            };
+        }
         if let Some((location, url)) = path.and_then(|path| relay_url(path).map(|url| (path, url)))
         {
             let reachable = relay::Relay::probe_health(url);
@@ -2319,6 +2333,14 @@ impl SyncEngine {
     }
 
     pub fn turn_on(&self, folder: &str) -> Result<(), TurnOnError> {
+        let default_relay;
+        let folder = if folder.is_empty() && keys::uses_keychain(&self.data_dir, self.scratch) {
+            default_relay =
+                ardia_ui::sync_api::relay_location(ardia_ui::sync_api::DEFAULT_RELAY_URL);
+            default_relay.as_str()
+        } else {
+            folder
+        };
         let is_relay = relay_url(folder).is_some();
         if cfg!(windows) && !is_relay {
             return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));

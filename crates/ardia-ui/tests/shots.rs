@@ -1082,6 +1082,14 @@ mod mac {
             );
             cx.update(bind_global_keybindings);
             let host = MockUiHost::fresh();
+            host.queue_sync_answer(ardia_ui::sync_api::SyncAnswer::Folder(Some(
+                ardia_ui::sync_api::FolderInfo {
+                    path: ardia_ui::sync_api::relay_location(ardia_ui::sync_api::DEFAULT_RELAY_URL),
+                    exists: true,
+                    writable: true,
+                    ..ardia_ui::sync_api::FolderInfo::default()
+                },
+            )));
             host.open_window(WindowKind::Main, Some("https://example.com/docs/start"))
                 .expect("a window");
             host.dispatch(Action::UpdateSettings {
