@@ -46,13 +46,6 @@ if [ -z "$previous" ]; then
   previous="${previous#v}"
   [ -n "$previous" ] || { echo "nightly-gate: no published nightly other than $version to compare with" >&2; exit 10; }
 fi
-control_dmg="$local_dir/control/Ardia-$previous.dmg"
-if [ ! -s "$control_dmg" ]; then
-  mkdir -p "$local_dir/control"
-  gh release download "v$previous" -R ardia-browser/ardia -p "Ardia-$previous.dmg" -D "$local_dir/control" --clobber ||
-    { echo "nightly-gate: couldn't download v$previous's DMG" >&2; exit 10; }
-fi
-[ -s "$control_dmg" ] || { echo "nightly-gate: no control DMG for $previous" >&2; exit 10; }
 prev_id="${previous//[^A-Za-z0-9._-]/_}"
 key="$(printf '%s:%s:%s' "$version" "$dmg_sha" "$prev_id" | shasum -a 256 | cut -c1-6)"
 base="ardia-scratch/ng/$key"
@@ -102,6 +95,17 @@ EOF
   esac
 fi
 if [ -z "$attempt" ]; then
+  control_dmg="$local_dir/control/Ardia-$previous.dmg"
+  if [ ! -s "$control_dmg" ]; then
+    mkdir -p "$local_dir/control"
+    control_part="$control_dmg.part.$$"
+    trap 'rm -f "$control_part"' EXIT
+    if ! gh release download "v$previous" -R ardia-browser/ardia -p "Ardia-$previous.dmg" -O "$control_part" --clobber || [ ! -s "$control_part" ]; then
+      echo "nightly-gate: couldn't download v$previous's DMG" >&2
+      exit 10
+    fi
+    mv -f "$control_part" "$control_dmg" || exit 10
+  fi
   attempt_rel="$base/a$(printf '%04x' $((RANDOM % 65536)))"
   attempt="$(ssh "$host" bash -s -- "$attempt_rel" <<'EOF'
 set -euo pipefail
