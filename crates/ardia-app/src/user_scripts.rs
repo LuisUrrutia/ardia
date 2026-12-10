@@ -3650,15 +3650,25 @@ mod tests {
     fn step_scripted_starts(rig: &Rig, scripts: &UserScripts) {
         let shared = &scripts.shared;
         loop {
+            let parked_ahead_of_the_clock = std::cell::Cell::new(None);
             pump_until(&rig.app, "a refused start to wait on its retry", || {
                 let inner = shared.inner.lock();
-                shared.scripted_starts.lock().is_empty()
-                    || (!inner.armed && inner.retry_at.is_some())
+                if shared.scripted_starts.lock().is_empty() {
+                    return true;
+                }
+                let parked = !inner.armed && inner.retry_at.is_some();
+                if parked {
+                    parked_ahead_of_the_clock.set(Some(
+                        !inner.stream_live && inner.retry_at > Some(shared.now()),
+                    ));
+                }
+                parked
             });
             let left = shared.scripted_starts.lock().len();
             if left == 0 {
                 return;
             }
+            assert_eq!(parked_ahead_of_the_clock.get(), Some(true));
             shared.advance_clock(shared.options.max_retry);
             pump_until(&rig.app, "the retry to start the stream again", || {
                 shared.scripted_starts.lock().len() < left
