@@ -501,6 +501,7 @@ fn a_container_pages_link_in_little_ardia_keeps_the_container() {
 
 #[test]
 fn a_waiting_link_keeps_its_container_if_the_opener_moves_to_another() {
+    let mut listed_in = Vec::new();
     for opens_in in ["littleArdia", "peek"] {
         let _scope = crate::control_scope::ControlScope::isolated();
         let f = Fixture::new("link-container");
@@ -534,9 +535,15 @@ fn a_waiting_link_keeps_its_container_if_the_opener_moves_to_another() {
         );
         let state = f.app.store().snapshot();
         let listed = &state.tabs[&f.app.state_tab(link).expect("listed tab")];
-        assert_eq!(listed.container_id, None, "{opens_in}");
+        let little = state.windows[&listed.window_id].kind == WindowKind::LittleArdia;
+        assert_eq!(
+            (little, listed.live.peek),
+            (opens_in != "peek", opens_in == "peek")
+        );
         assert_eq!(state.tabs[&opener].container_id, Some(work), "{opens_in}");
+        listed_in.push((opens_in, listed.container_id.clone()));
     }
+    assert_eq!(listed_in, [("littleArdia", None), ("peek", None)]);
 }
 
 #[cfg(test)]
