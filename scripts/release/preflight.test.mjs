@@ -169,6 +169,8 @@ test("a release whose pinned official plugin has no history entry for its tag st
   const candidate = await run({ version: "1.2.3", root: fixture({ recorded: [] }), mode: "candidate" });
   assert.deepEqual(candidate.fails, []);
   assert.match(candidate.notes.join("\n"), /has no v1\.2\.3 entry for cli/);
+  const shapeless = await run({ version: "1.2.3", root: fixture({ recorded: {} }), mode: "candidate" });
+  assert.match(shapeless.fails.join("\n"), /official-plugins-history\.json can't be read: its version must be 1 and each of its plugins a list/);
 });
 
 test("an already released nightly that is still the newest build only warns in a dry run, and stops a real release", async () => {
