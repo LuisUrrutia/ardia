@@ -4,6 +4,7 @@ use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
 use super::support::Browser;
+#[cfg(not(target_os = "windows"))]
 use crate::msg::Msg;
 use crate::popovers::context_menu::{MenuEntry, find, titles};
 use crate::popovers::menu_items::{sidebar_menu, tab_or_selection};
@@ -52,6 +53,7 @@ fn children<'a>(entries: &'a [MenuEntry], path: &[&str]) -> &'a [MenuEntry] {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn checked_titles(entries: &[MenuEntry]) -> Vec<String> {
     entries
         .iter()
