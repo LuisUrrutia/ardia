@@ -120,6 +120,7 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
         RELEASE_DIST: dist,
         ARDIA_ARCH: arch,
         PUBLISH_PACKAGES_CHECKED: "1",
+        PUBLISH_HISTORY_CHECKED: "1",
         PUBLISH_TAP: "0",
         PUBLISH_LOCK: "publish-test-lock",
         GITHUB_RUN_ID: "",
@@ -152,6 +153,14 @@ test("publish.sh --dry-run of an Apple Silicon nightly makes the release, Ardia-
   assert.match(result.out, /PASS {2}appcast for 0\.2\.52-nightly\.1 \(build 30, nightly\) merged onto the published feed \(2 nightly, 1 stable\)/);
   assert.doesNotMatch(result.out, /x86_64|appcast-x86_64/);
   assert.doesNotMatch(result.gh, /release list/);
+});
+
+test("publish.sh refuses a tag that official-plugins-history.json has no entry for, before it creates the release", (t) => {
+  const { run } = setup(t, { arch: "arm64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });
+  const result = run(["--dry-run"], { PUBLISH_HISTORY_CHECKED: "" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.err, /no v0\.2\.52-nightly\.1 entry matching the pin[\s\S]*cli \S+: add \{ "release": "v0\.2\.52-nightly\.1", "version": "\S+", "artifact": "[0-9a-f]{64}" \} to plugins\.cli/);
+  assert.deepEqual(result.commands, []);
 });
 
 test("the first Intel nightly starts appcast-x86_64.xml and joins the Apple Silicon release, without touching its assets", (t) => {

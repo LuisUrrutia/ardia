@@ -53,6 +53,8 @@ one, a plugin folder that isn't <name>/ with its plugin.json, and a standalone c
   history-check                 checks official-plugins-history.json against every v* tag: each tag that pinned a
                                 macOS artifact of a plugin still in the pin has its entry, and a tag from before fetched official plugins has the
                                 payload digest of the copy it bundled
+  release-check <tag>           official-plugins-history.json has <tag>'s entry for each plugin the pin's macOS
+                                artifact names, the check publish.sh runs before it publishes <tag>
   registry                      prints the program registry (reserved names, legacy installs) the pin implies, the
                                 JSON export-sign.sh puts in Info.plist as ArdiaProgramRegistry
   verify-registry <json>        checks a recorded registry against the pin
@@ -298,6 +300,26 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
 
 
+def release_entry(known, tag, name, version, sha):
+    entry = next((e for e in known.get(name, []) if e["release"] == tag), None)
+    if entry is None:
+        return None, f"{tag}: no history entry for {name} {version} ({sha})"
+    if entry["artifact"] != sha or entry["version"] != version:
+        return entry, f"{tag}: {name}'s entry says {entry['version']} {entry['artifact']}, the tag pins {version} {sha}"
+    return entry, None
+
+
+def release_check(pin, history, tag):
+    problems = []
+    for plugin in macos_plugins(pin):
+        sha = plugin["artifacts"]["macos-arm64"]["sha256"]
+        if release_entry(history["plugins"], tag, plugin["name"], plugin["version"], sha)[1]:
+            problems.append(f'{plugin["name"]} {plugin["version"]}: add {{ "release": "{tag}", "version": "{plugin["version"]}", "artifact": "{sha}" }} to plugins.{plugin["name"]}')
+    if problems:
+        fail(f"official-plugins-history.json has no {tag} entry matching the pin; commit it with the release:\n  " + "\n  ".join(problems))
+    print(f"history: {tag} records each pinned official plugin")
+
+
 def history_check(pin, history):
     tags = [t for t in git("tag", "-l", "v*").stdout.split() if t]
     if not tags:
@@ -322,11 +344,9 @@ def history_check(pin, history):
             sha = ((plugin.get("artifacts") or {}).get("macos-arm64") or {}).get("sha256")
             if not sha or plugin.get("name") not in current:
                 continue
-            entry = next((e for e in known.get(plugin["name"], []) if e["release"] == tag), None)
-            if entry is None:
-                problems.append(f"{tag}: no history entry for {plugin['name']} {plugin.get('version')} ({sha})")
-            elif entry["artifact"] != sha or entry["version"] != plugin.get("version"):
-                problems.append(f"{tag}: {plugin['name']}'s entry says {entry['version']} {entry['artifact']}, the tag pins {plugin.get('version')} {sha}")
+            entry, problem = release_entry(known, tag, plugin["name"], plugin.get("version"), sha)
+            if problem:
+                problems.append(problem)
             elif not fetched_era and "bundledDigest" not in entry:
                 problems.append(f"{tag}: bundled {plugin['name']} {plugin.get('version')}, so its entry needs the bundled copy's payload digest (plugin-digest.py on the shipped app's Contents/Resources/Plugins/{plugin['name']})")
     if problems:
@@ -432,6 +452,8 @@ def main():
     every.add_argument("out")
     commands.add_parser("signed-pin")
     commands.add_parser("history-check")
+    releasing = commands.add_parser("release-check")
+    releasing.add_argument("tag")
     commands.add_parser("registry")
     verifying = commands.add_parser("verify-registry")
     verifying.add_argument("recorded")
@@ -467,6 +489,8 @@ def main():
         return print(json.dumps(signed_pin(pin, load_history(args.history)), separators=(",", ":"), ensure_ascii=False))
     if args.command == "history-check":
         return history_check(pin, load_history(args.history))
+    if args.command == "release-check":
+        return release_check(pin, load_history(args.history), args.tag)
     if args.command == "linux-cli":
         return linux_cli(pin, args.app_version, args.out, args.origin)
     fixtures(pin, args.out, args.origin)

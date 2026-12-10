@@ -425,7 +425,9 @@ the engine if `engine/` changed (below).
   Every `actions/*` step is pinned by commit SHA.
 - **publish** tags the commit and runs `publish.sh`. Before creating anything, `publish.sh` refuses a build that isn't
   above every other build in the merged feed, and a stable whose version isn't above the
-  latest stable release, so a stale build never moves `latest` backward (locally too). Local and CI publishes share one
+  latest stable release, so a stale build never moves `latest` backward (locally too). It also refuses a `v<version>` that
+  `apps/browser/official-plugins-history.json` has no matching entry for, for each official plugin the pin's macOS artifact
+  names (`official-plugins.py release-check`, which prints the line to commit). Local and CI publishes share one
   lock, the branch `release-lock` (created atomically through GitHub's API, its commit message naming the holder and
   the time): `publish.sh` takes it before it reads the latest release and the feeds and gives it back on exit, so two
   publishes can't build on the same snapshot. A second publish meanwhile stops, naming the holder; a lock older than

@@ -68,6 +68,9 @@ echo "PASS  $deltas Sparkle delta(s) join the release"
 if [ "${PUBLISH_PACKAGES_CHECKED:-0}" != 1 ]; then
   "$root/scripts/release/check-packages.sh" "$dist" "$version" || die "the update zip or the DMG isn't laid out as installs expect (scripts/release/check-packages.sh)"
 fi
+if [ "${PUBLISH_HISTORY_CHECKED:-0}" != 1 ]; then
+  python3 -I "$root/scripts/release/official-plugins.py" release-check "v$version" || die "apps/browser/official-plugins-history.json needs v$version's entry for each pinned official plugin (above) before v$version is published"
+fi
 linux="$dist/linux"
 new_repodata=()
 if [ "$arch" != arm64 ]; then
