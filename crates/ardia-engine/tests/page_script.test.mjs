@@ -315,7 +315,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     constructor() {
       super({ nodeType: 9, baseURI: "https://site.example/dir/page" });
       this.loadState = "complete";
-      this.writtenScripts = [];
+      this.ignoresWrites = false;
       this.documentElement = new HTMLElement({ localName: "html" });
       this.body = new HTMLElement({ localName: "body" });
       this.head = new HTMLElement({ localName: "head" });
@@ -333,12 +333,13 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       this.startParsing();
       return this;
     }
-    write() {
+    write(...parts) {
+      for (const part of parts) String(part);
+      if (this.ignoresWrites) return;
       if (this.loadState !== "loading") this.startParsing();
-      for (const script of this.writtenScripts) script();
     }
-    writeln() {
-      this.write();
+    writeln(...parts) {
+      this.write(...parts);
     }
     startParsing() {
       this.eraseListeners();
@@ -1700,15 +1701,33 @@ test("a press on the page after document.open() still lets a blocked site's scri
   assert.equal(video.paused, false);
 });
 
-test("a script that a document.write after load inserts can't stop play before a blocked site's autoplay is held", () => {
+test("a document.write the browser ignores leaves the page as it was", () => {
   for (const write of ["write", "writeln"]) {
     const env = blockedSite();
-    env.document.writtenScripts.push(() => vm.runInContext(`addEventListener("play", (e) => e.stopImmediatePropagation(), true)`, env.context));
+    env.document.ignoresWrites = true;
+    let opened = 0;
+    env.document.startParsing = () => {
+      opened += 1;
+    };
     env.document[write]("<video autoplay>");
-    const video = unaskedVideo(env);
-    env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event("play", { target: video }));
-    assert.equal(video.paused, true, write);
-    assert.equal(refusedPlays(env), 1, write);
+    assert.equal(opened, 0, write);
+  }
+});
+
+test("a document.write whose text can't be converted throws before anything is erased", () => {
+  for (const write of ["write", "writeln"]) {
+    const env = blockedSite();
+    let opened = 0;
+    env.document.startParsing = () => {
+      opened += 1;
+    };
+    const unconvertible = {
+      toString() {
+        throw new Error("conversion");
+      },
+    };
+    assert.throws(() => env.document[write](unconvertible), { message: "conversion" });
+    assert.equal(opened, 0, write);
   }
 });
 

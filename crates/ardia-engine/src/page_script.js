@@ -507,18 +507,11 @@
     apply(listenNative, window, ["pageshow", onRestoredPage, true]);
   });
   listenForAutoplay();
-  const openDocument = Document.prototype.open;
-  const loadStateGet = Object.getOwnPropertyDescriptor(Document.prototype, "readyState")?.get;
-  const writeReopens = (self) => self === document && !!loadStateGet && apply(loadStateGet, self, []) !== "loading";
   for (const name of ["open", "write", "writeln"]) {
     const reopen = Document.prototype[name];
     if (typeof reopen !== "function") continue;
     Document.prototype[name] = asNative(reopen, (target, self, args) => {
       try {
-        if (name !== "open" && typeof openDocument === "function" && writeReopens(self)) {
-          apply(openDocument, self, []);
-          listenForAutoplay();
-        }
         return apply(target, self, args);
       } finally {
         listenForAutoplay();
