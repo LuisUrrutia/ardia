@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use ardia_state::groups::GroupColor;
+use ardia_state::live::{LiveCommand, LiveFolderKind};
 use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::omnibox::url::clean_url;
 use ardia_state::settings::{AddressBar, BookmarksBar, SettingsPatch};
@@ -16,7 +17,6 @@ use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::tab_menu_extras::{TabExtras, pip_entries, unread_entries};
 use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
-use crate::settings::rows::Pane;
 use crate::sidebar::group_list::group_tint;
 
 fn store(action: Action) -> Msg {
@@ -32,6 +32,14 @@ fn plural(n: usize, word: &str) -> String {
         format!("1 {word}")
     } else {
         format!("{n} {word}s")
+    }
+}
+
+pub fn copied_link_message(url: &str) -> &'static str {
+    if clean_url(url) != url {
+        "Copied a clean link without trackers"
+    } else {
+        "Copied Current URL"
     }
 }
 
@@ -84,9 +92,11 @@ fn copy_items(tabs: &[&Tab], titles: (&str, &str), shortcuts: [Option<String>; 2
 }
 
 fn away_from_pin(tab: &Tab) -> bool {
-    tab.pinned_url
-        .as_deref()
-        .is_some_and(|pinned| !tab.url.is_empty() && clean_url(pinned) != clean_url(&tab.url))
+    tab.pinned_url.as_deref().is_some_and(|pinned| {
+        !pinned.is_empty()
+            && !tab.url.is_empty()
+            && !crate::sidebar::away_title::same_page(&clean_url(&tab.url), &clean_url(pinned))
+    })
 }
 
 fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {
@@ -96,7 +106,7 @@ fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {
     format!("Pinned in {name}")
 }
 
-fn window_title(state: &BrowserState, window: &BrowserWindow) -> String {
+pub fn window_title(state: &BrowserState, window: &BrowserWindow) -> String {
     let name = state
         .profile(window.profile_id.as_str())
         .map_or_else(|| "Profile".to_owned(), |p| p.name.clone());
@@ -671,7 +681,7 @@ fn bookmark_folder_items(
                 folders.push(file_into(
                     node.id(),
                     format!("folder:{}", node.id()),
-                    node.title().to_owned(),
+                    node.label().to_owned(),
                 ));
             }
         }
@@ -1066,6 +1076,7 @@ pub fn tab_menu_full(
             .icon(Icon::Copy)
             .msg(store(Action::DuplicateTab {
                 tab: tab.id.clone(),
+                background: false,
             }))
             .entry(),
     );
@@ -1079,21 +1090,14 @@ pub fn tab_menu_full(
         places.extend(send_tab_entry(tab, targets));
     }
     places.extend(extras.calendar.iter().cloned());
-    let plugins = if f.incognito {
-        Vec::new()
-    } else {
-        extras.plugins.clone()
-    };
     let unread = unread_entries(state, tab, extras.page_unread);
     let mut last = vec![customize(state, tab, f.housed, unread)];
-    if f.housed
-        && f.tile
-        && state.settings.keep_top_apps_running
-        && !ardia_state::pin_share::open_pages(state, &tab.id).is_empty()
-    {
+    if f.housed && f.tile && !ardia_state::pin_share::open_pages(state, &tab.id).is_empty() {
+        let close_tab_unloads = f.active && !state.settings.keep_top_apps_running;
         last.push(
             MenuItem::new("unloadTopApp", "Unload")
                 .icon(Icon::Moon)
+                .shortcut(hint_when(close_tab_unloads, state, "closeTab"))
                 .msg(Msg::Count("top_apps_unloaded_from_menu"))
                 .msg(store(Action::UnloadTopApp {
                     tab: tab.id.clone(),
@@ -1109,13 +1113,7 @@ pub fn tab_menu_full(
                 .entry(),
         );
     }
-    sections(vec![
-        quick,
-        places,
-        plugins,
-        last,
-        close_items(state, tab, &f),
-    ])
+    sections(vec![quick, places, last, close_items(state, tab, &f)])
 }
 
 pub fn multi_tab_menu(
@@ -1226,7 +1224,12 @@ pub fn multi_tab_menu(
             with_msgs(
                 MenuItem::new("duplicate", format!("Duplicate {n} Tabs")).icon(Icon::Copy),
                 ids.iter()
-                    .map(|tab| store(Action::DuplicateTab { tab: tab.clone() }))
+                    .map(|tab| {
+                        store(Action::DuplicateTab {
+                            tab: tab.clone(),
+                            background: false,
+                        })
+                    })
                     .collect(),
             ),
         ],
@@ -1461,17 +1464,6 @@ pub fn group_menu_with(
     dark: bool,
     shared: &SharedFolderMenu,
 ) -> Vec<MenuEntry> {
-    group_menu_full(state, window, group, dark, shared, Vec::new())
-}
-
-pub fn group_menu_full(
-    state: &BrowserState,
-    window: &BrowserWindow,
-    group: &GroupId,
-    dark: bool,
-    shared: &SharedFolderMenu,
-    plugins: Vec<MenuEntry>,
-) -> Vec<MenuEntry> {
     let Some(g) = state.group(group.as_str()) else {
         return Vec::new();
     };
@@ -1515,6 +1507,7 @@ pub fn group_menu_full(
                         group: group.clone(),
                         profile: id.clone(),
                         background: false,
+                        place: None,
                     })]
                 },
                 false,
@@ -1550,10 +1543,6 @@ pub fn group_menu_full(
         "Customize",
         Some(Icon::Sliders),
         vec![
-            MenuItem::new("rename", "Rename…")
-                .icon(Icon::TextFormat)
-                .msg(Msg::Rename(Some(RenameTarget::Group(group.clone()))))
-                .entry(),
             MenuItem::new(
                 "icon",
                 if g.icon.as_deref().is_some_and(|icon| !icon.is_empty()) {
@@ -1588,7 +1577,6 @@ pub fn group_menu_full(
         false,
     ));
     placing.extend(shared_folder_items(group, shared));
-    placing.extend(plugins);
     let sleepers: Vec<TabId> = members
         .iter()
         .filter(|t| can_sleep(state, window, t))
@@ -1600,6 +1588,10 @@ pub fn group_menu_full(
                 .icon(Icon::Plus)
                 .shortcut(hint_when(shown, state, "newTabInGroup"))
                 .msg(Msg::NewTabInGroup(group.clone()))
+                .entry(),
+            MenuItem::new("rename", "Rename…")
+                .icon(Icon::TextFormat)
+                .msg(Msg::Rename(Some(RenameTarget::Group(group.clone()))))
                 .entry(),
             copy_items(
                 &members,
@@ -1660,7 +1652,9 @@ pub fn profile_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEnt
     out.push(
         MenuItem::new("edit", "Manage Profiles…")
             .icon(Icon::Gear)
-            .msg(Msg::SettingsAt(Pane::Profiles))
+            .msg(Msg::SettingsTo(
+                crate::settings::SettingsDestination::profile(window.profile_id.clone()),
+            ))
             .entry(),
     );
     out
@@ -1898,6 +1892,33 @@ pub fn sidebar_menu_with(
                 .entry(),
         ]
         .into_iter()
+        .chain((window.kind != WindowKind::Incognito).then(|| {
+            MenuEntry::submenu(
+                "newLiveFolder",
+                "New Live Folder",
+                Some(Icon::Split),
+                vec![
+                    MenuItem::new("newLiveFolder:pullRequests", "Pull Requests")
+                        .icon(Icon::Split)
+                        .msg(Msg::Live(LiveCommand::CreateFolder {
+                            window: window.id.clone(),
+                            kind: LiveFolderKind::PullRequests,
+                            sources: None,
+                            name: None,
+                        }))
+                        .entry(),
+                    MenuItem::new("newLiveFolder:documents", "Documents")
+                        .icon(Icon::Doc)
+                        .msg(Msg::Live(LiveCommand::CreateFolder {
+                            window: window.id.clone(),
+                            kind: LiveFolderKind::Documents,
+                            sources: None,
+                            name: None,
+                        }))
+                        .entry(),
+                ],
+            )
+        }))
         .chain(can_add_shared.then(|| {
             MenuItem::new("addShared", "Add Shared Folder…")
                 .icon(Icon::PersonTwo)

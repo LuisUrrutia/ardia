@@ -54,8 +54,33 @@ test("What’s Sent says in its own words that Capture more and full-page PDFs a
   for (const item of [pdf, shots]) assert.match(item.text, /never while browsing privately/);
 });
 
+test("What’s Sent says in its own words that adding a page to the Home screen is counted from the page menu or its Share sheet, and never while browsing privately", () => {
+  const item = PHONE_WHATS_SENT.flatMap((section) => section.items).find((entry) => entry.fields.includes("pages_added_to_home_screen"))!;
+  assert.deepEqual(item.fields, ["pages_added_to_home_screen"]);
+  assert.match(item.text, /add a page to your Home screen from the page menu or its Share sheet/);
+  assert.match(item.text, /never while browsing privately/);
+});
+
 test("What’s Sent is written in US spelling with typographic apostrophes, as the rest of the app’s copy is", () => {
   const copy = [...Object.values(PHONE_SHARING_COPY), ...PHONE_WHATS_SENT.flatMap((section) => [section.title, ...section.items.map((item) => item.text)])];
   assert.deepEqual(copy.filter((text) => /colour/i.test(text)), []);
   assert.deepEqual(copy.filter((text) => text.includes("'")), []);
+});
+
+test("What’s Sent describes assistant usage without media identity or adjustment values", () => {
+  const item = PHONE_WHATS_SENT.flatMap((section) => section.items).find((entry) => entry.fields.includes("video_assistant_opened"))!;
+  assert.deepEqual(item.fields, ["video_assistant_opened", "video_assistant_gestures", "video_assistant_controls"]);
+  assert.match(item.text, /full-screen video gestures became available/);
+  assert.match(item.text, /completed/);
+  assert.match(item.text, /never which video or page, playback positions, brightness or volume levels/);
+  assert.match(item.text, /never while browsing privately/);
+});
+
+test("What’s Sent describes successful Close All and Move to Space Undo counts and excludes private browsing", () => {
+  const item = PHONE_WHATS_SENT.flatMap((section) => section.items).find((entry) => entry.fields.includes("close_all_undone"))!;
+  assert.deepEqual(item.fields, ["close_all_undone", "move_to_space_undone"]);
+  assert.match(item.text, /Undo restored tabs after Close All/);
+  assert.match(item.text, /Undo moved a tab back to its previous space/);
+  assert.match(item.text, /never which tabs or spaces/);
+  assert.match(item.text, /never while browsing privately/);
 });

@@ -5,7 +5,7 @@ use crate::host_data::ExtensionItem;
 use crate::msg::{Emit, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::extensions::WEB_STORE_URL;
-use crate::settings::rows::Pane;
+use crate::settings::SettingsDestination;
 use crate::window::chrome::Chrome;
 
 fn open_tab(c: &Chrome, url: &str) -> Msg {
@@ -23,10 +23,10 @@ pub fn cast_source_entries(c: &Chrome, tab: &TabId) -> Vec<MenuEntry> {
     let source = |key: &'static str, title: &'static str, on: bool, screen: bool| {
         MenuItem::new(key, title)
             .checked(on)
-            .msg(Msg::CastSource {
+            .msg(Msg::Cast(crate::host::CastCommand::Source {
                 tab: tab.clone(),
                 screen,
-            })
+            }))
             .entry()
     };
     vec![
@@ -62,7 +62,9 @@ pub fn overflow_entries(c: &Chrome) -> Vec<MenuEntry> {
         vec![
             MenuItem::new("manage", "Manage Extensions…")
                 .symbol("puzzlepiece.extension")
-                .msg(Msg::SettingsAt(Pane::Extensions))
+                .msg(Msg::SettingsTo(SettingsDestination::extensions(
+                    c.window.profile_id.clone(),
+                )))
                 .entry(),
             MenuItem::new("add", "Add Extension…")
                 .symbol("plus")
@@ -83,14 +85,14 @@ pub fn cast_routes_entries(c: &Chrome) -> Vec<MenuEntry> {
                 format!("Stop Casting to {}", route.sink),
             )
             .symbol("stop.circle")
-            .msg(Msg::StopCastRoute(route.id))
+            .msg(Msg::Cast(crate::host::CastCommand::StopRoute(route.id)))
             .entry()
         })
         .collect();
     out.push(MenuEntry::Separator);
     let mut open = MenuItem::new("open", "Cast…").symbol("tv.and.mediabox");
     match c.active {
-        Some(tab) => open = open.msg(Msg::Cast(tab.id.clone())),
+        Some(tab) => open = open.msg(Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))),
         None => open = open.enabled(false),
     }
     out.push(open.entry());
@@ -151,14 +153,17 @@ pub fn extension_entries(c: &Chrome, extension: &str) -> Vec<MenuEntry> {
         vec![
             MenuItem::new("manage", "Manage Extension")
                 .symbol("puzzlepiece.extension")
-                .msg(open_tab(c, &manage_url(&item.id)))
+                .msg(Msg::SettingsTo(SettingsDestination::extension(
+                    c.window.profile_id.clone(),
+                    item.id.clone(),
+                )))
                 .entry(),
         ],
         vec![
             MenuItem::new("remove", "Remove Extension…")
                 .symbol("trash")
                 .enabled(item.may_modify)
-                .msg(Msg::AskRemoveExtension(item.id.clone()))
+                .msg(Msg::AskRemoveExtension(item.id))
                 .entry(),
         ],
     ])
@@ -196,10 +201,6 @@ pub fn ask_remove_extension(
             }
         })
         .detach();
-}
-
-pub fn manage_url(extension: &str) -> String {
-    format!("chrome://extensions/?id={extension}")
 }
 
 pub fn removal_message(item: &ExtensionItem) -> &'static str {

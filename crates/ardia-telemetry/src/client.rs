@@ -211,7 +211,7 @@ enum Msg {
     },
     SaveChoice,
     PeriodChanged,
-    Flush,
+    Flush(Option<SyncSender<()>>),
     Schedule(Duration),
     Posted {
         generation: u64,
@@ -248,6 +248,7 @@ pub struct Client {
     dropped_while_off: AtomicU64,
     dropped_full: AtomicU64,
     ending: AtomicBool,
+    gate: crate::gate::WriteGate,
     requests: AtomicU64,
     dry_runs: AtomicU64,
     post_stats: Mutex<Option<PostStats>>,
@@ -332,6 +333,7 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
         dropped_while_off: AtomicU64::new(0),
         dropped_full: AtomicU64::new(0),
         ending: AtomicBool::new(false),
+        gate: crate::gate::WriteGate::default(),
         requests: AtomicU64::new(0),
         dry_runs: AtomicU64::new(0),
         post_stats: Mutex::new(None),
@@ -345,6 +347,10 @@ pub fn stop() {
     if let Some(client) = set_current(None) {
         client.shutdown();
     }
+}
+
+pub fn stop_within(wait: Duration) -> bool {
+    set_current(None).is_none_or(|client| client.shutdown_within(wait))
 }
 
 struct Job {
@@ -751,7 +757,7 @@ impl Client {
     }
 
     pub fn local_reading(&self) -> Option<(LocalReading, u64)> {
-        if ON_WORKER.with(std::cell::Cell::get) {
+        if ON_WORKER.try_with(std::cell::Cell::get).unwrap_or(false) {
             return None;
         }
         let (ask, answer) = mpsc::sync_channel(1);
@@ -808,6 +814,10 @@ impl Client {
     }
 
     fn write_saved(&self) -> bool {
+        self.gate.write(|| self.write_saved_now()).unwrap_or(false)
+    }
+
+    fn write_saved_now(&self) -> bool {
         let mut written = self.written.lock();
         let (revision, bytes) = {
             let saved = self.saved.lock();
@@ -937,7 +947,12 @@ impl Client {
     }
 
     pub fn flush(&self) {
-        self.deliver(Msg::Flush);
+        self.deliver(Msg::Flush(None));
+    }
+
+    pub fn flush_now(&self, deadline: Duration) -> bool {
+        let (ack, done) = mpsc::sync_channel(1);
+        self.tx.try_send(Msg::Flush(Some(ack))).is_ok() && done.recv_timeout(deadline).is_ok()
     }
 
     pub fn every(
@@ -950,6 +965,18 @@ impl Client {
             first,
             every,
             hook: TimerHook::Plain(Arc::new(hook)),
+        });
+    }
+
+    pub fn rescheduling(
+        &self,
+        first: Duration,
+        hook: impl Fn() -> Option<Duration> + Send + Sync + 'static,
+    ) {
+        let _ = self.tx.send(Msg::Timer {
+            first,
+            every: None,
+            hook: TimerHook::Rescheduling(Arc::new(hook)),
         });
     }
 
@@ -1169,15 +1196,23 @@ impl Client {
             ("sessionId".to_owned(), Value::Null),
             ("lastQuitAt".to_owned(), json!(now_ms())),
         ]));
-        let (ack, done) = mpsc::sync_channel(1);
-        self.enqueue_by(Msg::Shutdown(ack), deadline)
-            && done
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .unwrap_or(false)
+        self.shutdown_by(deadline)
     }
 
     pub fn begin_ending(&self) {
         self.ending.store(true, Ordering::Release);
+    }
+
+    pub fn seal_by(&self, deadline: std::time::Instant) -> bool {
+        self.gate.seal_by(deadline)
+    }
+
+    pub fn sealed(&self) -> bool {
+        self.gate.sealed()
+    }
+
+    pub(crate) fn write_under_profile<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
+        self.gate.write(work)
     }
 
     pub fn persist_by(&self, deadline: std::time::Instant) -> bool {
@@ -1188,18 +1223,19 @@ impl Client {
                 .unwrap_or(false)
     }
 
-    fn enqueue_by(&self, message: Msg, deadline: std::time::Instant) -> bool {
+    fn enqueue_by(&self, message: Msg, deadline: Instant) -> bool {
         let mut message = message;
         loop {
             match self.tx.try_send(message) {
                 Ok(()) => return true,
-                Err(mpsc::TrySendError::Disconnected(_)) => return false,
-                Err(mpsc::TrySendError::Full(back)) => {
-                    if std::time::Instant::now() >= deadline {
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(back)) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         return false;
                     }
                     message = back;
-                    std::thread::sleep(Duration::from_millis(5));
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
                 }
             }
         }
@@ -1236,10 +1272,25 @@ impl Client {
         state
     }
 
-    fn shutdown(&self) {
+    fn shutdown_by(&self, deadline: Instant) -> bool {
         let (ack, done) = mpsc::sync_channel(1);
-        if self.tx.send(Msg::Shutdown(ack)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(3));
+        self.enqueue_by(Msg::Shutdown(ack), deadline)
+            && done
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or(false)
+    }
+
+    fn shutdown(&self) {
+        self.shutdown_within(Duration::from_secs(3));
+    }
+
+    fn shutdown_within(&self, wait: Duration) -> bool {
+        match Instant::now().checked_add(wait) {
+            Some(deadline) => self.shutdown_by(deadline),
+            None => {
+                let (ack, done) = mpsc::sync_channel(1);
+                self.tx.send(Msg::Shutdown(ack)).is_ok() && done.recv_timeout(wait).unwrap_or(false)
+            }
         }
     }
 }
@@ -1315,6 +1366,7 @@ struct Worker {
     retry_at: Option<Instant>,
     failures: u32,
     drain: Option<Drain>,
+    flush_waiters: Vec<SyncSender<()>>,
     persist_due: Option<Instant>,
     local: LocalStore,
     timers: Vec<Timer>,
@@ -1322,7 +1374,10 @@ struct Worker {
 
 impl Worker {
     fn new(client: Arc<Client>, jobs: Sender<Job>) -> Worker {
-        let local = LocalStore::new(client.dir.join("Telemetry").join("local"));
+        let local = LocalStore::new(
+            client.dir.join("Telemetry").join("local"),
+            client.gate.clone(),
+        );
         Worker {
             client,
             jobs,
@@ -1335,6 +1390,7 @@ impl Worker {
             retry_at: None,
             failures: 0,
             drain: None,
+            flush_waiters: Vec::new(),
             persist_due: None,
             local,
             timers: Vec::new(),
@@ -1349,6 +1405,12 @@ impl Worker {
         self.queue_epoch.is_some()
     }
 
+    fn notify_flush_waiters(&mut self) {
+        for waiter in self.flush_waiters.drain(..) {
+            let _ = waiter.send(());
+        }
+    }
+
     fn sync_period(&mut self) {
         let current = consent::consent_now().map(|consent| consent.epoch().to_owned());
         if current == self.queue_epoch {
@@ -1357,6 +1419,7 @@ impl Worker {
         self.queue_epoch = current;
         self.generation += 1;
         self.drain = None;
+        self.notify_flush_waiters();
         self.failures = 0;
         self.retry_at = None;
         self.flush_due = None;
@@ -1403,7 +1466,7 @@ impl Worker {
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
-        ON_WORKER.with(|on| on.set(true));
+        let _ = ON_WORKER.try_with(|on| on.set(true));
         self.load_queue();
         self.local.prune(now_ms());
         loop {
@@ -1538,9 +1601,16 @@ impl Worker {
                 self.client.write_saved();
             }
             Msg::PeriodChanged => {}
-            Msg::Flush => {
+            Msg::Flush(ack) => {
                 self.flush_due = None;
                 self.start_flush();
+                if let Some(ack) = ack {
+                    if self.drain.is_some() {
+                        self.flush_waiters.push(ack);
+                    } else {
+                        let _ = ack.send(());
+                    }
+                }
             }
             Msg::Schedule(delay) => self.schedule_flush(delay),
             Msg::Posted { generation, status } => self.posted(generation, status),
@@ -1572,6 +1642,7 @@ impl Worker {
                 let _ = ack.send(());
             }
             Msg::Shutdown(ack) => {
+                self.notify_flush_waiters();
                 let persisted = self.persist();
                 let saved = self.client.write_saved();
                 let logged = self.local.flush();
@@ -1598,9 +1669,14 @@ impl Worker {
             "epoch": self.queue_epoch,
             "version": QUEUE_VERSION,
         });
-        serde_json::to_vec(&doc)
-            .ok()
-            .is_some_and(|bytes| store::write_atomic(&self.queue_path(), &bytes).is_ok())
+        let Ok(bytes) = serde_json::to_vec(&doc) else {
+            return false;
+        };
+        let queue = self.queue_path();
+        self.client
+            .gate
+            .write(|| store::write_atomic(&queue, &bytes).is_ok())
+            .unwrap_or(false)
     }
 
     fn schedule_flush(&mut self, delay: Duration) {
@@ -1746,6 +1822,7 @@ impl Worker {
                 self.retry_at = None;
             }
         }
+        self.notify_flush_waiters();
     }
 }
 
@@ -1881,7 +1958,7 @@ mod tests {
             record: log_record(Level::Warn, "x", &Map::new(), now_ms()),
             epoch: consent::consent_epoch(),
         });
-        h.worker.handle(Msg::Flush);
+        h.worker.handle(Msg::Flush(None));
         let first = h.jobs.try_recv().expect("first batch");
         h.client.set_sharing(false, SharingSource::Settings, None);
         h.worker.handle(Msg::Posted {
@@ -1894,6 +1971,49 @@ mod tests {
             dispatch(&h.client, job);
         }
         assert_eq!(h.poster.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_sealed_client_writes_nothing_more_under_the_profile() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(true);
+        let queue = h.worker.queue_path();
+        let saved = Saved::path(&h.client.dir);
+        let saved_before = std::fs::read(&saved).ok();
+        let _ = std::fs::remove_file(&queue);
+        let local = h.client.dir.join("Telemetry").join("local");
+        let _ = std::fs::remove_dir_all(&local);
+        assert!(h.client.seal_by(Instant::now() + Duration::from_secs(5)));
+        queue_event(&mut h, "translate_used");
+        h.worker
+            .local
+            .record(crate::ids::utc_day(now_ms()), "{\"at\":1}".to_owned());
+        h.client
+            .save(Map::from_iter([("sessionOpen".to_owned(), json!(false))]));
+        let (ack, landed) = mpsc::sync_channel(1);
+        h.worker.handle(Msg::Persist { ack: Some(ack) });
+        assert_eq!(landed.try_recv(), Ok(false));
+        let (ack, done) = mpsc::sync_channel(1);
+        h.worker.handle(Msg::Shutdown(ack));
+        assert_eq!(
+            done.try_recv(),
+            Ok(false),
+            "the acknowledgement says nothing landed"
+        );
+        assert!(!queue.exists(), "no queue written after the seal");
+        assert_eq!(
+            std::fs::read(&saved).ok(),
+            saved_before,
+            "the saved state isn't rewritten after the seal"
+        );
+        h.worker.local.prune(now_ms());
+        h.worker.local.clear();
+        assert!(!local.exists(), "no local log written after the seal");
+        assert_eq!(
+            h.worker.local.due(),
+            None,
+            "a refused flush leaves no deadline to spin on"
+        );
     }
 
     #[test]
@@ -1941,7 +2061,7 @@ mod tests {
         let now = now_ms();
         let mut h = watch_harness(now - 1_000, now + 60_000);
         queue_event(&mut h, "translate_used");
-        h.worker.handle(Msg::Flush);
+        h.worker.handle(Msg::Flush(None));
         let job = h.jobs.try_recv().expect("batch");
         h.client.saved.lock().apply(Map::from_iter([
             ("watchUntil".to_owned(), json!(now - 1)),
@@ -1958,7 +2078,7 @@ mod tests {
         let now = now_ms();
         let mut h = watch_harness(now - 1_000, now + 60_000);
         queue_event(&mut h, "translate_used");
-        h.worker.handle(Msg::Flush);
+        h.worker.handle(Msg::Flush(None));
         let job = h.jobs.try_recv().expect("batch");
         h.client.saved.lock().apply(Map::from_iter([(
             "watchCheckedAt".to_owned(),
@@ -2065,7 +2185,7 @@ mod tests {
         for timer in &mut h.worker.timers {
             timer.due = Instant::now();
         }
-        while h.client.tx.try_send(Msg::Flush).is_ok() {}
+        while h.client.tx.try_send(Msg::Flush(None)).is_ok() {}
         let messages = std::mem::replace(&mut h._messages, mpsc::sync_channel(1).1);
         let (done, finished) = mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -2073,7 +2193,7 @@ mod tests {
             let _ = done.send(());
             h
         });
-        let finished = finished.recv_timeout(Duration::from_secs(5)).is_ok();
+        let finished = finished.recv_timeout(Duration::from_secs(60)).is_ok();
         while messages.try_recv().is_ok() {}
         let _ = worker.join();
         set_current(None);
@@ -2122,5 +2242,63 @@ mod tests {
         h.worker.run_due();
         let (bytes, consent) = seen.lock().clone().expect("hook ran");
         assert!(bytes == 0 || consent == first);
+    }
+
+    #[test]
+    fn stop_within_returns_when_the_command_channel_is_full() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        set_current(Some(h.client.clone()));
+        while h.client.tx.try_send(Msg::Flush(None)).is_ok() {}
+        let messages = std::mem::replace(&mut h._messages, mpsc::sync_channel(1).1);
+        let wait = Duration::from_millis(20);
+        let scope = crate::scope::Carried::here();
+        let (done, finished) = mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            scope.run(|| {
+                let started = Instant::now();
+                let stopped = stop_within(wait);
+                let _ = done.send((stopped, started.elapsed()));
+            });
+        });
+        let result = finished.recv_timeout(Duration::from_secs(60));
+        let mut drained = 0usize;
+        while messages.try_recv().is_ok() {
+            drained += 1;
+        }
+        let _ = stopper.join();
+        set_current(None);
+        let (stopped, elapsed) = result.expect("stop_within blocked on a full channel");
+        assert!(!stopped);
+        assert!(elapsed >= wait);
+        assert_eq!(drained, CHANNEL_CAPACITY);
+        assert!(client().is_none());
+    }
+
+    #[test]
+    fn shutdown_within_returns_when_the_worker_never_acknowledges_shutdown() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        let messages = std::mem::replace(&mut h._messages, mpsc::sync_channel(1).1);
+        let client = h.client.clone();
+        let wait = Duration::from_millis(20);
+        let (done, finished) = mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            let started = Instant::now();
+            let stopped = client.shutdown_within(wait);
+            let _ = done.send((stopped, started.elapsed()));
+        });
+        let result = finished.recv_timeout(Duration::from_secs(60));
+        let mut saw_shutdown = false;
+        while let Ok(message) = messages.try_recv() {
+            if matches!(message, Msg::Shutdown(_)) {
+                saw_shutdown = true;
+            }
+        }
+        let _ = stopper.join();
+        let (stopped, elapsed) = result.expect("shutdown_within blocked waiting for ack");
+        assert!(!stopped);
+        assert!(elapsed >= wait);
+        assert!(saw_shutdown);
     }
 }

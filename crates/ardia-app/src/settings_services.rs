@@ -10,6 +10,13 @@ use zeroize::Zeroizing;
 
 use crate::coordinator::AppCoordinator;
 
+fn shown_error(error: ardia_engine::EngineError) -> String {
+    match error {
+        ardia_engine::EngineError::Service { message, .. } => message,
+        other => other.to_string(),
+    }
+}
+
 pub const UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
 pub const PASSWORDS_FILE_NAME: &str = "Ardia Passwords.csv";
 
@@ -65,6 +72,14 @@ impl SettingsServices {
             self.values.remove(query);
             self.asked.remove(query);
         }
+    }
+
+    pub fn forget_profile(&mut self, profile: &ProfileId) {
+        self.values
+            .entries
+            .retain(|query, _| query.profile() != Some(profile));
+        self.asked.retain(|query| query.profile() != Some(profile));
+        self.unlocked.remove(profile);
     }
 }
 
@@ -186,6 +201,9 @@ impl AppCoordinator {
                 let _ = me.resolve_profile(&profile);
                 return;
             };
+            let expected_folder =
+                crate::reconcile::canonical_profile_folder(&me.store().snapshot(), &profile);
+            let expected_gen = me.bridge.lock().profile_generation(&profile);
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
             let asked_at = Instant::now();
             let reply = match &query {
@@ -196,20 +214,66 @@ impl AppCoordinator {
                 SettingsQuery::SiteOrigins(_) => services.sites().origins().await,
                 SettingsQuery::Site(_, origin) => services.sites().settings(origin).await,
                 SettingsQuery::Zooms(_) => services.sites().zoom_levels().await,
-                SettingsQuery::Extensions(_) => services.extensions().list().await,
+                SettingsQuery::Extensions(_) => match services.extensions().list().await {
+                    Ok(listed) => {
+                        let ids = enabled_extension_ids(&listed);
+                        let grants = if ids.is_empty() {
+                            None
+                        } else {
+                            services
+                                .extensions()
+                                .active_grants(&ids)
+                                .await
+                                .inspect_err(|problem| {
+                                    log::debug!("extension grants weren't read: {problem}")
+                                })
+                                .ok()
+                        };
+                        Ok(match grants {
+                            Some(grants) => with_api_permissions(listed, &grants),
+                            None => listed,
+                        })
+                    }
+                    failed => failed,
+                },
                 SettingsQuery::PasswordsUnlocked(_)
                 | SettingsQuery::SavedInstallId
                 | SettingsQuery::ControlApprovals
                 | SettingsQuery::HiddenElements(_) => return,
             };
-            ardia_profile::record_since(ardia_profile::Span::SettingsQuery, asked);
+            ardia_profile::record_latency_since(ardia_profile::Span::SettingsQuery, asked);
             {
+                let current_state = me.store().snapshot();
                 let mut bridge = me.bridge.lock();
+                if !current_state.profiles.contains_key(&profile)
+                    || crate::reconcile::canonical_profile_folder(&current_state, &profile)
+                        != expected_folder
+                    || bridge.profile_generation(&profile) != expected_gen
+                {
+                    return;
+                }
                 let services = &mut bridge.settings_services;
                 match reply {
                     Ok(value) => {
                         if matches!(query, SettingsQuery::Passwords(_)) {
                             note_password_list_shown(&value, asked_at.elapsed());
+                        }
+                        if matches!(query, SettingsQuery::Extensions(_))
+                            && let Some(rows) = value.get("extensions").and_then(Value::as_array)
+                        {
+                            let recovered = rows
+                                .iter()
+                                .filter(|row| {
+                                    row["location"].as_str() == Some("FROM_STORE")
+                                        && row["fromWebStore"].as_bool() != Some(true)
+                                })
+                                .count();
+                            if recovered != 0 {
+                                ardia_telemetry::counts::add(
+                                    "extension_settings_store_sources_recovered",
+                                    recovered as u64,
+                                );
+                            }
                         }
                         let value = shaped_reply(&query, value);
                         services.values.insert(query, value);
@@ -264,6 +328,31 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn extension_grants_changed(&self, grants: &Value) {
+        let stale: Vec<SettingsQuery> = {
+            let bridge = self.bridge.lock();
+            let values = &bridge.settings_services.values;
+            values
+                .keys()
+                .filter(|query| matches!(query, SettingsQuery::Extensions(_)))
+                .filter(|query| {
+                    values
+                        .get(query)
+                        .is_some_and(|listed| grants_differ(listed, grants))
+                })
+                .cloned()
+                .collect()
+        };
+        for query in stale {
+            self.bridge
+                .lock()
+                .settings_services
+                .asked
+                .insert(query.clone());
+            self.fetch_settings_value(query);
+        }
+    }
+
     fn fetch_saved_install_id(&self) {
         let Some(dir) = self.config.data_dir.clone() else {
             return;
@@ -297,12 +386,23 @@ impl AppCoordinator {
             let _ = self.resolve_profile(&profile);
             return;
         };
+        let expected_folder =
+            crate::reconcile::canonical_profile_folder(&self.store().snapshot(), &profile);
+        let expected_gen = self.bridge.lock().profile_generation(&profile);
         let me = self.weak();
         self.spawn(async move {
             let found = read.await;
             let Some(me) = me.upgrade() else {
                 return;
             };
+            let current_state = me.store().snapshot();
+            if !current_state.profiles.contains_key(&profile)
+                || crate::reconcile::canonical_profile_folder(&current_state, &profile)
+                    != expected_folder
+                || me.bridge.lock().profile_generation(&profile) != expected_gen
+            {
+                return;
+            }
             let filters = match found {
                 Ok(filters) => filters,
                 Err(problem) => {
@@ -346,6 +446,51 @@ impl AppCoordinator {
                 me.hidden_elements_changed_for_settings();
             }
             let _ = answer.send(result.map(|()| json!({})));
+        });
+        reply
+    }
+
+    fn read_user_filters_for_settings(&self, profile: &ProfileId) -> CallReply {
+        let Some(read) = self.profile_user_filters(profile) else {
+            return refused("the profile isn't open");
+        };
+        let (answer, reply) = oneshot::channel();
+        self.spawn(async move {
+            let result = read.await.and_then(|value| match value {
+                Value::String(_) => Ok(value),
+                _ => Err("uBlock Origin gave no filters".to_owned()),
+            });
+            let _ = answer.send(result);
+        });
+        reply
+    }
+
+    fn save_user_filters_for_settings(
+        &self,
+        profile: &ProfileId,
+        expected: &str,
+        text: &str,
+    ) -> CallReply {
+        let Some(save) = self.save_profile_user_filters(profile, expected, text) else {
+            return refused("the profile isn't open");
+        };
+        let (answer, reply) = oneshot::channel();
+        let me = self.weak();
+        self.spawn(async move {
+            let result = save.await;
+            match &result {
+                Ok(_) => {
+                    ardia_telemetry::counts::count("content_blocker_user_filters_saved");
+                    if let Some(me) = me.upgrade() {
+                        me.hidden_elements_changed_for_settings();
+                        me.refresh_content_blocker();
+                    }
+                }
+                Err(_) => {
+                    ardia_telemetry::counts::count("content_blocker_user_filters_save_failures");
+                }
+            }
+            let _ = answer.send(result.map(|_| json!({})));
         });
         reply
     }
@@ -533,6 +678,16 @@ impl AppCoordinator {
             SettingsCall::RestoreHiddenElements { profile, filters } => {
                 return self.restore_hidden_for_settings(profile, filters.clone());
             }
+            SettingsCall::ReadUserFilters(profile) => {
+                return self.read_user_filters_for_settings(profile);
+            }
+            SettingsCall::SaveUserFilters {
+                profile,
+                expected,
+                text,
+            } => {
+                return self.save_user_filters_for_settings(profile, expected, text);
+            }
             SettingsCall::AddExtensionFromLink(profile) => {
                 return self.add_extension_from_link(profile);
             }
@@ -582,6 +737,7 @@ impl AppCoordinator {
             return refused("Not authenticated");
         }
         let (answer, reply) = oneshot::channel();
+        let carry_profile = self.store().snapshot().engine_profile(&profile);
         let me = self.weak();
         self.spawn(async move {
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
@@ -611,7 +767,7 @@ impl AppCoordinator {
                             .insert(profile.clone(), Instant::now());
                         me.relock_later(profile.clone());
                     }
-                    reply.map_err(|e| e.to_string())
+                    reply.map_err(shown_error)
                 }
                 SettingsCall::RevealPassword {
                     origin, username, ..
@@ -620,7 +776,7 @@ impl AppCoordinator {
                     .reveal(&origin, &username)
                     .await
                     .map(|secret| json!({ "password": secret.expose().get("password").cloned() }))
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::UpdatePassword {
                     origin,
                     username,
@@ -637,26 +793,26 @@ impl AppCoordinator {
                     )
                     .await
                     .map(|_| json!({ "ok": true }))
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::RemovePassword {
                     origin, username, ..
                 } => services
                     .passwords()
                     .remove(&origin, &username)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::AllowSaving { origin, .. } => services
                     .passwords()
                     .allow(&origin)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::ImportPasswords(_) => import_passwords_csv(services).await,
                 SettingsCall::ExportPasswords(_) => export_passwords_csv(services).await,
                 SettingsCall::SaveAddress { address, .. } => services
                     .autofill()
                     .save_address(address)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::SaveCard { card, number, .. } => services
                     .call_secret(
                         "ac_autofill_save_card",
@@ -664,18 +820,16 @@ impl AppCoordinator {
                     )
                     .await
                     .map(|secret| json!({ "id": secret.expose().get("id").cloned() }))
-                    .map_err(|e| e.to_string()),
-                SettingsCall::RemoveAutofill { id, .. } => services
-                    .autofill()
-                    .remove(&id)
-                    .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
+                SettingsCall::RemoveAutofill { id, .. } => {
+                    services.autofill().remove(&id).await.map_err(shown_error)
+                }
                 SettingsCall::CardNumber { id, .. } => services
                     .autofill()
                     .card_number(&id)
                     .await
                     .map(|secret| json!({ "number": secret.expose().get("number").cloned() }))
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::SetSiteSetting {
                     origin,
                     kind,
@@ -685,53 +839,59 @@ impl AppCoordinator {
                     .sites()
                     .set_setting(&origin, &kind, &value)
                     .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::ResetSite { origin, .. } => services
+                    .map_err(shown_error),
+                SettingsCall::ResetSite { origin, .. } => {
+                    services.sites().reset(&origin).await.map_err(shown_error)
+                }
+                SettingsCall::ClearSiteData { origin, .. } => match me.upgrade() {
+                    Some(me) => me
+                        .clear_one_site(
+                            std::sync::Arc::clone(&engine),
+                            dir.clone(),
+                            carry_profile,
+                            origin,
+                        )
+                        .await
+                        .map_err(|_| "the clear did not finish".to_owned())
+                        .and_then(|r| r.map_err(shown_error)),
+                    None => Err("the profile isn't open".to_owned()),
+                },
+                SettingsCall::ResetZoom { host, .. } => services
                     .sites()
-                    .reset(&origin)
+                    .reset_zoom(&host)
                     .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::ClearSiteData { origin, .. } => services
-                    .sites()
-                    .clear_data(&origin)
-                    .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::SetZoom { host, level, .. } => services
-                    .sites()
-                    .set_zoom(&host, level)
-                    .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::SetExtensionEnabled { id, enabled, .. } => services
                     .extensions()
                     .set_enabled(&id, enabled)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::ConfigureExtension { id, options, .. } => services
                     .extensions()
                     .configure(&id, options)
                     .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::ReloadExtension { id, .. } => services
-                    .extensions()
-                    .reload(&id)
-                    .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
+                SettingsCall::ReloadExtension { id, .. } => {
+                    services.extensions().reload(&id).await.map_err(shown_error)
+                }
                 SettingsCall::UninstallExtension { id, .. } => services
                     .extensions()
                     .uninstall(&id)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::InstallUnpackedExtension { path, .. } => services
                     .extensions()
                     .install(&path)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::ExportBookmarks(_)
                 | SettingsCall::ResetAnonymousId
                 | SettingsCall::StopWatch
                 | SettingsCall::ViewMyData
                 | SettingsCall::RevokeApproval(_)
                 | SettingsCall::RestoreHiddenElements { .. }
+                | SettingsCall::ReadUserFilters(_)
+                | SettingsCall::SaveUserFilters { .. }
                 | SettingsCall::AddExtensionFromLink(_)
                 | SettingsCall::ChooseUnpackedExtension(_) => Err("unreachable".to_owned()),
             };
@@ -846,12 +1006,9 @@ pub fn export_local_copy(
     let path = local_copy_path(folder, &crate::report_local::utc_day(now));
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     let bytes = data.len();
-    #[cfg(target_os = "macos")]
     if reveal {
-        let _ = ardia_engine::macos::platform::reveal_in_finder(std::slice::from_ref(&path));
+        crate::native_ui::reveal_path(&path.to_string_lossy());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = reveal;
     Ok(json!({ "lines": lines, "bytes": bytes, "path": path.to_string_lossy() }))
 }
 
@@ -921,7 +1078,7 @@ async fn import_passwords_csv<E: ardia_engine::BrowserEngine + ?Sized>(
             extensions: vec!["csv".to_owned()],
             ..FilePanel::default()
         };
-        let chosen = panel.show(None).await.map_err(|e| e.to_string())?;
+        let chosen = panel.show(None).await.map_err(shown_error)?;
         let Some(path) = chosen.into_iter().next() else {
             return Ok(json!({ "cancelled": true }));
         };
@@ -962,7 +1119,7 @@ async fn export_passwords_csv<E: ardia_engine::BrowserEngine + ?Sized>(
         let chosen = FilePanel::save(PASSWORDS_FILE_NAME, &["csv"])
             .show(None)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(shown_error)?;
         let Some(path) = chosen.into_iter().next() else {
             return Ok(json!({ "status": "cancelled" }));
         };
@@ -1007,6 +1164,68 @@ fn note_password_list_shown(value: &Value, took: std::time::Duration) {
     }
 }
 
+pub(crate) fn enabled_extension_ids(listed: &Value) -> Vec<String> {
+    listed
+        .get("extensions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("enabled").and_then(Value::as_bool) == Some(true))
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(crate) fn with_api_permissions(mut listed: Value, grants: &Value) -> Value {
+    let apis: HashMap<&str, &Value> = grants
+        .get("grants")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|grant| {
+            let id = grant.get("id").and_then(Value::as_str)?;
+            let apis = grant.get("apis").filter(|apis| apis.is_array())?;
+            Some((id, apis))
+        })
+        .collect();
+    let rows = listed
+        .get_mut("extensions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut);
+    for row in rows {
+        let found = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| apis.get(id));
+        if let Some(found) = found {
+            row.insert("apis".to_owned(), (*found).clone());
+        }
+    }
+    listed
+}
+
+pub(crate) fn grants_differ(listed: &Value, grants: &Value) -> bool {
+    let Some(id) = grants.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(apis) = grants.get("apis").filter(|apis| apis.is_array()) else {
+        return false;
+    };
+    listed
+        .get("extensions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        .is_some_and(|row| {
+            row.get("enabled").and_then(Value::as_bool) == Some(true)
+                && row.get("apis") != Some(apis)
+        })
+}
+
 pub(crate) fn shaped_reply(query: &SettingsQuery, value: serde_json::Value) -> serde_json::Value {
     match query {
         SettingsQuery::Site(..) => match value.get("settings") {
@@ -1025,6 +1244,99 @@ pub(crate) fn shaped_reply(query: &SettingsQuery, value: serde_json::Value) -> s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_enabled_extensions_are_asked_for_their_grants() {
+        let listed = json!({"extensions": [
+            {"id": "icloud", "enabled": true},
+            {"id": "paused", "enabled": false},
+            {"id": "", "enabled": true},
+            {"name": "no id", "enabled": true}
+        ]});
+        assert_eq!(super::enabled_extension_ids(&listed), vec!["icloud"]);
+        assert!(super::enabled_extension_ids(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn only_a_grant_change_the_list_hasnt_seen_needs_a_refetch() {
+        let listed = json!({"extensions": [
+            {"id": "icloud", "enabled": true, "apis": ["privacy", "storage"]},
+            {"id": "bitwarden", "enabled": true, "apis": ["storage"]},
+            {"id": "older", "enabled": true},
+            {"id": "paused", "enabled": false}
+        ]});
+        let grants = |id: &str, apis: Value| json!({"id": id, "apis": apis});
+        assert!(!super::grants_differ(
+            &listed,
+            &grants("icloud", json!(["privacy", "storage"]))
+        ));
+        assert!(super::grants_differ(
+            &listed,
+            &grants("bitwarden", json!(["privacy", "storage"]))
+        ));
+        assert!(super::grants_differ(
+            &listed,
+            &grants("older", json!(["privacy"]))
+        ));
+        assert!(!super::grants_differ(
+            &listed,
+            &grants("paused", json!(["privacy"]))
+        ));
+        assert!(!super::grants_differ(
+            &listed,
+            &grants("loading", json!(["privacy"]))
+        ));
+        assert!(!super::grants_differ(&listed, &json!({"id": "bitwarden"})));
+        assert!(!super::grants_differ(
+            &listed,
+            &json!({"apis": ["privacy"]})
+        ));
+    }
+
+    #[test]
+    fn active_api_permissions_join_the_extension_rows_by_id() {
+        let listed = json!({"extensions": [
+            {"id": "icloud", "name": "iCloud Passwords", "enabled": true,
+                "permissions": ["Ändern Ihrer datenschutzbezogenen Einstellungen"]},
+            {"id": "reader", "name": "Reader", "enabled": true},
+            {"id": "paused", "name": "Paused", "enabled": false},
+            "not a row"
+        ]});
+        let grants = json!({"grants": [
+            {"id": "icloud", "apis": ["nativeMessaging", "privacy"], "hosts": []},
+            {"id": "reader", "apis": "not a list"},
+            {"apis": ["privacy"]}
+        ]});
+        let merged = super::with_api_permissions(listed, &grants);
+        assert_eq!(
+            merged["extensions"][0]["apis"],
+            json!(["nativeMessaging", "privacy"])
+        );
+        assert_eq!(
+            merged["extensions"][0]["permissions"],
+            json!(["Ändern Ihrer datenschutzbezogenen Einstellungen"])
+        );
+        assert!(merged["extensions"][1].get("apis").is_none());
+        assert!(merged["extensions"][2].get("apis").is_none());
+        assert_eq!(merged["extensions"][3], json!("not a row"));
+    }
+
+    #[test]
+    fn an_engine_refusal_reaches_settings_as_its_own_words() {
+        let refused = ardia_engine::services::parse_service_reply(
+            "ac_extensions_configure",
+            Some(r#"{"error":"This extension doesn't ask for that site"}"#),
+        )
+        .expect_err("a refusal");
+        assert_eq!(
+            super::shown_error(refused),
+            "This extension doesn't ask for that site"
+        );
+        assert_eq!(
+            super::shown_error(ardia_engine::EngineError::Cancelled),
+            "the request was cancelled before the engine answered"
+        );
+    }
+
     #[test]
     fn site_replies_lose_their_settings_envelope() {
         let site = SettingsQuery::Site(
