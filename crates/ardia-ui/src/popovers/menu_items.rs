@@ -308,12 +308,19 @@ fn visible_with_active(state: &BrowserState, window: &BrowserWindow, tab: &Tab) 
             .is_some_and(|s| s.contains(tab.id.as_str()))
 }
 
+fn top_app_unloads(state: &BrowserState, tab: &Tab) -> bool {
+    state.in_pinned_container(tab.id.as_str())
+        && tab.pin.as_ref().is_some_and(TabPin::is_tile)
+        && !ardia_state::pin_share::open_pages(state, &tab.id).is_empty()
+}
+
 fn can_sleep(state: &BrowserState, window: &BrowserWindow, tab: &Tab) -> bool {
     tab.live.engine_tab_id.is_some()
         && !tab.url.is_empty()
         && !tab.live.discarded
         && !matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
         && !visible_with_active(state, window, tab)
+        && !top_app_unloads(state, tab)
 }
 
 pub fn tab_or_selection(
@@ -1097,7 +1104,7 @@ pub fn tab_menu_full(
     places.extend(extras.calendar.iter().cloned());
     let unread = unread_entries(state, tab, extras.page_unread);
     let mut last = vec![customize(state, tab, f.housed, unread)];
-    if f.housed && f.tile && !ardia_state::pin_share::open_pages(state, &tab.id).is_empty() {
+    if top_app_unloads(state, tab) {
         let close_tab_unloads = f.active;
         last.push(
             MenuItem::new("unloadTopApp", "Unload")
