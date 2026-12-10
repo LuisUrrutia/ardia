@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -14,8 +14,12 @@ const macOnly = { skip: process.platform !== "darwin" && "quick-gate.sh unpacks 
 const BENCH_STUB = `#!/bin/sh
 case "$1" in
   */gate-verdict.mjs) printf '%s' "$QG_VERDICT"; exit "\${QG_VERDICT_STATUS:-0}" ;;
+  */bench-sweep.mjs) printf '%s\\n' "$*" >> "$QG_SWEEPS"; exit 0 ;;
 esac
 [ -e "$QG_ARGS" ] || printf '%s\\n' "$@" > "$QG_ARGS"
+case "$*" in
+  *--prepared*) [ -z "$QG_ROUND_PID" ] || { printf '%s\\n' "$$" > "$QG_ROUND_PID"; exec sleep 120; } ;;
+esac
 exit "\${QG_BENCH_STATUS:-1}"
 `;
 
@@ -145,4 +149,49 @@ test("a verdict that can't be saved fails the gate", macOnly, () => {
     assert.equal(run.status, 15, log);
     assert.match(run.stderr, /couldn't save the verdict/);
   });
+});
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("INT or TERM from the lock stops the running round's whole group, sweeps its app instances and only then exits", macOnly, async () => {
+  for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
+    const scratch = mkdtempSync("/tmp/qgs-");
+    try {
+      const repo = join(scratch, "repo");
+      const script = join(repo, "scripts/benchmarks/desktop/quick-gate.sh");
+      mkdirSync(dirname(script), { recursive: true });
+      copyFileSync(join(here, "quick-gate.sh"), script);
+      executable(join(repo, "scripts/agent/unregister-builds"), "#!/bin/sh\nexit 0\n");
+      execFileSync("git", ["init", "-q", repo]);
+      executable(join(scratch, "bin", "node"), BENCH_STUB);
+      const candidate = fakeApp(join(scratch, "candidate"), "0.2.51-nightly.2");
+      const control = fakeApp(join(scratch, "control"), "0.2.51-nightly.1");
+      const sweeps = join(scratch, "sweeps");
+      const roundPid = join(scratch, "round.pid");
+      const gate = spawn("bash", [script, candidate, "--control", control, "--out", join(scratch, "o")], {
+        env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, QUICK_GATE_LOCKED: "1", QG_ARGS: join(scratch, "bench-args"), QG_BENCH_STATUS: "0", QG_SWEEPS: sweeps, QG_ROUND_PID: roundPid },
+      });
+      let stderr = "";
+      gate.stderr.on("data", (d) => (stderr += d));
+      const exited = new Promise((resolve) => gate.on("exit", (status) => resolve(status)));
+      for (let i = 0; i < 200 && !existsSync(roundPid); i++) await new Promise((r) => setTimeout(r, 100));
+      assert.ok(existsSync(roundPid), `${signal}: round 1 never started: ${stderr}`);
+      const bench = Number(readFileSync(roundPid, "utf8").trim());
+      assert.ok(alive(bench), `${signal}: the bench isn't running`);
+      gate.kill(signal);
+      assert.equal(await exited, code, `${signal}: ${stderr}`);
+      assert.ok(!alive(bench), `${signal}: the bench (pid ${bench}) still runs after the gate exited`);
+      assert.match(stderr, new RegExp(`stopped by ${signal}; the bench and its app instances are gone`));
+      assert.equal(readFileSync(sweeps, "utf8"), `${join(dirname(script), "bench-sweep.mjs")} stop --under ${join(realpathSync(scratch), "o")}\n`);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
 });
