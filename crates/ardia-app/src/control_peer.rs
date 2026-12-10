@@ -1703,19 +1703,26 @@ pub(crate) mod tests {
             ("NoWire", Some(padding.clone()), false),
             (
                 "Off",
-                Some([padding.clone(), fuse_wire(1, b'0')].concat()),
+                Some([&padding[..], &fuse_wire(1, b'0')[..]].concat()),
                 false,
             ),
             ("Removed", Some(fuse_wire(1, b'r')), false),
             (
                 "On",
-                Some([padding.clone(), fuse_wire(1, b'1')].concat()),
+                Some([&padding[..], &fuse_wire(1, b'1')[..]].concat()),
                 true,
             ),
             ("NewWire", Some(fuse_wire(2, b'0')), true),
             (
                 "Universal",
-                Some([fuse_wire(1, b'0'), padding.clone(), fuse_wire(1, b'1')].concat()),
+                Some(
+                    [
+                        &fuse_wire(1, b'0')[..],
+                        &padding[..],
+                        &fuse_wire(1, b'1')[..],
+                    ]
+                    .concat(),
+                ),
                 true,
             ),
             ("Cut", Some(ELECTRON_FUSE_SENTINEL.to_vec()), false),
