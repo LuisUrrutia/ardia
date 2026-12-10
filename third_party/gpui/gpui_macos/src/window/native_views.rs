@@ -2408,12 +2408,8 @@ pub(super) unsafe fn route_send_event(
             }
         }
         if event_type == NSEventType::FlagsChanged {
-            // The view with keyboard input is sent the change, and GPUI isn't,
-            // though what GPUI draws can depend on the modifiers held.
             call_super();
-            if let Some(modifiers_changed) =
-                modifiers_changed_beside_view(&window_state, this, event)
-            {
+            if let Some(modifiers_changed) = undelivered_modifier_change(&window_state, event) {
                 pass_input_to_gpui(&window_state, modifiers_changed);
             }
             return;
@@ -2746,25 +2742,12 @@ fn note_key_taken_before_view(
     }
 }
 
-/// Returns a change of modifiers for GPUI to hear of, if a native view has
-/// keyboard input and GPUI hasn't heard of this change.
-///
-/// # Safety
-///
-/// `window` must be a live GPUI window and `event` a live `NSEvent`.
-unsafe fn modifiers_changed_beside_view(
+unsafe fn undelivered_modifier_change(
     window_state: &Rc<Mutex<MacWindowState>>,
-    window: &AnyObject,
     event: *mut AnyObject,
 ) -> Option<PlatformInput> {
-    // SAFETY: The caller guarantees that `window` and `event` are live.
     unsafe {
         let mut lock = window_state.try_lock()?;
-        if lock.native_views.views.is_empty() {
-            return None;
-        }
-        let first_responder: *mut AnyObject = msg_send![window, firstResponder];
-        lock.native_views.containing(first_responder)?;
         let input = platform_input_from_native(event, None)?;
         let PlatformInput::ModifiersChanged(current) = &input else {
             return None;

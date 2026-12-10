@@ -101,6 +101,7 @@ impl HostPolicy for AppPolicy {
     fn pre_handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
         self.coordinator.upgrade().is_some_and(|coordinator| {
             coordinator.take_mac_safe_mode_key(window, event)
+                || coordinator.take_mac_tab_switcher_key(window, event)
                 || coordinator.take_linux_page_shortcut(window, event)
         })
     }
@@ -260,6 +261,64 @@ pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool 
 }
 
 impl AppCoordinator {
+    fn take_mac_tab_switcher_key(
+        &self,
+        engine_window: EngineWindowId,
+        event: &ardia_engine::KeyEvent,
+    ) -> bool {
+        use ardia_engine::{EngineBackend, KeyEventKind, Modifiers};
+        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD, ctrl_tab_combos};
+        use ardia_state::shortcuts::Platform;
+
+        if self.backend() != EngineBackend::Mac
+            || event.kind != KeyEventKind::Down
+            || event.key_code != 48
+        {
+            return false;
+        }
+        let chord = event.chord();
+        if chord.key != "\t"
+            || ![Modifiers::CONTROL, Modifiers::CONTROL | Modifiers::SHIFT]
+                .contains(&chord.modifiers)
+        {
+            return false;
+        }
+        let Some(window) = self
+            .bridge
+            .try_lock()
+            .and_then(|bridge| bridge.windows.by_right(&engine_window).cloned())
+        else {
+            return false;
+        };
+        let state = self.store().snapshot();
+        if state.fullscreen_tab(window.as_str()).is_some()
+            || !state
+                .window(window.as_str())
+                .is_some_and(|w| w.kind.shows_sidebar())
+        {
+            return false;
+        }
+        let map = state.shortcut_map(Platform::Mac);
+        let Some(combos) = ctrl_tab_combos(&map) else {
+            return false;
+        };
+        let combo = if chord.modifiers.contains(Modifiers::SHIFT) {
+            combos.backward
+        } else {
+            combos.forward
+        };
+        let Some(command @ (SWITCHER_FORWARD | SWITCHER_BACKWARD)) = map.command_for(&combo) else {
+            return false;
+        };
+        self.effect(crate::coordinator::ShellEffect::RunCommand {
+            window,
+            window_number: None,
+            command: command.to_owned(),
+            mouse_flags: None,
+        });
+        true
+    }
+
     pub fn take_mac_safe_mode_key(
         &self,
         engine_window: EngineWindowId,
