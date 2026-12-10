@@ -33,38 +33,52 @@ export const PREMAIN_ALLOWED = [
 ];
 
 export function parseLoadCommands(otool) {
-  const loads = [];
-  const rpaths = [];
+  const slices = [];
+  let slice = null;
   let command = null;
+  const current = () => {
+    if (!slice) slices.push((slice = { arch: null, loads: [], rpaths: [] }));
+    return slice;
+  };
   for (const line of otool.split("\n")) {
+    const arch = line.match(/\(architecture (\S+)\):\s*$/);
+    if (arch) {
+      slices.push((slice = { arch: arch[1], loads: [], rpaths: [] }));
+      command = null;
+      continue;
+    }
     const cmd = line.match(/^\s*cmd (LC_\w+)\s*$/);
     if (cmd) {
       command = cmd[1];
       continue;
     }
     const name = line.match(/^\s*name (.+?) \(offset \d+\)\s*$/);
-    if (name && LOAD_COMMANDS.has(command)) loads.push({ command, name: name[1] });
+    if (name && LOAD_COMMANDS.has(command)) current().loads.push({ command, name: name[1] });
     const path = line.match(/^\s*path (.+?) \(offset \d+\)\s*$/);
-    if (path && command === "LC_RPATH") rpaths.push(path[1]);
+    if (path && command === "LC_RPATH") current().rpaths.push(path[1]);
   }
-  return { loads, rpaths };
+  return { slices };
 }
 
 const isSystem = (path) => SYSTEM_PREFIXES.some((prefix) => path.startsWith(prefix));
 
-export function premainVerdict({ loads, rpaths }, allowed = PREMAIN_ALLOWED) {
-  const systemRpathFirst = rpaths.length > 0 && isSystem(rpaths[0]);
+export function premainVerdict({ slices }, allowed = PREMAIN_ALLOWED) {
   const used = new Set();
   const unexpected = [];
   const seen = new Set();
-  for (const load of loads) {
-    const key = `${load.command} ${load.name}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (isSystem(load.name)) continue;
-    const entry = allowed.find((a) => a.name.test(load.name) && (!a.commands || a.commands.includes(load.command)) && (!a.systemRpathOnly || systemRpathFirst));
-    if (entry) used.add(entry.id);
-    else unexpected.push(load);
+  for (const { arch, loads, rpaths } of slices) {
+    const systemRpathFirst = rpaths.length > 0 && isSystem(rpaths[0]);
+    const judged = new Set();
+    for (const load of loads) {
+      const key = `${load.command} ${load.name}`;
+      seen.add(key);
+      if (judged.has(key)) continue;
+      judged.add(key);
+      if (isSystem(load.name)) continue;
+      const entry = allowed.find((a) => a.name.test(load.name) && (!a.commands || a.commands.includes(load.command)) && (!a.systemRpathOnly || systemRpathFirst));
+      if (entry) used.add(entry.id);
+      else unexpected.push({ command: load.command, name: load.name, ...(arch ? { arch } : {}) });
+    }
   }
   return { unexpected, unused: allowed.filter((a) => !used.has(a.id)).map((a) => a.id), loads: seen.size };
 }
@@ -102,7 +116,7 @@ function main(args) {
     return 2;
   }
   const parsed = parseLoadCommands(otool.stdout);
-  if (!parsed.loads.length) {
+  if (!parsed.slices.some((slice) => slice.loads.length)) {
     console.error(`gpui-premain-dylibs: ${executable} has no load commands; it isn't a Mach-O executable otool can read`);
     return 2;
   }
@@ -110,7 +124,7 @@ function main(args) {
   for (const id of verdict.unused) console.log(`note: ${id} is allowed in PREMAIN_ALLOWED but no longer loaded; remove its entry`);
   if (verdict.unexpected.length) {
     console.error(`gpui-premain-dylibs: ${executable} makes dyld load a library from outside the OS before main(), which a cold launch maps and signature-checks before Ardia runs (#8222):`);
-    for (const load of verdict.unexpected) console.error(`  ${load.command} ${load.name}`);
+    for (const load of verdict.unexpected) console.error(`  ${load.command} ${load.name}${load.arch ? ` (${load.arch})` : ""}`);
     console.error("Load it after main() with dlopen instead, or add it to PREMAIN_ALLOWED in scripts/release/gpui-premain-dylibs.mjs with the cold-launch cost measured.");
     return 1;
   }

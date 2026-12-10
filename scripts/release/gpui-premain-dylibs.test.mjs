@@ -55,8 +55,20 @@ test("the Swift runtime through @rpath is the OS's while the first rpath dyld tr
 
 test("each architecture of a universal binary is read, and a load named twice counts once", () => {
   const verdict = premainVerdict(parseLoadCommands(`${SYSTEM}Ardia (architecture x86_64):\n${SYSTEM}${load("LC_LOAD_DYLIB", "@rpath/libextra.dylib")}`));
-  assert.deepEqual(verdict.unexpected, [{ command: "LC_LOAD_DYLIB", name: "@rpath/libextra.dylib" }]);
+  assert.deepEqual(verdict.unexpected, [{ command: "LC_LOAD_DYLIB", name: "@rpath/libextra.dylib", arch: "x86_64" }]);
   assert.equal(verdict.loads, 4);
+});
+
+test("each architecture is judged by its own rpath order, so a slice that finds a bundled Swift runtime first fails", () => {
+  const swift = load("LC_LOAD_DYLIB", "@rpath/libswift_Concurrency.dylib");
+  const osRpath = command("LC_RPATH", "path", "/usr/lib/swift");
+  const bundleRpath = command("LC_RPATH", "path", "@executable_path/../Frameworks");
+  const slice = (arch, body) => `/Applications/Ardia.app/Contents/MacOS/Ardia (architecture ${arch}):\n${body}`;
+  const mixed = premainVerdict(parseLoadCommands(slice("arm64", swift + osRpath + bundleRpath) + slice("x86_64", swift + bundleRpath + osRpath)));
+  assert.deepEqual(mixed.unexpected, [{ command: "LC_LOAD_DYLIB", name: "@rpath/libswift_Concurrency.dylib", arch: "x86_64" }]);
+  const both = premainVerdict(parseLoadCommands(slice("arm64", swift + osRpath + bundleRpath) + slice("x86_64", swift + osRpath + bundleRpath)));
+  assert.deepEqual(both.unexpected, []);
+  assert.equal(both.loads, 1);
 });
 
 test("every allowed entry says why", () => {
