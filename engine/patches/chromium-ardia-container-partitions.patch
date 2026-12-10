@@ -1,6 +1,6 @@
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1869,8 +1869,10 @@ ChromeContentBrowserClient::GetStoragePartitionConfigForSite(
+@@ -1891,8 +1891,10 @@
  
  bool ChromeContentBrowserClient::ShouldInheritStoragePartition(
      const content::StoragePartitionConfig& partition_config) {
@@ -32,7 +32,7 @@
  #include "content/public/browser/weak_document_ptr.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/drop_data.h"
-@@ -552,6 +555,13 @@ BrowserWebContentsDelegate::IsPrerender2Supported(
+@@ -606,6 +609,13 @@
      content::PreloadingTriggerType trigger_type) {
    Profile* profile =
        Profile::FromBrowserContext(web_contents.GetBrowserContext());
@@ -48,15 +48,15 @@
  
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
-@@ -15,6 +15,7 @@
- #include "base/memory/raw_ptr.h"
+@@ -16,6 +16,7 @@
+ #include "base/memory/weak_ptr.h"
  #include "base/notimplemented.h"
  #include "base/notreached.h"
 +#include "base/strings/string_util.h"
  #include "base/strings/utf_string_conversions.h"
  #include "base/task/single_thread_task_runner.h"
- #include "base/trace_event/trace_event.h"
-@@ -80,6 +81,9 @@
+ #include "base/time/time.h"
+@@ -82,6 +83,9 @@
  #include "content/public/browser/render_process_host.h"
  #include "content/public/browser/render_view_host.h"
  #include "content/public/browser/site_isolation_policy.h"
@@ -66,7 +66,7 @@
  #include "content/public/browser/web_contents.h"
  #include "extensions/buildflags/buildflags.h"
  #include "third_party/blink/public/common/features_generated.h"
-@@ -648,6 +652,20 @@ std::unique_ptr<content::WebContents> CreateTargetContents(
+@@ -658,6 +662,20 @@
                            params.browser->GetProfile(), url,
                            containers::GetStoragePartitionConfigToInherit(
                                params));
