@@ -694,7 +694,15 @@ impl AppCoordinator {
             weak.upgrade()
                 .is_some_and(|app| app.carries_site_data_in_background())
         });
-        self.carry_site_while(binding, site, to, origin, Some(still), priority)
+        self.carry_site_while(
+            binding,
+            site,
+            to,
+            origin,
+            Some(still),
+            priority,
+            site_data::CarryCause::Sync,
+        )
     }
 
     fn site_sync_later(
