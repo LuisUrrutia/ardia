@@ -105,20 +105,21 @@ icons already replaced from ardia_resources.txt); it covers what those can't rea
        content::kChromeUIUntrustedScheme,
        url::kDataScheme,
  #if BUILDFLAG(IS_CHROMEOS)
---- a/chrome/browser/resources/settings/privacy_page/privacy_page.html
-+++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html
-@@ -45,11 +45,6 @@
-         sub-label="$i18n{siteSettingsSublabel}"
-         @click="${this.onSiteSettingsLinkRowClick_}"
-         role-description="$i18n{subpageArrowRoleDescription}"></cr-link-row>
--    <cr-link-row id="heliumServicesLinkRow" start-icon="cr:chrome-product"
--        class="hr" label="$i18n{heliumServicesTitle}"
--        sub-label="$i18n{heliumServicesDescription}"
--        @click="${this.onHeliumServicesPageClick_}"
--        role-description="$i18n{subpageArrowRoleDescription}"></cr-link-row>
-     <cr-toast id="deleteBrowsingDataToast" duration="5000">
-       <div>${this.dbdDeletionConfirmationToastLabel_}</div>
-     </cr-toast>
+--- a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+@@ -51,12 +51,6 @@
+       @click="${this.onSiteSettingsLinkRowClick_}"
+       role-description="$i18n{subpageArrowRoleDescription}">
+   </cr-link-row>
+-  <cr-link-row id="heliumServicesLinkRow" start-icon="cr:chrome-product"
+-      class="hr" label="$i18n{heliumServicesTitle}"
+-      sub-label="$i18n{heliumServicesDescription}"
+-      @click="${this.onHeliumServicesPageClick_}"
+-      role-description="$i18n{subpageArrowRoleDescription}">
+-  </cr-link-row>
+   <cr-toast id="deleteBrowsingDataToast" duration="5000">
+     <div>${this.dbdDeletionConfirmationToastLabel_}</div>
+   </cr-toast>
 --- a/chrome/browser/resources/settings/privacy_page/services_page.html
 +++ b/chrome/browser/resources/settings/privacy_page/services_page.html
 @@ -182,7 +182,7 @@
@@ -342,19 +343,19 @@ icons already replaced from ardia_resources.txt); it covers what those can't rea
      // Match input about: or |embedderAbout| URL input against builtin URLs.
 --- a/components/omnibox/browser/omnibox_text_util.cc
 +++ b/components/omnibox/browser/omnibox_text_util.cc
-@@ -165,12 +165,6 @@
-   if (!has_user_modified_text) {
-     *url_from_text = navigation_entry_url;
-     *write_url = true;
+@@ -152,12 +152,6 @@
+     const GURL& navigation_entry_url,
+     const GURL& contextual_tasks_inner_frame_url) {
+   GURL url = navigation_entry_url;
 -
--    if (url_from_text->scheme() == content::kChromeUIScheme) {
--      GURL::Replacements replacements;
--      replacements.SetSchemeStr(content::kHeliumUIScheme);
--      *url_from_text = url_from_text->ReplaceComponents(replacements);
--    }
+-  if (url.scheme() == content::kChromeUIScheme) {
+-    GURL::Replacements replacements;
+-    replacements.SetSchemeStr(content::kHeliumUIScheme);
+-    url = url.ReplaceComponents(replacements);
+-  }
  
-     // Don't let users copy Reader Mode page URLs.
-     // We display the original article's URL in the omnibox, so users will
+   // Don't let users copy Reader Mode page URLs.
+   // We display the original article's URL in the omnibox, so users will
 --- a/components/url_formatter/url_fixer.cc
 +++ b/components/url_formatter/url_fixer.cc
 @@ -40,7 +40,6 @@
