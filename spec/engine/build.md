@@ -1,8 +1,8 @@
 # Building the engine from source
 
 Ardia runs on ArdiaCore: Chrome's own framework (`//chrome:chrome_framework`) built from our Chromium tree, with our
-layers linked in. The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
-`env.sh`), plus **Helium** 0.22.4 (helium-chromium) and 0.22.4.1 (helium-macos) minus a short skip list, then our
+layers linked in. The tree is **Chromium 159.0.8154.58** (`CHROMIUM_VERSION` in
+`env.sh`), plus **Helium** 0.23.1 (helium-chromium) and 0.23.1.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
 on 2026-10-09. The [patch inventory](#cefs-117-patches) records the remaining Mac fixes,
 shared private-profile lifetime, empty-strip colour and background-mode build fixes, and the
@@ -27,7 +27,7 @@ What the build adds:
 |---|---|---|
 | `chromium-helium-branding.patch` | First in the series: Helium shows as Ardia, and its services, update feed and crash server can't be reached, for the literals in source that name substitution and `ardia_resources.txt` don't reach. `helium::ShouldAccessServices` is false whatever the prefs say, and both services origins are the unresolvable `services-disabled.qjz9zk`; the update feed and the crash upload URL are empty (no switch sets one) and the crash product is Ardia. Helium's internal-page scheme alias isn't registered, rewritten or shown (the engine shows chrome://, the app shows ardia://). Extension update pings go to no domain (they did to helium.computer). chrome://credits names Ardia and its repository and keeps Helium's GPL-3.0 entry; chrome://crashes files bugs on Ardia's tracker; the Safari import dialog loses its link to Helium's wiki; screenshots save as `ardia_screenshot*.png` and the Web Store's button says "Add to Ardia"; chrome://flags loses the Proxy server and Proxy bypass list flags (Helium 0.20.1's; on a real profile ArdiaCore drops `--proxy-server` from the browser's command line after chrome://flags apply, so they did nothing there) and Helium's colours; Helium's own flags (their `ardia-*` ids, chrome://flags text, and the removed updater channel and update server flags) are in `chromium-helium-branding-mac.patch` and `chromium-helium-branding-linux.patch`. `cr:chrome-product` is Ardia's mark, Helium's indigo palette is reverted (`helium-color-scheme`), the onboarding page and Helium's uBlock Origin aren't registered (their `-off` patches leave out their paks), and `chrome/app/theme/chromium/BRANDING` is Chromium's again (Ardia builds with its own, `chromium-branding.patch`) | Never while the tree carries Helium; a hunk goes when Helium drops the literal or service it covers |
 | `chromium-helium-branding-mac.patch` | The Mac half of the branding patch: Helium's own flag switches (`helium-noise*`, `helium-split-clienthello`, `helium-native-frame-materials`, …) are `ardia-*`, their chrome://flags text says Ardia, Helium's update channel and update server flags are gone, and the full disk access dialog Helium carries (from Brave) has no help link to Helium's site | With `chromium-helium-branding.patch`: a hunk goes when Helium renames or drops the flag, or drops the dialog's link |
-| `chromium-helium-branding-linux.patch` | The Linux half of the branding patch: the same flag switches, chrome://flags text and removed update channel and update server flags as the Mac half, on Linux's copy of `helium_flag_choices.h` and `helium_flag_entries.h` (Linux shows `helium-middle-click-paste-enabled` too, renamed) | With `chromium-helium-branding.patch`: a hunk goes when Helium renames or drops its flag |
+| `chromium-helium-branding-linux.patch` | The Linux half of the branding patch: the same flag switches, chrome://flags text and removed update channel and update server flags as the Mac half, on Linux's copy of `helium_flag_choices.h` and `helium_flag_entries.h`, which since Helium 0.23 is the same as the Mac's (both rename `helium-middle-click-paste-enabled`) | With `chromium-helium-branding.patch`: a hunk goes when Helium renames or drops its flag |
 | `chromium-browser-tests-without-background-mode-mac.patch` | Gates the Mac browser-test dependency on the background extensions target. Ardia sets `enable_background_mode=false` | Chromium gates the dependency itself |
 | `chromium-browser-tests-without-background-mode-linux-win.patch` | Gates the Linux and Windows browser-test dependency on the background extensions target. Ardia sets `enable_background_mode=false` | Chromium gates the dependency itself |
 | `chromium-private-profile-browser-lifetime.patch` | Chromium owns teardown for private profiles that have had a Browser. Its manager checks weak profile identity after deleting a Browser | Chromium provides a private-profile keepalive and safe destruction sequencing |
@@ -759,7 +759,7 @@ Rules for editing the tree after the first build:
      checkout first and syncing again took 3.5 minutes in all, so do that up front.
   5. Step 3's `guard` stage fails when a skipped patch has left Helium's series (check what replaced it) or an
      applied one now touches what a skip protects (Safe Storage, password saving, Sparkle, the product dir, mDNS);
-     `GUARD_ALLOWED` in `03-helium.py` lists the hits reviewed for 0.19.4 (unchanged through 0.22.4). A patch that no longer applies without
+     `GUARD_ALLOWED` in `03-helium.py` lists the hits reviewed for 0.19.4 (unchanged through 0.23.1). A patch that no longer applies without
      fuzz fails `patches`, and names any skipped patch that shares its files.
   6. Our patches and the hooks may need their context refreshed; `series.py check` and `apply.sh --check` say
      which. A patch whose file moved is rewritten for the new path, and the new path's file goes into the series
@@ -767,8 +767,12 @@ Rules for editing the tree after the first build:
 
 ## Helium
 
-[Helium](https://github.com/imputnet/helium-chromium) is built on ungoogled-chromium. Step 3 (`03-helium.py`) applies
-helium-chromium 0.22.4's series and then helium-macos 0.22.4.1's, as `patch -p1 -l -N` with no fuzz (Helium allows 2).
+[Helium](https://github.com/imputnet/helium-chromium) is built on ungoogled-chromium. Step 3 (`03-helium.py`) copies
+helium-chromium 0.23.1's own source files (its `chromium/` directory) into the tree, then applies helium-chromium's
+series and then helium-macos 0.23.1.1's (helium-linux has none), as `patch -p1 -l -N` with no fuzz (Helium allows 2).
+Since 0.23 helium-chromium's series holds every platform's patches, and Helium applies all of them on every platform
+(a later platform patch can build on an earlier one: `helium/windows/honor-swiftshader-buildflag` on
+`helium/macos/respect-swiftshader-buildflag`), so step 3 does too, with one skip list for every platform.
 Helium's build-time downloads (its uBlock Origin, the onboarding page, the non-free search engine data) are never
 fetched, and the hunks of its patches that edit them are left out.
 
@@ -781,11 +785,14 @@ fetched, and the hunks of its patches that edit them are left out.
 | `ungoogled-chromium/fix-building-without-mdns-and-service-discovery` | empties `DnsSdDeviceLister`; the Cast dialog needs mDNS |
 | `helium/macos/change-keychain-name` | renames the Safe Storage item; every user's passwords and cookies are encrypted with "Ardia Safe Storage" (`chromium-safe-storage-name.patch`) |
 | `helium/macos/change-product-dir-name` | moves the fallback product dir to `net.imput.helium` |
-| `helium/macos/updater/{sparkle-glue,sparkle2-integration}` | Sparkle inside the framework; the app has its own updater |
+| `helium/macos/updater/{sparkle-glue,sparkle2-integration}`, helium-macos's `helium/macos/updater/sparkle-sources` | Sparkle inside the framework (and Sparkle's own sources, never downloaded); the app has its own updater |
 | `helium/ui/crash-dialog` | a startup infobar asking to upload crashes to `crash.helium.computer` |
 | `helium/core/use-system-python3`, `helium/core/rbe-nativelink-config`, `helium/macos/rbe-linux-clang-wrapper` | Helium's build setup (`.gn`'s `script_executable` would rerun every action; its remote build) |
 | `helium/macos/chromium-signing` | Helium's signing flow; `scripts/release.sh` signs Ardia |
-| `helium/core/pins/{pin-state,pin-sync,sync-splits,sync-drags,hibernate-on-close,pinned-url,open-links-outside,migrate-legacy-pins,persistent-pins-pref}`, `helium/ui/{pins-ui,drag-to-pin}` | Helium 0.22.2's shared pinned tabs (and 0.22.4's pref that turns them off), their tab-strip UI and 0.22.4's pinning by drag in that tab strip; Ardia keeps its own pins in the sidebar |
+| `helium/core/pins/{pin-state,pin-sync,sync-splits,sync-drags,hibernate-on-close,pinned-url,open-links-outside,persistent-pins-pref}`, `helium/ui/{pins-ui,drag-to-pin}` | Helium 0.22.2's shared pinned tabs (and 0.22.4's pref that turns them off), their tab-strip UI and 0.22.4's pinning by drag in that tab strip; Ardia keeps its own pins in the sidebar |
+| `helium/core/drm-consent`, `helium/settings/drm-settings`, `helium/ui/{drm-page-info,drm-permission-prompt}` | Helium 0.23's Widevine consent: every page's key systems lose Widevine until a local-state consent pref and a site permission allow it, granted from Chrome's own prompt and Settings; Ardia keeps its own Widevine flow (`chromium-widevine-without-cdm`, the component updater). The guard fails on any applied patch that reaches the gate (`WidevineConsent`, `IsWidevineAllowed`, `RequestWidevineAccess`) |
+| `helium/linux/{change-chromium-branding,rename-chrome-binary}` | Ardia's own Linux desktop identity, data directory and launcher (`chromium-linux-branding.patch`) |
+| `ungoogled-chromium/windows/windows-disable-encryption`, `helium/windows/rbe-linux-workers`, `helium/windows/updater/*` | Windows' unencrypted-storage switch, Helium's remote build and WinSparkle ([build-windows.md](build-windows.md#helium-for-windows)) |
 
 The `guard` stage checks, before anything is applied, that every skipped patch is still in Helium's series and that no
 applied patch's added lines touch what a skip protects, beyond the reviewed hits in `GUARD_ALLOWED`. Some patches
@@ -895,6 +902,53 @@ step is checked against the bot's own comments, so a run that failed halfway is 
 repeated comment. Run it locally with `GITHUB_TOKEN=$(gh auth token) node scripts/engine/upstream-pins.mjs` (add
 `--issue --dry-run` with `GITHUB_REPOSITORY` to see the issue plan; real writes come only from the workflow), or
 dispatch the workflow with `dry_run`. The script and the workflow sit outside every engine key.
+
+### 0.22.6 → 0.23.1 (Chromium 159.0.8154.58, 2026-12-10)
+
+A new Chromium milestone, through Helium 0.23.1, helium-macos 0.23.1.1, helium-linux 0.23.1.1 and helium-windows
+0.23.1.1 (all three submodules sit exactly on the 0.23.1 tag, `42bc655`). Chromium's tag `159.0.8154.58` is
+`dddaafb376ca`. What changed in Helium, and what we did:
+
+- **Helium's layout.** helium-chromium moved every file Helium authors out of its patches into a `chromium/` directory
+  that its `patches.py` copies into the tree before the series (310 files; the 3 under `third_party/ublock/` stay out
+  with the omitted downloads), and moved every platform's patches into its own series: ungoogled-chromium's
+  `macos/` and `windows/` patches in the middle, `helium/{macos,linux,windows}/` at the end. helium-macos keeps only
+  `sparkle-sources`, helium-windows four WinSparkle patches and a clang backport, helium-linux no series at all.
+  Helium applies the whole series on every platform, and its platform patches build on each other
+  (`honor-swiftshader-buildflag` on `respect-swiftshader-buildflag`), so step 3 now copies `chromium/` and applies
+  the whole series everywhere, with one skip list; skips of a platform repository's own series stay per repository.
+  Each tree gains the other platforms' patches Helium ships on it, guarded to their own platform in code. The
+  `helium.desktop` fix-up runs on every platform, and Windows' guard allowlists the Mac keychain patch's `os_crypt`
+  lines (all inside `IS_MAC`). Linux no longer gets ungoogled's `portablelinux/use-oauth2-client-switches-as-default`,
+  which Helium dropped.
+- **Skips.** New: Helium's Widevine consent (`drm-consent` with its Settings, page info and prompt patches), which
+  hides Widevine from every page until a consent pref and a site permission allow it; `sparkle-sources` and
+  `winsparkle-no-autolink` (Sparkle sources Ardia never downloads). Gone from Helium: `migrate-legacy-pins`. Taken as
+  Helium ships them: `disable-payment-apis`, `disable-google-features`, `remove-dead-web-apis`,
+  `disable-top-chrome-webui-preload`, `widevine-vmp` (inert without CDM host verification), `ublock-selector-tokens`,
+  `compact-profile-menu` and `disable-depot-tools-telemetry`. Helium removed its QUIC v2 flag, its sync vault and
+  provider patches and its upstream V8 and CRLSet fixes (in 159). The guard passes with the reviewed hits on every
+  platform (mac: 38 skips, 396 applied patches, 4 hits; Linux: 37, 396, 4; Windows: 41 skips, 15 hits).
+- **Our series.** Two patches left: `chromium-mac-secure-input-window-focus` (159 has upstream 998a3a35) and
+  `chromium-remoting-dialog-without-browser-view` (159 has no media remoting dialog). Remade for 159:
+  `chromium-helium-branding` (the services row is in `privacy_page.html.ts`; the omnibox's `helium://` copy moved
+  into `GetUrlForCopyOfUnmodifiedText`), both flag-branding halves (the two flag headers are now the same on every
+  platform, Linux's middle-click paste entry included), `chromium-autofill-address-bubble-window` (the save-card
+  handler lookup moved into `AutofillBubbleControllerBase`, which already returns null without a browser; only the
+  `DoShowBubble` check stays), `chromium-side-panel-hook` (the organizer panel branches are gone),
+  `chromium-mac-async-root-frame-sink-teardown` (the Mac branch sits before 159's own Ozone one),
+  `chromium-temporary-tab-restore-hook`, `chromium-ungoogled-disable-missing-key-warning`, `chromium-linux-branding`
+  (the desktop name moved to `base/version_info/nix/version_extra_utils.cc`), `chromium-linux-devtools-authority`,
+  `chromium-linux-companion-browsers`, `chromium-linux-wayland-cursor-fallback` and `chromium-linux-wayland-hosted-pages`;
+  the rest needed context only. On Windows `chromium-win-install-names`, `chromium-win-webui-user-data-dir`,
+  `chromium-win-autoplay-policy` and `chromium-win-hosted-theme-change` were remade, and `series_win.py`'s
+  already-applied check now needs exact context: with `patch`'s default fuzz it took
+  `chromium-helium-behavior-switches-off`, which only removes rows between look-alike rows, as applied and left it out.
+- **Series bases** were packed from fresh trees on `mini2`: Chromium `159.0.8154.58` with the DEPS checkouts Helium's
+  and our patches touch (`angle`, `boringssl`, `dawn`, `devtools-frontend`, `search_engines_data`, `depot_tools`) at
+  their DEPS revisions, the pinned Helium checkouts, `run-step3.py`, `run-capture.py`, `04-series.sh`, then
+  `series-base-pack.py pack`. Engine CI leaves a pull request that changes the pins out of its builds (a new tree
+  generation), so every platform's tree is reseeded with Engine seed after the merge.
 
 ### 0.22.2 → 0.22.4 (Chromium 158.0.8127.88, 2026-11-24)
 
