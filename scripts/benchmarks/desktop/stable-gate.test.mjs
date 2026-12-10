@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { GATE_ROWS } from "./gate-verdict.mjs";
+import { GPUI_PHASES } from "./gpui-driver.mjs";
+import { previousStable } from "./stable-gate-previous.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const macOnly = { skip: process.platform !== "darwin" && "stable-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
+
+const BENCH_STUB = `#!/bin/sh
+printf '%s\\n' "$*" >> "$SG_CALLS"
+case "$1" in
+  */gate-verdict.mjs) printf '%s' "$SG_VERDICT"; exit "\${SG_VERDICT_STATUS:-0}" ;;
+  */stable-gate-previous.mjs) cat >/dev/null; printf '%s' "$SG_PREVIOUS"; exit 0 ;;
+esac
+case "$*" in
+  *"--only prepare"*) exit "\${SG_PREP_STATUS:-0}" ;;
+esac
+exit "\${SG_ROUND_STATUS:-0}"
+`;
+
+function executable(file, text) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  chmodSync(file, 0o755);
+}
+
+function fakeApp(dir, version, gpui = true) {
+  const contents = join(dir, "Ardia.app", "Contents");
+  mkdirSync(contents, { recursive: true });
+  writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>${gpui ? "<key>ArdiaMacApp</key><string>gpui</string>" : ""}<key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`);
+  return join(dir, "Ardia.app");
+}
+
+function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], args = () => [], env = {}, locked = true, before = () => {} }, inspect) {
+  const scratch = mkdtempSync("/tmp/sgh-");
+  try {
+    const repo = join(scratch, "repo");
+    const script = join(repo, "scripts/benchmarks/desktop/stable-gate.sh");
+    mkdirSync(dirname(script), { recursive: true });
+    copyFileSync(join(here, "stable-gate.sh"), script);
+    copyFileSync(join(here, "stable-gate-previous.mjs"), join(dirname(script), "stable-gate-previous.mjs"));
+    executable(join(repo, "scripts/agent/unregister-builds"), "#!/bin/sh\nexit 0\n");
+    executable(join(repo, "scripts/agent/locked"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${join(scratch, "locked.args")}"\nexit 75\n`);
+    execFileSync("git", ["init", "-q", repo]);
+    executable(join(scratch, "bin", "node"), BENCH_STUB);
+    executable(join(scratch, "bin", "curl"), `#!/bin/sh\nprintf 'curl %s\\n' "$*" >> "$SG_CALLS"\nprintf '[]'\n`);
+    const ctx = {
+      scratch,
+      candidate: fakeApp(join(scratch, "candidate"), ...candidate),
+      control: fakeApp(join(scratch, "control"), ...control),
+      bundle: join(scratch, "control.jsbundle"),
+      out: join(scratch, "o"),
+    };
+    writeFileSync(ctx.bundle, "bench bundle");
+    before(ctx);
+    const calls = join(scratch, "calls");
+    const run = spawnSync("bash", [script, ...args(ctx)], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, SG_CALLS: calls, ...(locked ? { STABLE_GATE_LOCKED: "1" } : {}), ...env },
+    });
+    const lockArgs = existsSync(join(scratch, "locked.args")) ? readFileSync(join(scratch, "locked.args"), "utf8").trim() : null;
+    const callLines = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
+    return inspect({ ...ctx, run, lockArgs, calls: callLines, log: `${run.stdout}${run.stderr}` });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+test("the gate runs under the perflab lock, waiting GATE_LOCK_WAIT seconds, with every argument passed on", macOnly, () => {
+  withGate({ locked: false, args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle, "--rounds", "3"] }, ({ run, lockArgs, calls, candidate, control, bundle, scratch, log }) => {
+    assert.equal(run.status, 75, log);
+    assert.equal(lockArgs, `perflab --wait 3600 -- env STABLE_GATE_LOCKED=1 ${join(scratch, "repo/scripts/benchmarks/desktop/stable-gate.sh")} ${candidate} --control ${control} --control-bundle ${bundle} --rounds 3`);
+    assert.deepEqual(calls, []);
+  });
+  withGate({ locked: false, env: { GATE_LOCK_WAIT: "60" }, args: (c) => [c.candidate] }, ({ lockArgs }) => {
+    assert.match(lockArgs, /^perflab --wait 60 -- env STABLE_GATE_LOCKED=1 /);
+  });
+});
+
+test("bad arguments stop before the lock is taken", macOnly, () => {
+  const cases = [
+    [() => [], /usage|Stable perf gate/],
+    [(c) => [c.candidate, "--rounds", "1"], /--rounds is 2 to 9/],
+    [(c) => [c.candidate, "--previous", "0.2.51-nightly.5"], /a nightly is never a control/],
+    [(c) => [c.candidate, "--previous", "0.2.50", "--control", c.control], /both name the control/],
+    [(c) => [c.candidate, "--port", "x"], /--port takes a port number/],
+  ];
+  for (const [args, message] of cases) {
+    withGate({ locked: false, args }, ({ run, lockArgs, log }) => {
+      assert.equal(run.status, 64, log);
+      assert.match(log, message);
+      assert.equal(lockArgs, null);
+    });
+  }
+});
+
+test("a nightly candidate, a React Native candidate and a nightly control are refused", macOnly, () => {
+  withGate({ candidate: ["0.2.51-nightly.5", true], args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle, "--out", c.out] }, ({ run, calls, log }) => {
+    assert.equal(run.status, 64, log);
+    assert.match(run.stderr, /not a stable: a nightly takes quick-gate\.sh/);
+    assert.deepEqual(calls, []);
+  });
+  withGate({ candidate: ["0.2.51", false], args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle] }, ({ run, log }) => {
+    assert.equal(run.status, 10, log);
+    assert.match(run.stderr, /isn't the GPUI app/);
+  });
+  withGate({ control: ["0.2.51-nightly.5", true], args: (c) => [c.candidate, "--control", c.control] }, ({ run, log }) => {
+    assert.equal(run.status, 64, log);
+    assert.match(run.stderr, /a nightly is never a stable's control/);
+  });
+});
+
+test("a React Native control needs its own bench bundle; a GPUI control takes none", macOnly, () => {
+  withGate({ args: (c) => [c.candidate, "--control", c.control] }, ({ run, calls, log }) => {
+    assert.equal(run.status, 64, log);
+    assert.match(run.stderr, /the control 0\.2\.50 is the React Native app: pass its own bench bundle with --control-bundle/);
+    assert.deepEqual(calls, []);
+  });
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle] }, ({ run, log }) => {
+    assert.equal(run.status, 64, log);
+    assert.match(run.stderr, /is the GPUI app, which runs no bench bundle/);
+  });
+  withGate({ env: { SG_PREP_STATUS: "1" }, args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle, "--out", c.out] }, ({ run, calls, bundle, log }) => {
+    assert.equal(run.status, 12, log);
+    assert.match(run.stdout, /0\.2\.51 \(candidate, gpui\) against 0\.2\.50 \(control, react-native\)/);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /native-bench\.mjs --port 9388 --template-cache .*\/o\/templates --adhoc --only prepare --app .*\/o\/candidate\/Ardia\.app --control .*\/o\/control\/Ardia\.app --control-bundle (\S+) --label candidate --control-label control --out .*\/o\/prep$/);
+    assert.equal(calls[0].match(/--control-bundle (\S+)/)[1], bundle);
+  });
+});
+
+test("the rounds run the full launch, session and windows phases, interleaved, and the verdict judges them pooled", macOnly, () => {
+  const verdict = "| row | control | candidate |\ngate: pass (2 rounds)";
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_VERDICT: verdict }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, calls, out, log }) => {
+    assert.equal(run.status, 0, log);
+    assert.equal(calls.length, 4, calls.join("\n"));
+    for (const [i, call] of calls.slice(1, 3).entries()) {
+      assert.match(call, new RegExp(`--prepared --app .*/o/prep/candidate/app/Ardia\\.app --control .*/o/prep/control/app/Ardia\\.app --only launch,session,windows --launch-runs 6 --runs 2 --label candidate --control-label control --out .*/o/round${i + 1}$`));
+      assert.doesNotMatch(call, /--quick|--control-bundle/);
+    }
+    assert.match(calls[3], /gate-verdict\.mjs --control control --candidate candidate --launch-runs 6 --runs 2 --json .*\/o\/verdict\.json .*\/o\/round1 .*\/o\/round2$/);
+    assert.doesNotMatch(calls[3], /--quick/);
+    assert.equal(readFileSync(join(out, "verdict.md"), "utf8"), `${verdict}\n`);
+  });
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_ROUND_STATUS: "1" }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, log }) => {
+    assert.equal(run.status, 13, log);
+    assert.match(run.stderr, /round 1 failed/);
+  });
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_VERDICT: "gate: FAIL (tab switch → shown)", SG_VERDICT_STATUS: "1" }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, log }) => {
+    assert.equal(run.status, 1, log);
+    assert.match(run.stdout, /gate: FAIL \(tab switch → shown\)/);
+  });
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_VERDICT: "" }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, log }) => {
+    assert.equal(run.status, 15, log);
+    assert.match(run.stderr, /printed no verdict/);
+  });
+});
+
+test("an --out too deep for the control socket is refused before anything is prepared", macOnly, () => {
+  withGate({ args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle, "--out", join(c.scratch, "x".repeat(60))] }, ({ run, calls, log }) => {
+    assert.equal(run.status, 64, log);
+    assert.match(run.stderr, /too deep: .*round2\/candidate\/data\/session-9\/ArdiaControl\.sock/);
+    assert.deepEqual(calls, []);
+  });
+});
+
+test("without --control the gate downloads the newest published stable below the candidate", macOnly, () => {
+  withGate({ env: { SG_PREVIOUS: "" }, args: (c) => [c.candidate, "--out", c.out] }, ({ run, calls, log }) => {
+    assert.equal(run.status, 10, log);
+    assert.match(run.stderr, /no published stable below 0\.2\.51 to compare with/);
+    assert.equal(calls.length, 2, calls.join("\n"));
+    assert.ok(calls.some((call) => /^curl .*https:\/\/api\.github\.com\/repos\/ardia-browser\/ardia\/releases\?per_page=60$/.test(call)), calls.join("\n"));
+    assert.ok(calls.some((call) => /stable-gate-previous\.mjs 0\.2\.51$/.test(call)), calls.join("\n"));
+  });
+});
+
+test("the previous stable is the newest published stable with a DMG below the candidate, never a nightly, draft or prerelease", () => {
+  const release = (tag, extra = {}) => ({ tag_name: tag, draft: false, prerelease: false, assets: [{ name: `Ardia-${tag.replace(/^v/, "")}.dmg` }], ...extra });
+  const releases = [
+    release("v0.2.51-nightly.5", { prerelease: true }),
+    release("v0.2.52"),
+    release("v0.2.51"),
+    release("v0.2.50"),
+    release("v0.2.10"),
+    release("v0.2.49", { draft: true }),
+    release("v0.2.9"),
+    release("nightly", { prerelease: true }),
+  ];
+  assert.equal(previousStable(releases, "0.2.51"), "0.2.50");
+  assert.equal(previousStable(releases, "0.2.53"), "0.2.52");
+  assert.equal(previousStable(releases, "0.2.11"), "0.2.10");
+  assert.equal(previousStable([release("v0.2.50", { assets: [] }), release("v0.2.48")], "0.2.51"), "0.2.48");
+  assert.equal(previousStable(releases, "0.2.9"), "");
+  assert.throws(() => previousStable(releases, "0.2.51-nightly.6"), /isn't a stable version/);
+});
+
+test("the gate's phases and flags are ones native-bench runs on the GPUI app and gate-verdict judges", () => {
+  for (const phase of ["launch", "session", "windows", "prepare"]) assert.ok(GPUI_PHASES.includes(phase), phase);
+  const bench = readFileSync(join(here, "native-bench.mjs"), "utf8");
+  for (const flag of ["adhoc", "only", "launch-runs", "runs", "control-bundle", "control-label", "prepared", "template-cache", "label", "port"]) {
+    assert.match(bench, new RegExp(`(^|\\s|")${flag}"?: \\{ type:`, "m"), flag);
+  }
+  const verdict = readFileSync(join(here, "gate-verdict.mjs"), "utf8");
+  for (const flag of ["launch-runs", "runs", "json", "control", "candidate"]) assert.match(verdict, new RegExp(`"?${flag}"?: \\{ type:`), flag);
+  assert.ok(GATE_ROWS.some(([row]) => row === "tab switch → shown"));
+  const gate = readFileSync(join(here, "stable-gate.sh"), "utf8");
+  assert.match(gate, /--only launch,session,windows --launch-runs 6 --runs 2/);
+  assert.match(gate, /gate-verdict\.mjs" --control control --candidate candidate --launch-runs 6 --runs 2/);
+});
