@@ -1,0 +1,252 @@
+use std::time::Duration;
+
+use ardia_state::model::TabPin;
+use ardia_state::settings::SettingsPatch;
+use ardia_state::{Action, ProfileId, TabId};
+use gpui::TestAppContext;
+
+use super::support::Browser;
+use crate::sidebar::motion_clock;
+
+#[derive(Clone, Copy, Debug)]
+struct Space {
+    top_apps: usize,
+    pinned_rows: usize,
+}
+
+struct Spaces {
+    browser: Browser,
+    home: ProfileId,
+    work: ProfileId,
+    rows: Vec<TabId>,
+}
+
+fn fill(browser: &Browser, cx: &mut TestAppContext, name: &str, space: Space) -> Vec<TabId> {
+    let mut rows = Vec::new();
+    for i in 0..space.top_apps {
+        let tab = browser.new_tab(cx, &format!("https://{name}-app-{i}.test/"));
+        browser.act(
+            cx,
+            Action::SetPin {
+                tab,
+                pin: Some(TabPin::TILE),
+            },
+        );
+    }
+    for i in 0..space.pinned_rows {
+        let tab = browser.new_tab(cx, &format!("https://{name}-pin-{i}.test/"));
+        browser.act(
+            cx,
+            Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(TabPin::Row),
+            },
+        );
+        rows.push(tab);
+    }
+    rows.push(browser.new_tab(cx, &format!("https://{name}-row.test/")));
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: rows[0].clone(),
+        },
+    );
+    rows
+}
+
+fn switch(browser: &Browser, cx: &mut TestAppContext, profile: &ProfileId) {
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: profile.clone(),
+        },
+    );
+}
+
+fn spaces(
+    cx: &mut TestAppContext,
+    look: &[(&str, serde_json::Value)],
+    home: Space,
+    work: Space,
+) -> Spaces {
+    let browser = Browser::open(cx);
+    let patch = look
+        .iter()
+        .fold(SettingsPatch::new(), |patch, (key, value)| {
+            patch.set(key, value.clone())
+        });
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch,
+            from_sync: false,
+        },
+    );
+    let home_id = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("the window")
+        .profile_id
+        .clone();
+    let mut rows = fill(&browser, cx, "home", home);
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    let work_id = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != home_id)
+        .cloned()
+        .expect("the work space");
+    switch(&browser, cx, &work_id);
+    rows.extend(fill(&browser, cx, "work", work));
+    switch(&browser, cx, &home_id);
+    motion_clock::step_by_hand();
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    Spaces {
+        browser,
+        home: home_id,
+        work: work_id,
+        rows,
+    }
+}
+
+fn row_selector(tab: &TabId) -> &'static str {
+    Box::leak(format!("tab-row:{}", tab.as_str()).into_boxed_str())
+}
+
+fn misplaced_rows(s: &Spaces, cx: &mut TestAppContext, frame: &str) -> Vec<String> {
+    let window = s.browser.window.as_str().to_owned();
+    s.rows
+        .iter()
+        .filter_map(|tab| {
+            let recorded = crate::sidebar::list_motion::row_top(&window, tab)?;
+            let drawn = f32::from(s.browser.bounds(cx, row_selector(tab))?.origin.y);
+            ((recorded - drawn).abs() > 0.5).then(|| {
+                format!("{frame}: {tab:?} recorded at y={recorded:.1} but drawn at y={drawn:.1}")
+            })
+        })
+        .collect()
+}
+
+fn film(
+    cx: &mut TestAppContext,
+    look: &[(&str, serde_json::Value)],
+    home: Space,
+    work: Space,
+) -> Vec<String> {
+    let s = spaces(cx, look, home, work);
+    let case = format!("{look:?} {home:?} -> {work:?}");
+    let pill = |s: &Spaces, cx: &mut TestAppContext, frame: &str| {
+        s.browser.bounds(cx, "selected-row-pill").map(|bounds| {
+            format!(
+                "{case} {frame}: the selected-row pill shows at {bounds:?} with every row on screen"
+            )
+        })
+    };
+    let mut wrong: Vec<String> = pill(&s, cx, "at rest").into_iter().collect();
+    for (leg, target) in [("to work", s.work.clone()), ("back home", s.home.clone())] {
+        switch(&s.browser, cx, &target);
+        for f in 0..36 {
+            s.browser.redraw(cx);
+            let frame = format!("{leg} frame {f}");
+            wrong.extend(pill(&s, cx, &frame));
+            wrong.extend(
+                misplaced_rows(&s, cx, &frame)
+                    .into_iter()
+                    .map(|m| format!("{case} {m}")),
+            );
+            motion_clock::advance(Duration::from_millis(16));
+        }
+    }
+    motion_clock::run_freely();
+    wrong
+}
+
+const LOOKS: &[&[(&str, &str)]] = &[
+    &[("addressBar", "sidebar")],
+    &[("addressBar", "toolbar")],
+    &[("addressBar", "sidebar"), ("appearance", "dark")],
+    &[("addressBar", "sidebar"), ("interfaceStyle", "glass")],
+    &[("addressBar", "sidebar"), ("sidebarSide", "right")],
+    &[("addressBar", "sidebar"), ("minimalismMode", "true")],
+];
+
+fn look(pairs: &[(&'static str, &'static str)]) -> Vec<(&'static str, serde_json::Value)> {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            let value = match *value {
+                "true" => serde_json::Value::Bool(true),
+                text => serde_json::Value::from(text),
+            };
+            (*key, value)
+        })
+        .collect()
+}
+
+fn assert_clean(wrong: Vec<String>) {
+    assert!(
+        wrong.is_empty(),
+        "a space switch drew sidebar rows somewhere other than where it recorded them:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[gpui::test]
+fn a_space_switch_from_two_top_apps_to_none_keeps_every_row_where_it_is_drawn(
+    cx: &mut TestAppContext,
+) {
+    let mut wrong = Vec::new();
+    for pairs in LOOKS {
+        wrong.extend(film(
+            cx,
+            &look(pairs),
+            Space {
+                top_apps: 2,
+                pinned_rows: 0,
+            },
+            Space {
+                top_apps: 0,
+                pinned_rows: 0,
+            },
+        ));
+    }
+    assert_clean(wrong);
+}
+
+#[gpui::test]
+fn a_space_switch_between_top_app_counts_and_pinned_rows_keeps_every_row_where_it_is_drawn(
+    cx: &mut TestAppContext,
+) {
+    let look = look(LOOKS[0]);
+    let mut wrong = Vec::new();
+    for (home, work) in [
+        ((0, 2), (2, 0)),
+        ((4, 0), (1, 2)),
+        ((1, 2), (4, 0)),
+        ((2, 2), (0, 0)),
+    ] {
+        wrong.extend(film(
+            cx,
+            &look,
+            Space {
+                top_apps: home.0,
+                pinned_rows: home.1,
+            },
+            Space {
+                top_apps: work.0,
+                pinned_rows: work.1,
+            },
+        ));
+    }
+    assert_clean(wrong);
+}
