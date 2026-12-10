@@ -1123,6 +1123,113 @@ mod mac {
         }
     }
 
+    fn shoot_settings_sync_pairing() {
+        for dark in [false, true] {
+            let platform = gpui_platform::current_platform(true);
+            let mut cx = HeadlessAppContext::with_platform(
+                platform.text_system(),
+                Arc::new(()),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.update(bind_global_keybindings);
+            let host = MockUiHost::fresh();
+            let relay_path =
+                ardia_ui::sync_api::relay_location(ardia_ui::sync_api::DEFAULT_RELAY_URL);
+            let info = ardia_ui::sync_api::FolderInfo {
+                path: relay_path.clone(),
+                exists: true,
+                writable: true,
+                ..ardia_ui::sync_api::FolderInfo::default()
+            };
+            let mut status = ardia_ui::host_data::SyncStatus {
+                enabled: true,
+                folder: Some(relay_path),
+                ..Default::default()
+            };
+            status.engine.state = ardia_ui::sync_api::SyncState::Updated;
+            status.engine.folder_info = Some(info.clone());
+            host.set_sync_status(status);
+            host.queue_sync_answer(ardia_ui::sync_api::SyncAnswer::Folder(Some(info)));
+            host.queue_sync_answer(ardia_ui::sync_api::SyncAnswer::PairingOpened(
+                ardia_ui::sync_api::PairingSlotView {
+                    slot_id: "slot-demo".to_owned(),
+                    code: "K7M3XP".to_owned(),
+                    expires_at_ms: 9_999_999_999_999,
+                },
+            ));
+            host.open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+                .expect("a window");
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", if dark { "dark" } else { "light" }),
+                from_sync: false,
+            });
+            let shared: Arc<dyn UiHost> = host.clone();
+            let handle = cx
+                .update(|cx| {
+                    ardia_ui::settings::request_pane(ardia_ui::settings::rows::Pane::General, cx);
+                    ardia_ui::open_settings_window(shared, cx)
+                })
+                .expect("settings open");
+            let mut shot = Shot {
+                cx,
+                host,
+                window: WindowId::new("settings"),
+                handle,
+            };
+            shot.settle();
+            let _ = reveal(&mut shot, "sync-connect");
+            let connect_bounds = shot
+                .cx
+                .update_window(shot.handle, |_, window, _| {
+                    window.debug_bounds("sync-connect")
+                })
+                .expect("window open")
+                .expect("sync-connect");
+            click_point(&mut shot, connect_bounds.center());
+            shot.settle();
+            let open_bounds = shot
+                .cx
+                .update_window(shot.handle, |_, window, _| {
+                    window.debug_bounds("sync-pairing-open")
+                })
+                .expect("window open")
+                .expect("sync-pairing-open");
+            click_point(&mut shot, open_bounds.center());
+            shot.settle();
+            shot.save(
+                if dark {
+                    "settings-sync-pairing-dark"
+                } else {
+                    "settings-sync-pairing-light"
+                },
+                0,
+                720,
+            );
+        }
+    }
+
+    fn click_point(shot: &mut Shot, position: Point<Pixels>) {
+        mouse(
+            shot,
+            PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+        );
+        mouse(
+            shot,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }),
+        );
+    }
+
     fn shoot_the_auto_hide_tabs_row_in_settings() {
         for dark in [false, true] {
             let platform = gpui_platform::current_platform(true);
@@ -2692,6 +2799,7 @@ mod mac {
             ("sidebar-media-card", shoot_the_sidebar_media_card),
             ("bulk-sleep-menus", shoot_bulk_sleep_tab_menus),
             ("settings-sync", shoot_settings_sync_location),
+            ("settings-sync-pairing", shoot_settings_sync_pairing),
         ];
         if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {
             for &(name, film) in films {

@@ -62,6 +62,28 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
         },
         SyncAction::SyncNow => SyncAnswer::Flag(engine.sync_now()),
         SyncAction::RecreateFolder => SyncAnswer::Recreated(engine.recreate_folder()),
+        SyncAction::OpenPairing => match engine.open_pairing() {
+            Ok(slot) => SyncAnswer::PairingOpened(slot),
+            Err(err) => SyncAnswer::Failed(err),
+        },
+        SyncAction::PollPairing(slot_id) => match engine.poll_pairing(&slot_id) {
+            Ok(state) => SyncAnswer::PairingState(state),
+            Err(err) => SyncAnswer::Failed(err),
+        },
+        SyncAction::ConfirmPairing(slot_id) => match engine.confirm_pairing(&slot_id) {
+            Ok(()) => SyncAnswer::Done,
+            Err(err) => SyncAnswer::Failed(err),
+        },
+        SyncAction::JoinWithPairingCode { relay_url, code } => {
+            match engine.join_with_pairing_code(&relay_url, &code) {
+                Ok(slot) => SyncAnswer::PairingOpened(slot),
+                Err(err) => SyncAnswer::Failed(err),
+            }
+        }
+        SyncAction::CompletePairingJoin(slot_id) => match engine.complete_pairing_join(&slot_id) {
+            Ok(state) => SyncAnswer::PairingState(state),
+            Err(err) => SyncAnswer::Failed(err),
+        },
         SyncAction::ChooseFolder => {
             let current = engine.published().folder;
             let picked = platform::choose_folder(engine, current);

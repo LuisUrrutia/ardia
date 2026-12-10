@@ -254,6 +254,27 @@ pub enum SyncAction {
         group: ardia_state::GroupId,
     },
     RecreateFolder,
+    OpenPairing,
+    PollPairing(String),
+    ConfirmPairing(String),
+    JoinWithPairingCode {
+        relay_url: String,
+        code: String,
+    },
+    CompletePairingJoin(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingSlotView {
+    pub slot_id: String,
+    pub code: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingPollView {
+    pub status: String,
+    pub joiner_device_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +288,8 @@ pub enum SyncAnswer {
     Folder(Option<FolderInfo>),
     Flag(bool),
     Recreated(FolderRecreateResult),
+    PairingOpened(PairingSlotView),
+    PairingState(PairingPollView),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

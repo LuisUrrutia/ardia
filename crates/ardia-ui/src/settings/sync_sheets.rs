@@ -86,6 +86,12 @@ pub enum SyncSheet {
     Connect {
         qr: Option<Arc<Image>>,
         words: Option<Vec<String>>,
+        pairing_slot_id: Option<String>,
+        pairing_code: Option<String>,
+        pairing_status: Option<String>,
+        pairing_peer: Option<String>,
+        pairing_error: Option<String>,
+        pairing_busy: bool,
     },
     Stop,
     DeleteData {
@@ -683,6 +689,12 @@ pub fn run(
             SyncSheet::Connect {
                 qr: None,
                 words: None,
+                pairing_slot_id: None,
+                pairing_code: None,
+                pairing_status: None,
+                pairing_peer: None,
+                pairing_error: None,
+                pairing_busy: false,
             },
             window,
             cx,
@@ -787,6 +799,134 @@ pub fn run(
             }
         }
         "copyWords" => ask(view, SyncAction::CopyRecoveryPhrase, cx, |_, _, _| {}),
+        "openPairing" => {
+            if let Some(SyncSheet::Connect {
+                pairing_busy,
+                pairing_error,
+                ..
+            }) = view.sync.sheet.as_mut()
+            {
+                *pairing_busy = true;
+                *pairing_error = None;
+            }
+            ask(view, SyncAction::OpenPairing, cx, |view, answer, _| {
+                if let Some(SyncSheet::Connect {
+                    pairing_slot_id,
+                    pairing_code,
+                    pairing_status,
+                    pairing_peer,
+                    pairing_error,
+                    pairing_busy,
+                    ..
+                }) = view.sync.sheet.as_mut()
+                {
+                    *pairing_busy = false;
+                    match answer {
+                        SyncAnswer::PairingOpened(slot) => {
+                            *pairing_slot_id = Some(slot.slot_id);
+                            *pairing_code = Some(slot.code);
+                            *pairing_status = Some("open".to_owned());
+                            *pairing_peer = None;
+                            *pairing_error = None;
+                        }
+                        SyncAnswer::Failed(problem) => {
+                            *pairing_error = Some(problem);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        "pollPairing" => {
+            let slot_id = match view.sync.sheet.as_ref() {
+                Some(SyncSheet::Connect {
+                    pairing_slot_id: Some(slot_id),
+                    ..
+                }) => slot_id.clone(),
+                _ => return,
+            };
+            if let Some(SyncSheet::Connect {
+                pairing_busy,
+                pairing_error,
+                ..
+            }) = view.sync.sheet.as_mut()
+            {
+                *pairing_busy = true;
+                *pairing_error = None;
+            }
+            ask(
+                view,
+                SyncAction::PollPairing(slot_id),
+                cx,
+                |view, answer, _| {
+                    if let Some(SyncSheet::Connect {
+                        pairing_status,
+                        pairing_peer,
+                        pairing_error,
+                        pairing_busy,
+                        ..
+                    }) = view.sync.sheet.as_mut()
+                    {
+                        *pairing_busy = false;
+                        match answer {
+                            SyncAnswer::PairingState(poll) => {
+                                *pairing_status = Some(poll.status);
+                                *pairing_peer = poll.joiner_device_name;
+                                *pairing_error = None;
+                            }
+                            SyncAnswer::Failed(problem) => {
+                                *pairing_error = Some(problem);
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            );
+        }
+        "confirmPairing" => {
+            let slot_id = match view.sync.sheet.as_ref() {
+                Some(SyncSheet::Connect {
+                    pairing_slot_id: Some(slot_id),
+                    ..
+                }) => slot_id.clone(),
+                _ => return,
+            };
+            if let Some(SyncSheet::Connect {
+                pairing_busy,
+                pairing_error,
+                ..
+            }) = view.sync.sheet.as_mut()
+            {
+                *pairing_busy = true;
+                *pairing_error = None;
+            }
+            ask(
+                view,
+                SyncAction::ConfirmPairing(slot_id),
+                cx,
+                |view, answer, _| {
+                    if let Some(SyncSheet::Connect {
+                        pairing_status,
+                        pairing_error,
+                        pairing_busy,
+                        ..
+                    }) = view.sync.sheet.as_mut()
+                    {
+                        *pairing_busy = false;
+                        match answer {
+                            SyncAnswer::Done => {
+                                *pairing_status = Some("confirmed".to_owned());
+                                *pairing_error = None;
+                            }
+                            SyncAnswer::Failed(problem) => {
+                                *pairing_error = Some(problem);
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            );
+        }
         "stopConfirm" => open(
             view,
             SyncSheet::DeleteData {
@@ -1517,12 +1657,153 @@ pub fn numbered(index: usize) -> String {
     format!("{:>2} ", index + 1)
 }
 
+struct ConnectPairingView {
+    code: Option<String>,
+    status: Option<String>,
+    peer: Option<String>,
+    error: Option<String>,
+    busy: bool,
+}
+
+fn format_pairing_code(code: &str) -> String {
+    if code.len() == 6 {
+        format!("{} {}", &code[..3], &code[3..])
+    } else {
+        code.to_owned()
+    }
+}
+
+fn pairing_card(view: &SettingsWindowView, pairing: &ConnectPairingView) -> AnyElement {
+    let p = view.look.p;
+    let status = pairing.status.as_deref().unwrap_or("");
+    let peer = pairing.peer.as_deref().unwrap_or("Your other device");
+    let (title, detail, action) = match (&pairing.code, status) {
+        (Some(code), "confirmed") => (
+            format_pairing_code(code),
+            format!("Approved — {peer} is syncing now."),
+            None,
+        ),
+        (Some(code), "joined") => (
+            format_pairing_code(code),
+            format!("{peer} wants to join Ardia Sync."),
+            Some(button(
+                view,
+                "sync-pairing-approve",
+                if pairing.busy {
+                    "Approving…"
+                } else {
+                    "Approve"
+                },
+                ButtonKind::Primary,
+                pairing.busy,
+                cmd("confirmPairing"),
+            )),
+        ),
+        (Some(code), _) => (
+            format_pairing_code(code),
+            "Enter this code on your other device, then click Check.".to_owned(),
+            Some(button(
+                view,
+                "sync-pairing-check",
+                if pairing.busy { "Checking…" } else { "Check" },
+                ButtonKind::Plain,
+                pairing.busy,
+                cmd("pollPairing"),
+            )),
+        ),
+        (None, _) => (
+            "Pair With a 6-Character Code".to_owned(),
+            "Add another computer or phone without typing your 24-word recovery phrase.".to_owned(),
+            Some(button(
+                view,
+                "sync-pairing-open",
+                if pairing.busy {
+                    "Getting Code…"
+                } else {
+                    "Get Pairing Code"
+                },
+                ButtonKind::Plain,
+                pairing.busy,
+                cmd("openPairing"),
+            )),
+        ),
+    };
+    let mut card = div()
+        .debug_selector(|| "sync-pairing-card".into())
+        .mt(px(space::XL))
+        .p(px(space::ML))
+        .rounded(px(radius::tile()))
+        .border_1()
+        .border_color(p.group_border)
+        .bg(p.group_fill)
+        .flex()
+        .flex_col()
+        .gap(px(space::S))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::L))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::XXS))
+                        .child(
+                            div()
+                                .when(pairing.code.is_some(), |this| {
+                                    this.font_family(crate::look::mono_font())
+                                        .text_size(px(type_size::title()))
+                                        .line_height(px(line_height::title()))
+                                })
+                                .when(pairing.code.is_none(), |this| {
+                                    this.text_size(px(type_size::body()))
+                                        .line_height(px(line_height::body()))
+                                })
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(SharedString::from(title)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(type_size::small()))
+                                .line_height(px(line_height::body()))
+                                .text_color(p.text_secondary)
+                                .child(SharedString::from(detail)),
+                        ),
+                )
+                .children(action),
+        );
+    if let Some(err) = &pairing.error {
+        card = card.child(
+            div()
+                .text_size(px(type_size::caption()))
+                .line_height(px(line_height::caption()))
+                .text_color(p.destructive)
+                .child(SharedString::from(err.clone())),
+        );
+    }
+    card.into_any_element()
+}
+
 fn connect_sheet(
     view: &SettingsWindowView,
     qr: Option<Arc<Image>>,
     words: Option<Vec<String>>,
+    pairing: ConnectPairingView,
 ) -> AnyElement {
     let p = view.look.p;
+    let uses_relay = info_of(&view.sync_status, &view.sync)
+        .as_ref()
+        .is_some_and(|i| crate::sync_api::relay_url(&i.path).is_some())
+        || view
+            .sync_status
+            .folder
+            .as_deref()
+            .and_then(crate::sync_api::relay_url)
+            .is_some();
     let frame = SYNC_CODE_SIZE + SYNC_CODE_QUIET * 2.;
     let shown = qr.is_some();
     let code = div()
@@ -1591,6 +1872,7 @@ fn connect_sheet(
             None,
             &p,
         ))
+        .when(uses_relay, |this| this.child(pairing_card(view, &pairing)))
         .child(
             div()
                 .mt(px(space::XL))
@@ -1777,7 +2059,27 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
             error,
         } => phrase_sheet(view, folder, change, busy, error, cx),
         SyncSheet::Joined => joined_sheet(view),
-        SyncSheet::Connect { qr, words } => connect_sheet(view, qr, words),
+        SyncSheet::Connect {
+            qr,
+            words,
+            pairing_code,
+            pairing_status,
+            pairing_peer,
+            pairing_error,
+            pairing_busy,
+            ..
+        } => connect_sheet(
+            view,
+            qr,
+            words,
+            ConnectPairingView {
+                code: pairing_code,
+                status: pairing_status,
+                peer: pairing_peer,
+                error: pairing_error,
+                busy: pairing_busy,
+            },
+        ),
         SyncSheet::Stop => stop_sheet(view),
         SyncSheet::DeleteData { understood, busy } => delete_sheet(view, understood, busy),
     })

@@ -556,6 +556,115 @@ impl Relay {
         Ok(children)
     }
 
+    pub fn generate_device_key_seed() -> Result<Zeroizing<[u8; 32]>, RelayError> {
+        Ok(Zeroizing::new(random_seed()?))
+    }
+
+    pub fn device_key_pub_b64(seed: &[u8; 32]) -> String {
+        let key = SigningKey::from_bytes(seed);
+        URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes())
+    }
+
+    pub fn save_device_key_seed(
+        key_store: &dyn KeyStore,
+        device_id: &str,
+        seed: &[u8; 32],
+    ) -> bool {
+        let account = format!("{DEVICE_KEY_PREFIX}{device_id}");
+        key_store.save(seed, &account)
+    }
+
+    pub fn join_pairing_anonymous(
+        base_url: &str,
+        code: &str,
+        device_name: &str,
+        ed25519_pub: &str,
+        joiner_payload: &str,
+    ) -> Result<PairJoinReply, RelayError> {
+        let (runtime, client) = HTTP.as_ref().ok_or(RelayError::Unavailable)?;
+        let url = format!("{}/v1/pair/join", base_url.trim_end_matches('/'));
+        let body = serde_json::to_vec(&json!({
+            "code": code,
+            "device_name": device_name,
+            "ed25519_pub": ed25519_pub,
+            "joiner_payload": joiner_payload,
+        }))
+        .map_err(|_| RelayError::Invalid)?;
+        let resp = runtime.block_on(async move {
+            let answer = client
+                .post(url)
+                .timeout(REQUEST_TIMEOUT)
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| RelayError::Unavailable)?;
+            let status = answer.status();
+            let retry_after = answer
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            let bytes = answer
+                .bytes()
+                .await
+                .map_err(|_| RelayError::Unavailable)?
+                .to_vec();
+            Ok::<RawResponse, RelayError>(RawResponse {
+                status,
+                body: bytes,
+                retry_after,
+            })
+        })?;
+        if resp.status.is_success() {
+            serde_json::from_slice(&resp.body).map_err(|_| RelayError::Invalid)
+        } else {
+            Err(classify_error(resp.status, &resp.body, &resp.retry_after))
+        }
+    }
+
+    pub fn poll_pairing_anonymous(
+        base_url: &str,
+        slot_id: &str,
+        consume: bool,
+    ) -> Result<PairPollReply, RelayError> {
+        let (runtime, client) = HTTP.as_ref().ok_or(RelayError::Unavailable)?;
+        let suffix = if consume { "?consume=true" } else { "" };
+        let url = format!(
+            "{}/v1/pair/{slot_id}/poll{suffix}",
+            base_url.trim_end_matches('/')
+        );
+        let resp = runtime.block_on(async move {
+            let answer = client
+                .get(url)
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await
+                .map_err(|_| RelayError::Unavailable)?;
+            let status = answer.status();
+            let retry_after = answer
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            let bytes = answer
+                .bytes()
+                .await
+                .map_err(|_| RelayError::Unavailable)?
+                .to_vec();
+            Ok::<RawResponse, RelayError>(RawResponse {
+                status,
+                body: bytes,
+                retry_after,
+            })
+        })?;
+        if resp.status.is_success() {
+            serde_json::from_slice(&resp.body).map_err(|_| RelayError::Invalid)
+        } else {
+            Err(classify_error(resp.status, &resp.body, &resp.retry_after))
+        }
+    }
+
     pub fn open_pairing(&self, opener_payload: &str) -> Result<PairOpenReply, RelayError> {
         let body = serde_json::to_vec(&json!({
             "chain_tag": self.chain_tag,
