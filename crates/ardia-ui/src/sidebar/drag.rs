@@ -1080,6 +1080,7 @@ pub fn row_snapshot(
 
 fn lift(window: &str, s: &mut DragState) {
     s.lift = LiftPhase::Lifted;
+    let _ = crate::sidebar::hover_card::interrupt_deferred(window);
     let (Some(tab), Some(lanes)) = (s.dragging.clone(), s.lanes.clone()) else {
         return;
     };
@@ -2314,11 +2315,7 @@ impl DropContext {
                     };
                     crate::sidebar::list_motion::note_jumps(c.window.id.as_str(), &jumped);
                     let opened = crate::sidebar::list_motion::opened_rows(&before, &tables.3);
-                    crate::sidebar::list_motion::note_opens(
-                        c.window.id.as_str(),
-                        &opened,
-                        &tables.3,
-                    );
+                    crate::sidebar::list_motion::note_opens(c.window.id.as_str(), &opened);
                 }
                 crate::sidebar::tab_badge_motion::retain_tabs(c.window.id.as_str(), |id| {
                     c.state.tab(id.as_str()).is_some()
