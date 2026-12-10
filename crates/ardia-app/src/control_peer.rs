@@ -839,6 +839,8 @@ mod mac {
         static kSecCodeInfoTeamIdentifier: CFTypeRef;
         static kSecCodeInfoPList: CFTypeRef;
         static kSecCodeInfoCertificates: CFTypeRef;
+        static kSecCodeAttributeArchitecture: CFTypeRef;
+        static kSecCodeAttributeSubarchitecture: CFTypeRef;
         fn SecCodeCopyGuestWithAttributes(
             host: CFTypeRef,
             attributes: CFTypeRef,
@@ -847,9 +849,10 @@ mod mac {
         ) -> OSStatus;
         fn SecCodeCopySelf(flags: u32, code: *mut CFTypeRef) -> OSStatus;
         fn SecCodeCopyStaticCode(code: CFTypeRef, flags: u32, out: *mut CFTypeRef) -> OSStatus;
-        fn SecStaticCodeCreateWithPath(
+        fn SecStaticCodeCreateWithPathAndAttributes(
             path: CFTypeRef,
             flags: u32,
+            attributes: CFTypeRef,
             out: *mut CFTypeRef,
         ) -> OSStatus;
         fn SecCodeCopySigningInformation(
@@ -884,7 +887,7 @@ mod mac {
         }
 
         fn quietly(status: OSStatus, object: CFTypeRef) -> Option<Self> {
-            (status == 0 && !object.is_null()).then_some(Self(object))
+            (status == 0 && !object.is_null()).then(|| Self(object))
         }
     }
 
@@ -996,11 +999,71 @@ mod mac {
         }
     }
 
-    pub(super) fn file_cdhash(path: &std::path::Path) -> Option<String> {
+    const FAT_MAGIC: u32 = 0xcafe_babe;
+    const FAT_MAGIC_64: u32 = 0xcafe_babf;
+    const MOST_SLICES: u32 = 16;
+
+    fn slices(path: &std::path::Path) -> Vec<(i32, i32)> {
+        use std::io::Read;
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return Vec::new();
+        };
+        let mut header = [0u8; 8];
+        if file.read_exact(&mut header).is_err() {
+            return Vec::new();
+        }
+        let word = |bytes: &[u8]| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let entry = match word(&header[..4]) {
+            FAT_MAGIC => 20,
+            FAT_MAGIC_64 => 32,
+            _ => return Vec::new(),
+        };
+        let count = word(&header[4..]).min(MOST_SLICES) as usize;
+        let mut table = vec![0u8; count * entry];
+        if file.read_exact(&mut table).is_err() {
+            return Vec::new();
+        }
+        table
+            .chunks_exact(entry)
+            .map(|slice| (word(&slice[..4]) as i32, word(&slice[4..8]) as i32))
+            .collect()
+    }
+
+    pub(super) fn file_cdhashes(path: &std::path::Path) -> Vec<String> {
+        let slices = slices(path);
+        if slices.is_empty() {
+            return slice_cdhash(path, None).into_iter().collect();
+        }
+        slices
+            .into_iter()
+            .filter_map(|slice| slice_cdhash(path, Some(slice)))
+            .collect()
+    }
+
+    fn slice_cdhash(path: &std::path::Path, slice: Option<(i32, i32)>) -> Option<String> {
         let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let attributes: Option<Retained<AnyObject>> = slice.map(|(cpu, subtype)| unsafe {
+            let attributes: Retained<AnyObject> =
+                msg_send![objc2::class!(NSMutableDictionary), dictionary];
+            let cpu = NSNumber::new_i32(cpu);
+            let subtype = NSNumber::new_i32(subtype);
+            let cpu_key = kSecCodeAttributeArchitecture as *const AnyObject;
+            let subtype_key = kSecCodeAttributeSubarchitecture as *const AnyObject;
+            let _: () = msg_send![&*attributes, setObject: &*cpu, forKey: cpu_key];
+            let _: () = msg_send![&*attributes, setObject: &*subtype, forKey: subtype_key];
+            attributes
+        });
         let mut fixed: CFTypeRef = std::ptr::null();
-        let status =
-            unsafe { SecStaticCodeCreateWithPath(Retained::as_ptr(&url).cast(), 0, &mut fixed) };
+        let status = unsafe {
+            SecStaticCodeCreateWithPathAndAttributes(
+                Retained::as_ptr(&url).cast(),
+                0,
+                attributes
+                    .as_ref()
+                    .map_or(std::ptr::null(), |a| Retained::as_ptr(a).cast()),
+                &mut fixed,
+            )
+        };
         let fixed = Owned::quietly(status, fixed)?;
         let mut info: CFTypeRef = std::ptr::null();
         let status =
@@ -1017,7 +1080,7 @@ mod mac {
             entries.flatten().any(|entry| {
                 let path = entry.path();
                 path.to_str().is_some_and(super::acts_for_others)
-                    && file_cdhash(&path).as_deref() == Some(cdhash)
+                    && file_cdhashes(&path).iter().any(|slice| slice == cdhash)
             })
         })
     }
@@ -1775,28 +1838,33 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let agent = dir.path().join("agent");
         std::fs::copy(&socat, &agent).expect("copy");
-        let cdhash = mac::file_cdhash(&agent).expect("an ad-hoc cdhash");
-        let peer = ControlPeer {
-            path: Some(agent.to_str().expect("utf-8").to_owned()),
-            identifier: Some(identifier.into()),
-            cdhash: Some(cdhash.clone()),
-            ..ControlPeer::unknown(1)
-        };
-        assert!(!peer.acts_for_others());
-        assert!(peer.approval_key().is_some());
+        let cdhashes = mac::file_cdhashes(&agent);
+        assert!(!cdhashes.is_empty(), "an ad-hoc cdhash for every slice");
         let folders = vec![runners.path().canonicalize().expect("canonical")];
-        let copied = mac::unless_it_copies_a_runner(peer.clone(), &move |cdhash| {
-            Some(mac::copies_a_runner(&folders, cdhash))
-        });
-        assert_eq!(copied.cdhash, None);
-        assert_eq!(copied.approval_key(), None);
         let unrelated = vec![dir.path().canonicalize().expect("canonical")];
-        let keyed = mac::unless_it_copies_a_runner(peer.clone(), &move |cdhash| {
-            Some(mac::copies_a_runner(&unrelated, cdhash))
-        });
-        assert_eq!(keyed.cdhash.as_deref(), Some(cdhash.as_str()));
-        let late = mac::unless_it_copies_a_runner(peer, &|_| None);
-        assert_eq!(late.approval_key(), None);
+        for cdhash in cdhashes {
+            let peer = ControlPeer {
+                path: Some(agent.to_str().expect("utf-8").to_owned()),
+                identifier: Some(identifier.into()),
+                cdhash: Some(cdhash.clone()),
+                ..ControlPeer::unknown(1)
+            };
+            assert!(!peer.acts_for_others());
+            assert!(peer.approval_key().is_some());
+            let runner_folders = folders.clone();
+            let copied = mac::unless_it_copies_a_runner(peer.clone(), &move |cdhash| {
+                Some(mac::copies_a_runner(&runner_folders, cdhash))
+            });
+            assert_eq!(copied.cdhash, None, "{cdhash}");
+            assert_eq!(copied.approval_key(), None, "{cdhash}");
+            let unrelated_folders = unrelated.clone();
+            let keyed = mac::unless_it_copies_a_runner(peer.clone(), &move |cdhash| {
+                Some(mac::copies_a_runner(&unrelated_folders, cdhash))
+            });
+            assert_eq!(keyed.cdhash.as_deref(), Some(cdhash.as_str()));
+            let late = mac::unless_it_copies_a_runner(peer, &|_| None);
+            assert_eq!(late.approval_key(), None);
+        }
     }
 
     #[cfg(target_os = "linux")]
