@@ -126,6 +126,7 @@ pub fn route(
 }
 
 impl AppCoordinator {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn route_page_link(
         &self,
         engine_tab: EngineTabId,
