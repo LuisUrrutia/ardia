@@ -40,6 +40,10 @@ class AppExtensionViewTests(unittest.TestCase):
         self.assertNotIn('TYPE_WINDOW_FRAMELESS', self.view)
         self.assertIn('params.wayland_app_id = wayland_app_id', self.view)
         self.assertIn('views::NativeFrameView', self.view)
+        build = self.view[self.view.index('void AppExtensionView::BuildWidget('):]
+        build = build[:build.index('\n}\n')]
+        self.assertNotIn('widget_->SetContentsView(', build)
+        self.assertLess(build.index('delegate_->SetContentsView('), build.index('widget_->Init('))
         finish = body(self.host, 'void FinishOpenExtensionView(')
         self.assertIn('IsRunningOnWayland() ? kHostedPageWindowClass : nullptr', finish)
         self.assertLess(finish.index('ParkX11PageWindow('), finish.index('view->ShowInactive()'))
