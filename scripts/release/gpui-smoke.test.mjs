@@ -315,7 +315,7 @@ test("a GPUI nightly once stable is the GPUI app carries the newest nightly's da
   const feed = publishedFeed("gpui-everywhere", [{ version: "0.2.52-nightly.1", build: 153, channel: "nightly", kind: "gpui" }, { version: "0.2.51", build: 152, channel: "stable", kind: "gpui" }]);
   const result = plan(release("0.2.52-nightly.2", "gpui", { build: "154" }), "0.2.52-nightly.2", feed);
   assert.match(result.stdout, /the newest nightly and the newest stable are GPUI builds: data also comes from the newest nightly, 0\.2\.52-nightly\.1/, result.stdout + result.stderr);
-  assert.match(result.stdout, /INFO {2}no React Native build among the newest published stables/);
+  assert.match(result.stdout, /INFO {2}no React Native build among the published stables/);
   assert.deepEqual(planLines(result.stdout).at(-1), "PLAN  carryover.sh 0.2.52-nightly.1(gpui) 0.2.52-nightly.2(gpui) --gpui-update");
   assert.ok(!planLines(result.stdout).some((line) => line.includes("signed-carryover")));
 });
@@ -367,6 +367,8 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
   mkdirSync(tools, { recursive: true });
   spawnSync("git", ["init", "-q", repo]);
   copyFileSync(join(root, "scripts/lib/releases.sh"), join(repo, "scripts/lib/releases.sh"));
+  mkdirSync(join(repo, "scripts/release"), { recursive: true });
+  copyFileSync(join(root, "scripts/release/shipped-engine.py"), join(repo, "scripts/release/shipped-engine.py"));
   for (const file of ["gpui-smoke.sh", "ed25519.swift", "appcast.py"]) copyFileSync(join(root, ".claude/skills/release/scripts", file), join(tools, file));
   const log = join(dir, "stub-calls.log");
   for (const tool of ["update-test.sh", "delta-test.sh", "carryover.sh", "signed-carryover.sh"]) {
@@ -385,5 +387,19 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
     "carryover.sh 0.2.51 0.2.52 --gpui-update tmp=smoke name=",
     "carryover.sh 0.2.50 0.2.52 --gpui tmp=smoke name=",
     "signed-carryover.sh 0.2.50 0.2.52 tmp=smoke name=",
+  ]);
+});
+
+test("the React Native stable is found however many GPUI stables came after it", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const gpuiStables = Array.from({ length: 7 }, (_, i) => ({ version: `0.2.${57 - i}`, build: 170 - i, channel: "stable", kind: "gpui" }));
+  const feed = publishedFeed("many-gpui-stables", [...gpuiStables, rnStable]);
+  const result = plan(release("0.2.58", "gpui", { channel: "stable", build: "180" }), "0.2.58", feed);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /React Native data comes from the newest React Native stable the feed still offers, 0\.2\.50/);
+  assert.deepEqual(planLines(result.stdout).slice(-3), [
+    "PLAN  carryover.sh 0.2.57(gpui) 0.2.58(gpui) --gpui-update",
+    "PLAN  carryover.sh 0.2.50(react-native) 0.2.58(gpui) --gpui",
+    "PLAN  signed-carryover.sh 0.2.50(react-native) 0.2.58(gpui)",
   ]);
 });

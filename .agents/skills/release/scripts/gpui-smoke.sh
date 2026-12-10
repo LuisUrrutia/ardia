@@ -11,7 +11,8 @@ usage="usage: gpui-smoke.sh <dist> <version>
     of it (update-test.sh) and, on CI, the real identity installs it from its delta when the release built one
     (delta-test.sh; a release without one serves the whole zip); data a React Native build made opens in it and
     reads back in the React Native build (carryover.sh --gpui, from the build it replaces or else the newest React
-    Native stable the feed still offers, which for a stable also updates a copy of it); once the build it replaces
+    Native stable the feed still offers, found by reading each stable's Info.plist with range requests, which for a
+    stable also updates a copy of it); once the build it replaces
     and the newest stable are GPUI builds, data the build it replaces made opens in it and reads back in that build
     too (carryover.sh --gpui-update);
   - the React Native app as this release while the newest nightly is the GPUI app (the way back): the GPUI app's
@@ -188,17 +189,19 @@ if [ "$new_kind" = gpui ]; then
     [ -n "$stable_rows" ] || [ "$track" = stable ] || die "the published appcast has no stable to carry data from"
     walked=0
     while read -r stable_build stable_url stable_length stable_signature; do
-      [ -n "$stable_build" ] && [ "$walked" -lt 5 ] || break
+      [ -n "$stable_build" ] || break
       walked=$((walked + 1))
       if [ "$track" = stable ] && [ "$stable_build" = "$previous_build" ]; then
-        stable_app="$previous"
+        stable_kind="$previous_kind"
       else
-        fetch_published "stable-$stable_build" "$stable_build" "$stable_url" "$stable_length" "$stable_signature" </dev/null
-        stable_app="$published_path"
+        stable_kind="$(python3 -I "$root/scripts/release/shipped-engine.py" --app-kind "${stable_url#file://}" </dev/null)" \
+          || die "couldn't read which Mac app build $stable_build's zip holds (above)"
       fi
-      [ -n "$newest_stable_kind" ] || newest_stable_kind="$(kind "$stable_app")"
-      if [ "$(kind "$stable_app")" = react-native ]; then
-        react_native="$stable_app"
+      [ -n "$newest_stable_kind" ] || newest_stable_kind="$stable_kind"
+      if [ "$stable_kind" = react-native ]; then
+        fetch_published "stable-$stable_build" "$stable_build" "$stable_url" "$stable_length" "$stable_signature" </dev/null
+        [ "$(kind "$published_path")" = react-native ] || die "build $stable_build's Info.plist read as the React Native app, but its zip holds the GPUI app"
+        react_native="$published_path"
         if [ "$walked" = 1 ]; then
           echo "      the newest nightly is a GPUI build: data comes from the newest stable, $(info "$react_native" CFBundleShortVersionString)"
         else
@@ -220,7 +223,7 @@ if [ "$new_kind" = gpui ]; then
     step carryover.sh "$react_native" "$new" --gpui || status=1
     step signed-carryover.sh "$react_native" "$new" || status=1
   else
-    echo "INFO  no React Native build among the newest published stables, so no React Native data to carry over"
+    echo "INFO  no React Native build among the published stables, so no React Native data to carry over"
   fi
 else
   same_identity "$previous" "$new" "the way back to the React Native app"

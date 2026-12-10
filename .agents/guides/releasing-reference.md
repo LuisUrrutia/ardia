@@ -696,7 +696,8 @@ with the newest nightly, a stable with the newest stable. A React Native release
   under the real bundle id) has an untouched copy install it from the delta the release built, and when the release
   built none from that build (a React Native to GPUI delta left out by `APPCAST_CROSS_APP_DELTAS=skip`, or one that
   didn't apply) it says so and the update serves the whole zip. `carryover.sh --gpui`: a React Native build (the build
-  it replaces, else the newest React Native stable among the five newest stables the feed offers: 0.2.50 for the
+  it replaces, else the newest React Native stable the feed still offers, told apart by each stable's Info.plist read with range
+  requests (`shipped-engine.py --app-kind`): 0.2.50 for the
   first GPUI stable, 0.2.51, and for every release after it while the feed lists 0.2.50, whose users can skip 0.2.51;
   a stable also has that build's Sparkle update a copy of it) makes two profiles of data with a pinned tab; the GPUI app, started without
   `ARDIA_DATA_DIR`, keeps its backup, restores and loads the active tab, keeps the pin, opens a new tab with its own

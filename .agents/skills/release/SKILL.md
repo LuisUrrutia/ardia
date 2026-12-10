@@ -279,7 +279,8 @@ It compares the release with the newest published build of its own channel (the 
   from that build; a release with no delta from it (a React Native to GPUI delta skipped or dropped) serves the whole
   zip, and the check says so (`INFO`) without failing;
 - the data: `carryover.sh --gpui` from a React Native build, the build it replaces or else the newest React Native
-  stable among the five newest stables the feed offers (two profiles of tabs, a pin, cookies, localStorage, passwords;
+  stable the feed still offers, each stable's Info.plist read with range requests (`shipped-engine.py --app-kind`) so
+  only that one is downloaded (two profiles of tabs, a pin, cookies, localStorage, passwords;
   the GPUI app, started without `ARDIA_DATA_DIR`, keeps a backup, restores and reads them, then the React Native build
   reads every item back) and `signed-carryover.sh` on the real keychain (CI only); a stable also has that React Native
   stable's Sparkle update a copy of it, since its users can skip a release. Once the build it replaces and the newest
