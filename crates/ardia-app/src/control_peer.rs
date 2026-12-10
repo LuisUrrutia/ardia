@@ -446,10 +446,18 @@ const ELECTRON_FRAMEWORK: &str = "Frameworks/Electron Framework.framework/Electr
 #[cfg(all(unix, any(target_os = "macos", test)))]
 fn framework_runs_as_node(path: &std::path::Path) -> bool {
     use std::io::Read;
-    let file = match std::fs::File::open(path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return true;
+    }
     let mut fuses = ElectronFuses::default();
     match std::io::copy(&mut file.take(EXECUTABLE_HASH_LIMIT + 1), &mut fuses) {
         Ok(read) => read > EXECUTABLE_HASH_LIMIT || fuses.runs_as_node(),
@@ -1751,6 +1759,15 @@ pub(crate) mod tests {
                 assert_eq!(bundled_electron_runs_as_node(shown), expected, "{shown}");
             }
         }
+        let fifo = dir
+            .path()
+            .join("Fifo.app/Contents")
+            .join(ELECTRON_FRAMEWORK);
+        std::fs::create_dir_all(fifo.parent().expect("parent")).expect("framework");
+        let named = std::ffi::CString::new(fifo.to_str().expect("utf-8")).expect("path");
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        let main = dir.path().join("Fifo.app/Contents/MacOS/Fifo");
+        assert!(bundled_electron_runs_as_node(main.to_str().expect("utf-8")));
     }
 
     #[cfg(target_os = "linux")]

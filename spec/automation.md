@@ -51,7 +51,8 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   turns it, or any of its helpers, into a Node interpreter: Ardia reads the fuse wire (the
   `dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX` sentinel, a version byte, a count, then the fuses with `RunAsNode` first) from the
   `Electron Framework` of every `.app` bundle that holds the executable, at most 512 MiB of it, and a wire with
-  `RunAsNode` on, a wire version it doesn't know or a framework it can't read in full leaves the program unkeyed.
+  `RunAsNode` on, a wire version it doesn't know, a wire cut off before its `RunAsNode` byte, or a framework that isn't a
+  regular file or can't be read in full leaves the program unkeyed.
   They live in `<data dir>/ArdiaControlApprovals.json` (0600 with no access list, read only if it's a private regular
   file of the user's with no access list letting anyone else in, from a folder that passes the same check, and written
   by an `O_EXCL` temp file stripped of any inherited access list and flushed to disk (`F_FULLFSYNC`, `fsync` where
