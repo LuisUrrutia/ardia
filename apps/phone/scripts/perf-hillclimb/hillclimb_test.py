@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("hillclimb", HERE / "hillclimb.py")
@@ -212,6 +213,24 @@ class Records(unittest.TestCase):
         for path in self.folder.rglob("*"):
             path.chmod(stat.S_IRWXU)
         shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_version_14_gesture_placements_are_reanalysed_but_current_bundles_are_reused(self):
+        out = self.folder / "ios" / "label"
+        (out / "frames" / "pinch-zoom" / "main").mkdir(parents=True)
+        part = {"part": "main", "recording": "main.mp4", "capture_id": "capture"}
+        (out / "raw.json").write_text(json.dumps({"scenarios": {"pinch-zoom": [part]}}))
+        for version, reanalysed in ((14, True), (15, False)):
+            with self.subTest(version=version):
+                cached = {"analysis_version": version, "capture_id": "capture", "frames_extracted": 0, "gesture_telemetry_sha1": None}
+                (out / "summary.json").write_text(json.dumps({"scenarios": {"pinch-zoom": [{**part, "recording_analysis": cached}]}}))
+                with patch.object(hillclimb, "OUT_ROOT", self.folder), patch.object(hillclimb, "analyse_part") as analyse:
+                    hillclimb.build_bundle("ios", "label")
+                if reanalysed:
+                    analyse.assert_called_once()
+                else:
+                    analyse.assert_not_called()
+                    summary = json.loads((out / "summary.json").read_text())
+                    self.assertEqual(summary["scenarios"]["pinch-zoom"][0]["recording_analysis"], cached)
 
     def test_an_unreadable_telemetry_file_is_a_cache_miss_not_a_crash(self):
         telemetry = self.folder / "main.gesture-telemetry.json"
@@ -719,9 +738,21 @@ class GesturePlacement(unittest.TestCase):
         placed, how, _ = hillclimb.place_gestures(part, self.telemetry)
         for gesture, call in zip(placed, self.calls):
             self.assertIn("request_epoch", gesture)
-            self.assertGreaterEqual(gesture["epoch"], call["request_epoch"])
-            self.assertLessEqual(gesture["request_epoch"], call["epoch"])
+            self.assertGreaterEqual(gesture["request_epoch"], call["request_epoch"])
+            self.assertLessEqual(gesture["epoch"], call["epoch"])
         self.assertIn("isn't used", how)
+
+    def test_conflicting_record_start_and_gesture_bounds_keep_the_original_call_window(self):
+        self.telemetry.write_text(json.dumps({"events": [{"kind": "pinch", "tMs": 6000}]}))
+        calls = [{"kind": "gesture", "request_epoch": 1005, "epoch": 1006}]
+        part = {"inputs_epoch": calls, "telemetry_base_mac_epoch": 997.5, "record_start_epochs": [997, 998]}
+        placed, how, note = hillclimb.place_gestures(part, self.telemetry)
+        self.assertEqual(placed, calls)
+        self.assertGreaterEqual(placed[0]["request_epoch"], calls[0]["request_epoch"])
+        self.assertLessEqual(placed[0]["epoch"], calls[0]["epoch"])
+        self.assertIn("conflict", how)
+        self.assertIn("isn't used", how)
+        self.assertIsNone(note)
 
     def test_a_telemetry_start_the_calls_agree_with_gives_exact_times(self):
         part = {"inputs_epoch": self.calls, "telemetry_base_mac_epoch": self.true_start + 0.3, "record_start_epochs": [990.0, 1000.5]}

@@ -1667,7 +1667,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 14
+ANALYSIS_VERSION = 15
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
@@ -1940,7 +1940,7 @@ def place_gestures(part, telemetry_path):
         earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
         sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
         sources += ["the record start call"] if part.get("record_start_epochs") else []
-    base_agrees = bool(base) and (earliest is None or earliest - TELEMETRY_BASE_SLACK_S <= base <= latest + TELEMETRY_BASE_SLACK_S)
+    base_agrees = bool(base) and (not bounds or (earliest is not None and earliest - TELEMETRY_BASE_SLACK_S <= base <= latest + TELEMETRY_BASE_SLACK_S))
     if calls and not paired:
         placed = calls
         how = f"agent-device's telemetry has {len(swipes)} gestures for {len(calls)} gesture calls, so each gesture is bounded by its own call's request and return"
@@ -1955,6 +1955,9 @@ def place_gestures(part, telemetry_path):
                   f"{' and '.join(sources)} allow, so it isn't used" if base else "the telemetry file's name gives no recording start")
         how = (f"{reason}; {' and '.join(sources)} bound the start to a {round((latest - earliest) * 1000)} ms span, "
                "and each gesture is bounded by that span like a tap")
+    elif bounds:
+        placed = calls
+        how = "the telemetry bounds conflict, so the recording start in the telemetry file's name isn't used; each gesture is bounded by its own call's request and return"
     else:
         placed = calls
         how = "the telemetry couldn't be placed on the Mac's clock, so each gesture is bounded by its own call's request and return"
