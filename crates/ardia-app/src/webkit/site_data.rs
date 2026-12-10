@@ -161,10 +161,10 @@ pub(super) enum CarryCause {
 }
 
 impl CarryCause {
-    fn source_wins(self, newer: bool, to: PageEngine) -> SourceWins {
+    fn source_wins(self, newer: bool, to: PageEngine, open_in_dest: bool) -> SourceWins {
         SourceWins {
             one_side_missing: newer,
-            both_present: self == Self::PageMove && to == PageEngine::Webkit,
+            both_present: self == Self::PageMove && to == PageEngine::Webkit && !open_in_dest,
         }
     }
 }
@@ -2889,7 +2889,7 @@ impl AppCoordinator {
         let open_source = self.open_in(profile, site, from);
         let open_dest = self.open_in(profile, site, to);
         let wins = source_is_newer(Some(&entry), to, open_source, open_dest);
-        let source_wins = cause.source_wins(wins, to);
+        let source_wins = cause.source_wins(wins, to, open_dest);
         let current_origins = self.webkit_origins_with_checked_data(profile);
         super::site_sync::retain_unchanged_grants(&mut webkit_origins.cookies, &current_origins);
         super::site_sync::retain_unchanged_grants(&mut webkit_origins.storage, &current_origins);
@@ -5618,6 +5618,27 @@ mod tests {
         let names: Vec<String> = sent.borrow().iter().map(|c| c.name.clone()).collect();
         assert_eq!(names, vec!["SecureNetflixId".to_owned()]);
         h.ledger(|e| assert!(!e.cookies.contains_key(&cookie_key(&session))));
+    }
+
+    #[test]
+    fn only_a_page_moving_into_webkit_with_no_webkit_copy_open_replaces_a_value_both_jars_hold() {
+        use CarryCause::{PageMove, Sync};
+        for (cause, to, open_in_dest, replaces) in [
+            (PageMove, Webkit, false, true),
+            (PageMove, Webkit, true, false),
+            (PageMove, Chromium, false, false),
+            (Sync, Webkit, false, false),
+            (Sync, Chromium, false, false),
+        ] {
+            for newer in [false, true] {
+                let wins = cause.source_wins(newer, to, open_in_dest);
+                assert_eq!(
+                    wins.both_present, replaces,
+                    "{cause:?} {to:?} {open_in_dest}"
+                );
+                assert_eq!(wins.one_side_missing, newer);
+            }
+        }
     }
 
     #[test]
