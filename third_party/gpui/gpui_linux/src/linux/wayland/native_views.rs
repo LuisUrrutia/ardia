@@ -1948,9 +1948,13 @@ mod tests {
             present(Vec::new());
         }
         present(slot.clone());
+        present(Vec::new());
+        views.set_synchronized(true);
+        present(slot.clone());
         connection.flush().unwrap();
-        let requests = requests_sent(&mut server);
-        drop(attachment);
+        let mut requests = requests_sent(&mut server);
+        let subcompositor = subcompositor.id().protocol_id();
+        let (parent, page_surface) = (parent.id().protocol_id(), page_surface.id().protocol_id());
 
         #[derive(Default)]
         struct SmithaySubsurface {
@@ -1958,33 +1962,41 @@ mod tests {
             pending: Option<(i32, i32)>,
             shown_at: Option<(i32, i32)>,
         }
-        let subcompositor = subcompositor.id().protocol_id();
-        let (parent, page_surface) = (parent.id().protocol_id(), page_surface.id().protocol_id());
-        let mut mapped: Vec<(u32, SmithaySubsurface)> = Vec::new();
-        for (object, opcode, args) in &requests {
-            if *object == subcompositor && *opcode == 1 && args[1] == page_surface {
-                mapped.push((args[0], SmithaySubsurface::default()));
-            } else if *object == parent && *opcode == 6 {
-                for (_, subsurface) in mapped.iter_mut().filter(|(_, s)| !s.desync) {
-                    if let Some(position) = subsurface.pending.take() {
-                        subsurface.shown_at = Some(position);
+        let replay = |requests: &[(u32, u32, Vec<u32>)]| {
+            let mut mapped: Vec<(u32, SmithaySubsurface)> = Vec::new();
+            for (object, opcode, args) in requests {
+                if *object == subcompositor && *opcode == 1 && args[1] == page_surface {
+                    mapped.push((args[0], SmithaySubsurface::default()));
+                } else if *object == parent && *opcode == 6 {
+                    for (_, subsurface) in mapped.iter_mut().filter(|(_, s)| !s.desync) {
+                        if let Some(position) = subsurface.pending.take() {
+                            subsurface.shown_at = Some(position);
+                        }
+                    }
+                } else if let Some((_, subsurface)) = mapped.iter_mut().find(|(s, _)| s == object) {
+                    match opcode {
+                        1 => subsurface.pending = Some((args[0] as i32, args[1] as i32)),
+                        4 => subsurface.desync = false,
+                        5 => subsurface.desync = true,
+                        _ => {}
                     }
                 }
-            } else if let Some((_, subsurface)) = mapped.iter_mut().find(|(s, _)| s == object) {
-                match opcode {
-                    1 => subsurface.pending = Some((args[0] as i32, args[1] as i32)),
-                    4 => subsurface.desync = false,
-                    5 => subsurface.desync = true,
-                    _ => {}
-                }
             }
-        }
+            mapped
+        };
+        let during_resize = replay(&requests);
+        views.set_synchronized(false);
+        connection.flush().unwrap();
+        requests.extend(requests_sent(&mut server));
+        let after_resize = replay(&requests);
+        drop(attachment);
+
         assert_eq!(
-            mapped.len(),
-            4,
+            during_resize.len(),
+            5,
             "each switch back to the tab maps its page again"
         );
-        for (_, subsurface) in &mapped {
+        for (_, subsurface) in &during_resize {
             assert_eq!(
                 subsurface.shown_at,
                 Some((190, 50)),
@@ -1992,8 +2004,16 @@ mod tests {
             );
         }
         assert!(
-            mapped.last().unwrap().1.desync,
+            during_resize[3].1.desync,
             "once placed, the page draws on its own again instead of waiting for the window"
+        );
+        assert!(
+            !during_resize[4].1.desync,
+            "a page mapped during an interactive resize stays in step with the window"
+        );
+        assert!(
+            after_resize[4].1.desync,
+            "the page draws on its own again once the resize ends"
         );
     }
 
