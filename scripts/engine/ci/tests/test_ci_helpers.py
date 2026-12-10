@@ -1027,7 +1027,7 @@ class TreePlatformTest(Scratch):
         for rel in ("engine/patches/build/01-sync.sh", "engine/patches/build/04-series.sh",
                     "engine/patches/build/02-gn-args.sh", "scripts/windows/engine/01-sync.sh",
                     "scripts/windows/engine/toolchain.sh", "scripts/windows/engine/04-series.sh",
-                    "scripts/windows/engine/02-gn-args.sh"):
+                    "scripts/windows/engine/02-gn-args.sh", "scripts/ci/metal-toolchain.sh"):
             write(repo / rel, logger, 0o755)
         for rel in ("scripts/engine/run-step3.py", "scripts/engine/run-capture.py", "scripts/engine/ci/sync_tree.py",
                     "scripts/windows/engine/03-helium.py", "scripts/engine/ci/sync_tree_win.py"):
@@ -1065,6 +1065,7 @@ class TreePlatformTest(Scratch):
     def test_a_seed_syncs_the_current_series_before_gn_gen_even_when_it_resumes(self):
         repo, log = self.fake_repo()
         for platform, sync, gn_args, steps in (("linux-x64", "sync_tree.py", "02-gn-args.sh", ("sync", "helium", "capture", "series")),
+                                                ("mac-arm64", "sync_tree.py", "02-gn-args.sh", ("sync", "helium", "capture", "series")),
                                                 ("win-x64", "sync_tree_win.py", "02-gn-args.sh", ("sync", "helium", "series"))):
             for resumed in (False, True):
                 root = self.fake_root(f"{platform}-{resumed}")
