@@ -45,6 +45,7 @@ fn agent() -> ControlPeer {
         cdhash: Some("c0ffee".into()),
         hardened: false,
         bundle_name: None,
+        electron_runs_as_node: false,
     }
 }
 

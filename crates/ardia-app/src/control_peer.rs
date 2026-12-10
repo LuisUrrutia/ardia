@@ -25,6 +25,7 @@ pub struct ControlPeer {
     pub cdhash: Option<String>,
     pub hardened: bool,
     pub bundle_name: Option<String>,
+    pub electron_runs_as_node: bool,
 }
 
 impl ControlPeer {
@@ -38,11 +39,13 @@ impl ControlPeer {
             cdhash: None,
             hardened: false,
             bundle_name: None,
+            electron_runs_as_node: false,
         }
     }
 
     pub fn acts_for_others(&self) -> bool {
-        self.path.as_deref().is_some_and(acts_for_others)
+        self.electron_runs_as_node
+            || self.path.as_deref().is_some_and(acts_for_others)
             || self
                 .identifier
                 .as_deref()
@@ -362,8 +365,104 @@ pub fn started_of(token: &PeerToken) -> u64 {
     (u64::from(token.0[6]) << 32) | u64::from(token.0[7])
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const EXECUTABLE_HASH_LIMIT: u64 = 512 * 1024 * 1024;
+
+#[cfg(unix)]
+const ELECTRON_FUSE_SENTINEL_BACKWARDS: &[u8] = b"Xst9BaZBXHmKNWQjbbP697zNndGKp7Ld";
+
+#[cfg(unix)]
+static ELECTRON_FUSE_SENTINEL: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    ELECTRON_FUSE_SENTINEL_BACKWARDS
+        .iter()
+        .rev()
+        .copied()
+        .collect()
+});
+
+#[cfg(unix)]
+const ELECTRON_FUSE_WIRE_VERSION: u8 = 1;
+
+#[cfg(unix)]
+const ELECTRON_FUSE_OFF: &[u8] = b"0r";
+
+#[cfg(unix)]
+#[derive(Default)]
+struct ElectronFuses {
+    unread: Vec<u8>,
+    runs_as_node: bool,
+}
+
+#[cfg(unix)]
+impl std::io::Write for ElectronFuses {
+    fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
+        if self.runs_as_node {
+            return Ok(chunk.len());
+        }
+        self.unread.extend_from_slice(chunk);
+        let mut from = 0;
+        while let Some(found) = memchr::memmem::find(&self.unread[from..], &ELECTRON_FUSE_SENTINEL)
+        {
+            let start = from + found;
+            let [version, count, run_as_node, ..] =
+                self.unread[start + ELECTRON_FUSE_SENTINEL.len()..]
+            else {
+                self.unread.drain(..start);
+                return Ok(chunk.len());
+            };
+            if version != ELECTRON_FUSE_WIRE_VERSION
+                || count == 0
+                || !ELECTRON_FUSE_OFF.contains(&run_as_node)
+            {
+                self.runs_as_node = true;
+                self.unread = Vec::new();
+                return Ok(chunk.len());
+            }
+            from = start + 1;
+        }
+        let scanned = self
+            .unread
+            .len()
+            .saturating_sub(ELECTRON_FUSE_SENTINEL.len() - 1);
+        self.unread.drain(..scanned);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(all(unix, any(target_os = "macos", test)))]
+const ELECTRON_FRAMEWORK: &str = "Frameworks/Electron Framework.framework/Electron Framework";
+
+#[cfg(all(unix, any(target_os = "macos", test)))]
+fn framework_runs_as_node(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let mut fuses = ElectronFuses::default();
+    match std::io::copy(&mut file.take(EXECUTABLE_HASH_LIMIT + 1), &mut fuses) {
+        Ok(read) => read > EXECUTABLE_HASH_LIMIT || fuses.runs_as_node,
+        Err(_) => true,
+    }
+}
+
+#[cfg(all(unix, any(target_os = "macos", test)))]
+fn bundled_electron_runs_as_node(executable: &str) -> bool {
+    std::path::Path::new(executable)
+        .ancestors()
+        .filter(|folder| {
+            folder.file_name() == Some("Contents".as_ref())
+                && folder
+                    .parent()
+                    .and_then(std::path::Path::extension)
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+        })
+        .any(|contents| framework_runs_as_node(&contents.join(ELECTRON_FRAMEWORK)))
+}
 
 const SHELLS: &[&str] = &[
     "sh", "ash", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "busybox", "toybox",
@@ -484,7 +583,8 @@ mod linux {
     use sha2::{Digest, Sha256};
 
     use super::{
-        ControlPeer, EXECUTABLE_HASH_LIMIT, PeerToken, start_time_in_stat, started_of, token_for,
+        ControlPeer, EXECUTABLE_HASH_LIMIT, ElectronFuses, PeerToken, start_time_in_stat,
+        started_of, token_for,
     };
 
     const UNHASHED_PEERS: &str = "control_linux_peer_unhashed";
@@ -552,6 +652,14 @@ mod linux {
     }
 
     pub(super) fn executable_digest(file: &mut std::fs::File, limit: u64) -> Option<String> {
+        executable_digest_reading(file, limit, &mut ElectronFuses::default())
+    }
+
+    fn executable_digest_reading(
+        file: &mut std::fs::File,
+        limit: u64,
+        fuses: &mut ElectronFuses,
+    ) -> Option<String> {
         let before = file.metadata().ok()?;
         if !before.file_type().is_file() || before.nlink() == 0 || before.len() > limit {
             return None;
@@ -571,6 +679,7 @@ mod linux {
                 return None;
             }
             hasher.update(&chunk[..got]);
+            let _ = std::io::Write::write_all(fuses, &chunk[..got]);
         }
         let after = file.metadata().ok()?;
         (read == before.len()
@@ -732,11 +841,17 @@ mod linux {
         let Ok(mut running) = std::fs::File::open(link) else {
             return Identity::Unverified;
         };
-        let Some(digest) = executable_digest(&mut running, EXECUTABLE_HASH_LIMIT) else {
+        let mut fuses = ElectronFuses::default();
+        let Some(digest) =
+            executable_digest_reading(&mut running, EXECUTABLE_HASH_LIMIT, &mut fuses)
+        else {
             return Identity::Unverified;
         };
         if named_path(link).as_deref() != Some(path) || !same_file(&running, path) {
             return Identity::Unverified;
+        }
+        if fuses.runs_as_node {
+            return Identity::NeverRemembered;
         }
         let Ok(meta) = running.metadata() else {
             return Identity::Unverified;
@@ -801,7 +916,7 @@ mod mac {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSData, NSNumber, NSString, NSURL};
 
-    use super::{ControlPeer, PeerToken, Signer, developer_name};
+    use super::{ControlPeer, PeerToken, Signer, bundled_electron_runs_as_node, developer_name};
 
     type OSStatus = i32;
     type CFTypeRef = *const c_void;
@@ -1072,6 +1187,7 @@ mod mac {
                 .map(|summary| developer_name(&summary.to_string())),
             _ => None,
         };
+        let electron_runs_as_node = path.as_deref().is_some_and(bundled_electron_runs_as_node);
         ControlPeer {
             pid,
             path,
@@ -1081,6 +1197,7 @@ mod mac {
             cdhash,
             hardened: flags & CODE_SIGNING_RUNTIME != 0,
             bundle_name,
+            electron_runs_as_node,
         }
     }
 }
@@ -1567,6 +1684,61 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn fuse_wire(version: u8, run_as_node: u8) -> Vec<u8> {
+        [
+            ELECTRON_FUSE_SENTINEL.as_slice(),
+            &[version, 2, run_as_node, b'1'],
+        ]
+        .concat()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_electron_app_is_remembered_only_while_its_run_as_node_fuse_is_off() {
+        let dir = tempfile::tempdir().expect("dir");
+        let padding = vec![b'x'; 8192 - 20];
+        let cases: [(&str, Option<Vec<u8>>, bool); 8] = [
+            ("NoFramework", None, false),
+            ("NoWire", Some(padding.clone()), false),
+            (
+                "Off",
+                Some([padding.clone(), fuse_wire(1, b'0')].concat()),
+                false,
+            ),
+            ("Removed", Some(fuse_wire(1, b'r')), false),
+            (
+                "On",
+                Some([padding.clone(), fuse_wire(1, b'1')].concat()),
+                true,
+            ),
+            ("NewWire", Some(fuse_wire(2, b'0')), true),
+            (
+                "Universal",
+                Some([fuse_wire(1, b'0'), padding.clone(), fuse_wire(1, b'1')].concat()),
+                true,
+            ),
+            ("Cut", Some(ELECTRON_FUSE_SENTINEL.to_vec()), false),
+        ];
+        for (name, framework, expected) in cases {
+            let app = dir.path().join(format!("{name}.app/Contents"));
+            std::fs::create_dir_all(app.join("MacOS")).expect("app");
+            if let Some(bytes) = framework {
+                let path = app.join(ELECTRON_FRAMEWORK);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("framework");
+                std::fs::write(path, bytes).expect("write");
+            }
+            let main = app.join(format!("MacOS/{name}"));
+            let helper = app.join(format!(
+                "Frameworks/{name} Helper.app/Contents/MacOS/{name} Helper"
+            ));
+            for executable in [main, helper] {
+                let shown = executable.to_str().expect("utf-8");
+                assert_eq!(bundled_electron_runs_as_node(shown), expected, "{shown}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_linux_program_that_acts_for_others_is_never_remembered() {
@@ -1591,6 +1763,18 @@ pub(crate) mod tests {
             assert_eq!(peer.path.as_deref(), path.to_str(), "{name}");
             assert_eq!(peer.cdhash, None, "{name}");
             assert_eq!(peer.approval_key(), None, "{name}");
+        }
+        for (run_as_node, remembered) in [(b'1', false), (b'0', true)] {
+            let path = programs::install_as(&dir.path().join(format!("app-{run_as_node}")), "app");
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open");
+            std::io::Write::write_all(&mut file, &fuse_wire(1, run_as_node)).expect("wire");
+            drop(file);
+            let running = programs::run(&path);
+            let peer = resolve(&running.token);
+            assert_eq!(peer.approval_key().is_some(), remembered, "{path:?}");
         }
     }
 
@@ -1804,6 +1988,7 @@ pub(crate) mod tests {
             cdhash: Some("abc123".into()),
             hardened: true,
             bundle_name: None,
+            electron_runs_as_node: false,
         }
     }
 

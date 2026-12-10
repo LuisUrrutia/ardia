@@ -1908,6 +1908,7 @@ mod tests {
             cdhash: Some("ff".into()),
             hardened: false,
             bundle_name: None,
+            electron_runs_as_node: false,
         }
     }
 
