@@ -158,7 +158,7 @@ def run(cmd, cwd):
 
 def applied(path, tree):
     return run(['git', 'apply', '--check', '-R', path], tree).returncode == 0 or \
-        run(['patch', '-p1', '--dry-run', '-R', '-s', '-f', '-i', path], tree).returncode == 0
+        run(['patch', '-p1', '--dry-run', '-R', '-s', '-f', '-F0', '-i', path], tree).returncode == 0
 
 
 def apply_one(path, tree):

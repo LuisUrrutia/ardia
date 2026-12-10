@@ -11,11 +11,10 @@ entirely: no stage fetches them, and the hunks of Helium's patches that edit the
                  skip protects (Safe Storage, passwords, Sparkle, the product dir, mDNS, Widevine's consent gate)
                  beyond the reviewed allowlist
   patches        helium-chromium's own source files (its chromium/ directory, minus the omitted downloads) copied
-                 into the tree, then helium-chromium's series, then helium-macos's, minus SKIP, minus the other
-                 platforms' patches
-                 (a macos, linux or windows directory in the name; helium-chromium carries every platform's since
-                 0.23) and minus the omitted downloads' files; patch -p1 -l -N with no fuzz (Helium allows 2; a
-                 patch that needs it fails here instead)
+                 into the tree, then helium-chromium's series (every platform's patches since 0.23, applied on each
+                 platform as Helium does), then helium-macos's, minus SKIP (one list for every platform) and minus
+                 the omitted downloads' files; patch -p1 -l -N with no fuzz (Helium allows 2; a patch that needs it
+                 fails here instead)
   fixups         saving passwords, addresses and cards on by default
   domsub         Helium's domain substitution, minus domsub-keep-store.txt (the Web Store and extension updates)
   namesub        Helium's name_substitution.py --sub and i18n_apply.py
@@ -60,7 +59,6 @@ SKIP = {
     'helium/macos/change-product-dir-name.patch': 'moves the fallback product dir to net.imput.helium',
     'helium/macos/updater/sparkle-glue.patch': 'Sparkle inside the framework; the app has its own updater',
     'helium/macos/updater/sparkle2-integration.patch': 'Sparkle inside the framework',
-    'helium/macos/updater/sparkle-sources.patch': 'Sparkle\'s own sources, which Ardia never downloads',
     'helium/ui/crash-dialog.patch': 'a startup infobar asking to upload crashes to crash.helium.computer',
     'helium/core/use-system-python3.patch': 'Helium\'s build setup: .gn script_executable (reruns every action)',
     'helium/core/rbe-nativelink-config.patch': 'Helium\'s remote build setup',
@@ -87,17 +85,27 @@ SKIP = {
     'helium/settings/drm-settings.patch': 'Settings controls for the skipped drm-consent',
     'helium/ui/drm-page-info.patch': 'the page info row for the skipped drm-consent',
     'helium/ui/drm-permission-prompt.patch': 'the permission prompt for the skipped drm-consent',
-}
-
-LINUX_SKIP = {
     'helium/linux/change-chromium-branding.patch': 'Ardia supplies its own desktop identity and isolated user-data directory',
     'helium/linux/rename-chrome-binary.patch': 'Ardia packages the chrome executable and Chromium crashpad handler under its own launcher',
+    'ungoogled-chromium/windows/windows-disable-encryption.patch':
+        'a --disable-encryption switch that stores cookies and passwords unencrypted',
+    'helium/windows/rbe-linux-workers.patch': 'Helium\'s remote build setup',
+    'helium/windows/updater/glue.patch': 'WinSparkle; the app has its own updater',
+    'helium/windows/updater/build-wiring.patch': 'WinSparkle; the app has its own updater',
+    'helium/windows/updater/register.patch': 'WinSparkle; the app has its own updater',
+    'helium/windows/updater/helper.patch': 'WinSparkle; the app has its own updater',
+    'helium/windows/updater/update-notifications.patch': 'WinSparkle; the app has its own updater',
+}
+
+PLATFORM_REPO_SKIP = {
+    'helium-macos': {
+        'helium/macos/updater/sparkle-sources.patch': 'Sparkle\'s own sources, which Ardia never downloads',
+    },
 }
 
 
-def platform_skips(platform):
-    common = {name: reason for name, reason in SKIP.items() if '/macos/' not in name}
-    return SKIP if platform == 'mac' else dict(common, **LINUX_SKIP)
+def platform_skips(platform_repo):
+    return dict(SKIP, **PLATFORM_REPO_SKIP.get(platform_repo, {}))
 
 
 GUARD_MARKERS = [
@@ -145,9 +153,6 @@ def pins():
     return config
 
 
-HELIUM_PLATFORMS = ('macos', 'linux', 'windows')
-
-
 def series(repo):
     path = repo / 'patches/series'
     if not path.is_file():
@@ -158,20 +163,10 @@ def series(repo):
             yield line
 
 
-def for_platform(name, helium_platform):
-    return all(part == helium_platform or part not in HELIUM_PLATFORMS for part in name.split('/')[:-1])
-
-
-def platform_series(repos, helium_platform):
-    for repo, tag in repos:
-        for name in series(repo):
-            if for_platform(name, helium_platform):
-                yield tag, name, repo / 'patches' / name
-
-
 def helium_patches(ctx):
-    return platform_series(((ctx.hc, 'helium-chromium'), (ctx.hm, ctx.platform_repo)),
-                           'macos' if ctx.platform == 'mac' else 'linux')
+    for repo, tag in ((ctx.hc, 'helium-chromium'), (ctx.hm, ctx.platform_repo)):
+        for name in series(repo):
+            yield tag, name, repo / 'patches' / name
 
 
 HELIUM_BUILD_INPUTS = ('patches', 'chromium', 'chromium_version.txt', 'version.txt', 'revision.txt', 'deps.ini', 'downloads.ini', 'flags.gn', 'domain_substitution.list', 'domain_regex.list', 'pruning.list', 'resources', 'i18n', 'utils')
@@ -247,7 +242,7 @@ def guard_hits(name, path):
 def stage_guard(ctx):
     problems = []
     names = {name for _, name, _ in helium_patches(ctx)}
-    skips = platform_skips(ctx.platform)
+    skips = platform_skips(ctx.platform_repo)
     for name in skips:
         if name not in names:
             problems.append(f'skipped {name} is no longer in Helium\'s series: re-check what replaced it')
@@ -260,7 +255,7 @@ def stage_guard(ctx):
             seen.add(key)
             if key not in GUARD_ALLOWED:
                 problems.append(f'{name} ({target}) touches what a skip protects [{marker}]: {line[:160]}')
-    allowed = {key for key in GUARD_ALLOWED if ctx.platform == 'mac' or '/macos/' not in key[0]}
+    allowed = GUARD_ALLOWED
     for key in sorted(allowed - seen):
         problems.append(f'allowlisted guard hit is gone (re-review and update GUARD_ALLOWED): {key}')
     if problems:
@@ -380,7 +375,7 @@ def stage_patches(ctx):
     rows, applied = [], 0
     copied, omitted = mount_helium_sources(ctx)
     print(f'copied {copied} of Helium\'s source files, {omitted} in the omitted downloads left out')
-    skips = platform_skips(ctx.platform)
+    skips = platform_skips(ctx.platform_repo)
     skipped = {name: path for _, name, path in helium_patches(ctx) if name in skips}
     for tag, name, path in helium_patches(ctx):
         if name in skips:
@@ -472,11 +467,10 @@ def stage_brand_namesub(ctx):
         return
     if not script.exists():
         raise StageError(f'{script} is missing; --no-brand skips the Ardia branding')
-    if ctx.platform == 'linux':
-        strings = ctx.tree / 'chrome/app/settings_chromium_strings.grdp'
-        text = strings.read_text()
-        if 'helium.desktop' in text:
-            strings.write_text(text.replace('helium.desktop', 'ardia.desktop'))
+    strings = ctx.tree / 'chrome/app/settings_chromium_strings.grdp'
+    text = strings.read_text()
+    if 'helium.desktop' in text:
+        strings.write_text(text.replace('helium.desktop', 'ardia.desktop'))
     p = subprocess.run([sys.executable, str(script), '--tree', str(ctx.tree), '--helium', str(ctx.hc)],
                        cwd=ctx.work, capture_output=True, text=True)
     if p.returncode:

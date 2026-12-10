@@ -77,6 +77,18 @@ class LedgerTest(unittest.TestCase):
         rows, failed = self.apply(plan)
         self.assertEqual([r[1] for r in rows], ['already applied', 'already applied'])
 
+    def test_a_patch_that_only_removes_a_block_between_look_alike_blocks_is_applied_not_taken_as_applied(self):
+        rows_text = ''.join(f'  <row id="{n}">\n  </row>\n\n' for n in range(1, 5))
+        base = dict(BASE, **{'a.txt': 'start\n' + rows_text + 'end\n'})
+        self.write_tree(base)
+        plan = [self.patch('drop-row.patch', 'a.txt', '  <row id="2">\n  </row>\n\n', '', base=base)]
+        rows, failed = self.apply(plan)
+        self.assertEqual(failed, 0)
+        self.assertEqual([r[1] for r in rows], ['clean'])
+        self.assertNotIn('id="2"', self.tree_files()['a.txt'])
+        rows, failed = self.apply(plan)
+        self.assertEqual([r[1] for r in rows], ['already applied'])
+
     def test_a_recorded_patch_whose_content_changed_is_refused_before_anything_is_patched(self):
         first = self.patch('one.patch', 'a.txt', 'a line 3\n', 'a line three\n')
         self.apply([first])
