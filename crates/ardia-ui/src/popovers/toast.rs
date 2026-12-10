@@ -886,8 +886,8 @@ fn idea_layers(symbol: SharedString, fallback: Icon, color: Hsla, age: f32) -> V
             .absolute()
             .left_0()
             .top_0()
-            .opacity(frame.opacity())
-            .scale(frame.scale())
+            .when(frame.opacity() < 1.0, |bulb| bulb.opacity(frame.opacity()))
+            .when(frame.scale() < 1.0, |bulb| bulb.scale(frame.scale()))
             .into_any_element(),
         burst(move |window, drawn| toast_motion::paint_idea_rays(window, drawn, age, color)),
     ]
