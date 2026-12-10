@@ -418,6 +418,79 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn webkit_switch_frame_follows_native_visibility(run: &mut Run, base: &str) {
+        use ardia_app::coordinator::{AppCoordinator, CoordinatorConfig};
+        use ardia_state::{
+            BrowserState, BrowserStore, ids::IdGen, persistence::session::SessionData,
+        };
+        use ardia_ui::UiHost;
+
+        let _scope = ardia_app::control_scope::ControlScope::isolated();
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(SessionData::fresh(Default::default()), 0),
+            IdGen::with_launch("webkit-switch-frame"),
+        ));
+        let app = AppCoordinator::new(
+            store,
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            CoordinatorConfig {
+                scratch: true,
+                ..Default::default()
+            },
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("webkit-switch-frame");
+        page::open(spec(&tab, format!("{base}/theme"), &seen));
+        let frame = || app.page_frame(&tab);
+        let detached = frame();
+        run.check(
+            "the switch host reports a detached WebKit page as hidden",
+            detached.is_some_and(|frame| frame.widget_hidden),
+        );
+        let window = host_in_window(&tab);
+        if let (Some(web), Some(window)) = (page::web_of(&tab), window) {
+            unsafe {
+                let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
+                let container: Retained<NSView> = msg_send![&*window, contentView];
+                container.setHidden(true);
+                let hidden = frame();
+                run.check(
+                    "the switch host reports a WebKit page under a hidden ancestor",
+                    hidden.is_some_and(|frame| frame.widget_hidden),
+                );
+                container.setHidden(false);
+                run.check(
+                    "the switch host reports a WebKit page under a shown ancestor as visible",
+                    frame().is_some_and(|frame| !frame.widget_hidden),
+                );
+                run.check(
+                    "WebKit's next presentation advances the switch host's mark",
+                    wait(5, || {
+                        hidden.zip(frame()).is_some_and(|(hidden, current)| {
+                            !current.widget_hidden && hidden.mark != current.mark
+                        })
+                    }),
+                );
+                container.setHidden(true);
+                container.setHidden(false);
+                page::close(&tab);
+                web.removeFromSuperview();
+                let _: () = msg_send![&*window, close];
+            }
+            pump(Duration::from_millis(50));
+            run.check(
+                "a WebKit page closed just after unhiding has no switch frame",
+                frame().is_none(),
+            );
+        } else {
+            page::close(&tab);
+            run.check(
+                "the WebKit switch test page opens in a native window",
+                false,
+            );
+        }
+    }
+
     fn uploads_reach_the_page(run: &mut Run, tab: &TabId, dir: &Path, base: &str, seen: &Seen) {
         let asks: Asks = Arc::new(Mutex::new(Vec::new()));
         let answers: Answers = Arc::new(Mutex::new(std::collections::VecDeque::new()));
@@ -2242,6 +2315,7 @@ true"#,
 
         theme_removals_resample_the_page(&mut run, &base);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
+        webkit_switch_frame_follows_native_visibility(&mut run, &base);
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         if run.failures.is_empty() { 0 } else { 1 }

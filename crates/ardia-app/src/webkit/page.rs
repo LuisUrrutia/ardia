@@ -1877,22 +1877,22 @@ mod mac {
         impl ArdiaWKWebView {
             #[unsafe(method(viewDidHide))]
             fn view_did_hide(&self) {
-                unsafe {
-                    let _: () = msg_send![super(self), viewDidHide];
-                }
                 let mut mark = self.ivars().get();
                 mark.hidden();
                 self.ivars().set(mark);
+                unsafe {
+                    let _: () = msg_send![super(self), viewDidHide];
+                }
             }
 
             #[unsafe(method(viewDidUnhide))]
             fn view_did_unhide(&self) {
-                unsafe {
-                    let _: () = msg_send![super(self), viewDidUnhide];
-                }
                 let mut mark = self.ivars().get();
                 let showing = mark.shown();
                 self.ivars().set(mark);
+                unsafe {
+                    let _: () = msg_send![super(self), viewDidUnhide];
+                }
                 self.mark_next_presentation(showing);
             }
 
@@ -2045,7 +2045,6 @@ mod mac {
     impl ArdiaWKWebView {
         fn mark_next_presentation(&self, showing: u64) {
             if !responds(self, sel!(_doAfterNextPresentationUpdate:)) {
-                self.presented(showing);
                 return;
             }
             let weak = Weak::new(self);
@@ -2067,7 +2066,11 @@ mod mac {
     pub fn page_frame(tab: &TabId) -> Option<ardia_engine::PageFrame> {
         with_page(tab, |page| {
             let web = page.web.downcast_ref::<ArdiaWKWebView>()?;
-            Some(web.ivars().get().frame(web.isHiddenOrHasHiddenAncestor()))
+            if !responds(web, sel!(_doAfterNextPresentationUpdate:)) {
+                return None;
+            }
+            let hidden = web.window().is_none() || web.isHiddenOrHasHiddenAncestor();
+            Some(web.ivars().get().frame(hidden))
         })
         .flatten()
     }
