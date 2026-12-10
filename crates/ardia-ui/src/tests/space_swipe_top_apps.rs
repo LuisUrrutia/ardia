@@ -302,13 +302,10 @@ fn a_space_switch_between_top_app_counts_and_pinned_rows_keeps_every_row_where_i
     assert_clean(wrong);
 }
 
-#[gpui::test]
-fn a_space_switch_keeps_the_letters_and_calendar_anchors_where_their_tile_is_drawn(
-    cx: &mut TestAppContext,
-) {
+fn film_anchors(cx: &mut TestAppContext, look: &[(&str, serde_json::Value)]) -> Vec<String> {
     let s = spaces(
         cx,
-        &look(LOOKS[0]),
+        look,
         Space {
             top_apps: 1,
             pinned_rows: 0,
@@ -318,6 +315,7 @@ fn a_space_switch_keeps_the_letters_and_calendar_anchors_where_their_tile_is_dra
             pinned_rows: 0,
         },
     );
+    let case = format!("{look:?}");
     let window = s.browser.window.as_str().to_owned();
     let calendar = s.browser.new_tab(cx, "https://calendar.google.com/");
     s.browser.act(
@@ -355,7 +353,9 @@ fn a_space_switch_keeps_the_letters_and_calendar_anchors_where_their_tile_is_dra
             let card = crate::live::views::calendar_anchor(&window).map(|(_, y, _, _)| y);
             for (anchor, recorded) in [("letters", letters), ("calendar", card)] {
                 let Some(recorded) = recorded else {
-                    wrong.push(format!("{leg} frame {f}: no {anchor} anchor recorded"));
+                    wrong.push(format!(
+                        "{case} {leg} frame {f}: no {anchor} anchor recorded"
+                    ));
                     continue;
                 };
                 if paging(&s) {
@@ -363,17 +363,28 @@ fn a_space_switch_keeps_the_letters_and_calendar_anchors_where_their_tile_is_dra
                 }
                 if (recorded - drawn).abs() > 0.5 {
                     wrong.push(format!(
-                        "{leg} frame {f}: the {anchor} anchor sits at y={recorded:.1} but the tile is drawn at y={drawn:.1}"
+                        "{case} {leg} frame {f}: the {anchor} anchor sits at y={recorded:.1} but the tile is drawn at y={drawn:.1}"
                     ));
                 }
             }
         }
         if compared_while_paging == 0 {
             wrong.push(format!(
-                "{leg}: the anchors were never compared while the pager slid"
+                "{case} {leg}: the anchors were never compared while the pager slid"
             ));
         }
     }
     motion_clock::run_freely();
+    wrong
+}
+
+#[gpui::test]
+fn a_space_switch_keeps_the_letters_and_calendar_anchors_where_their_tile_is_drawn(
+    cx: &mut TestAppContext,
+) {
+    let mut wrong = Vec::new();
+    for pairs in LOOKS {
+        wrong.extend(film_anchors(cx, &look(pairs)));
+    }
     assert_clean(wrong);
 }
