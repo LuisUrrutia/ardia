@@ -65,8 +65,7 @@ function clearMainUpstream(worktree) {
   if (merge !== MAIN_REF && merge !== "main") return null;
   const remote = gitIn(worktree, ["config", "--get", `branch.${branch.out}.remote`]).out || "origin";
   const unset = gitIn(worktree, ["branch", "--unset-upstream"]);
-  if (!unset.ok) throw new Error(`${branch.out} tracks ${remote}/main and git branch --unset-upstream failed: ${unset.err}`);
-  return { branch: branch.out, remote };
+  return unset.ok ? { branch: branch.out, remote } : { branch: branch.out, remote, failed: unset.err };
 }
 
 export function guardPushes(worktreeArg, { log = console.log } = {}) {
@@ -76,10 +75,12 @@ export function guardPushes(worktreeArg, { log = console.log } = {}) {
   const [gitDir, commonDir] = dirs.out.split("\n");
   const linked = realOrSelf(gitDir) !== realOrSelf(commonDir);
   const config = linked ? configureWorktree(worktree) : { configured: false, reason: "the main checkout keeps its own push config" };
-  const cleared = linked ? clearMainUpstream(worktree) : null;
+  const upstream = linked ? clearMainUpstream(worktree) : null;
+  const cleared = upstream && !upstream.failed ? upstream : null;
   const settings = WORKTREE_PUSH_CONFIG.map(([key, value]) => `${key}=${value}`).join(", ");
   if (config.configured) log(`worktree-setup: pushes from this worktree go to a same-named branch (${settings} in its own config${config.enabledExtension ? "; turned on extensions.worktreeConfig" : ""})`);
   else if (linked) log(`worktree-setup: left push config alone: ${config.reason}`);
+  if (upstream?.failed) log(`worktree-setup: warning: ${upstream.branch} tracks ${upstream.remote}/main, so a bare git push would land on main, and git branch --unset-upstream failed (${upstream.failed}). Run it yourself, then push with git push -u ${upstream.remote} HEAD:${upstream.branch}`);
   if (cleared) log(`worktree-setup: ${cleared.branch} tracked ${cleared.remote}/main, so a bare git push would land on main; unset its upstream. Push it with git push -u ${cleared.remote} HEAD:${cleared.branch}`);
-  return { git: true, linked, ...config, cleared };
+  return { git: true, linked, ...config, cleared, upstreamFailure: upstream?.failed ?? null };
 }

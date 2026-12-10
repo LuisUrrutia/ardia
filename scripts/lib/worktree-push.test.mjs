@@ -186,6 +186,23 @@ test("config git does not read back from the worktree is reported, not claimed",
   assert.deepEqual(outcome.result.cleared, { branch: "feat/test", remote: "origin" });
 });
 
+test("an upstream git can't unset is a warning, not a failed setup", (t) => {
+  const { base, main, linked } = fixture();
+  t.after(() => {
+    fs.chmodSync(path.join(main, ".git"), 0o755);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  guarded(linked);
+  ok(linked, "branch", "--set-upstream-to", "origin/main");
+  fs.chmodSync(path.join(main, ".git"), 0o555);
+  const { result, lines } = guarded(linked);
+  fs.chmodSync(path.join(main, ".git"), 0o755);
+  assert.equal(result.cleared, null);
+  assert.ok(result.upstreamFailure);
+  assert.match(lines.join("\n"), /warning: feat\/test tracks origin\/main, so a bare git push would land on main, and git branch --unset-upstream failed/);
+  assert.equal(ok(linked, "config", "--get", "branch.feat/test.merge"), "refs/heads/main");
+});
+
 test("a folder outside git is left alone", (t) => {
   const plain = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "worktree-push-plain-")));
   t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
