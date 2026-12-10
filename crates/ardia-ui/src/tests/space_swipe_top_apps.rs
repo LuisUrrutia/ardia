@@ -18,7 +18,14 @@ struct Spaces {
     browser: Browser,
     home: ProfileId,
     work: ProfileId,
-    rows: Vec<TabId>,
+    home_rows: Vec<TabId>,
+    work_rows: Vec<TabId>,
+}
+
+impl Spaces {
+    fn rows(&self) -> impl Iterator<Item = &TabId> {
+        self.home_rows.iter().chain(&self.work_rows)
+    }
 }
 
 fn fill(browser: &Browser, cx: &mut TestAppContext, name: &str, space: Space) -> Vec<TabId> {
@@ -89,7 +96,7 @@ fn spaces(
         .expect("the window")
         .profile_id
         .clone();
-    let mut rows = fill(&browser, cx, "home", home);
+    let home_rows = fill(&browser, cx, "home", home);
     browser.act(
         cx,
         Action::CreateProfile {
@@ -106,7 +113,7 @@ fn spaces(
         .cloned()
         .expect("the work space");
     switch(&browser, cx, &work_id);
-    rows.extend(fill(&browser, cx, "work", work));
+    let work_rows = fill(&browser, cx, "work", work);
     switch(&browser, cx, &home_id);
     motion_clock::step_by_hand();
     browser.redraw(cx);
@@ -115,7 +122,8 @@ fn spaces(
         browser,
         home: home_id,
         work: work_id,
-        rows,
+        home_rows,
+        work_rows,
     }
 }
 
@@ -123,16 +131,51 @@ fn row_selector(tab: &TabId) -> &'static str {
     Box::leak(format!("tab-row:{}", tab.as_str()).into_boxed_str())
 }
 
-fn misplaced_rows(s: &Spaces, cx: &mut TestAppContext, frame: &str) -> Vec<String> {
+struct Checked {
+    compared: Vec<TabId>,
+    misplaced: Vec<String>,
+}
+
+fn check_rows(s: &Spaces, cx: &mut TestAppContext, frame: &str) -> Checked {
     let window = s.browser.window.as_str().to_owned();
-    s.rows
-        .iter()
+    let mut checked = Checked {
+        compared: Vec::new(),
+        misplaced: Vec::new(),
+    };
+    let recorded: Vec<(TabId, f32)> = s
+        .rows()
         .filter_map(|tab| {
-            let recorded = crate::sidebar::list_motion::row_top(&window, tab)?;
-            let drawn = f32::from(s.browser.bounds(cx, row_selector(tab))?.origin.y);
-            ((recorded - drawn).abs() > 0.5).then(|| {
-                format!("{frame}: {tab:?} recorded at y={recorded:.1} but drawn at y={drawn:.1}")
-            })
+            crate::sidebar::list_motion::row_top(&window, tab).map(|top| (tab.clone(), top))
+        })
+        .collect();
+    for (tab, recorded) in recorded {
+        let Some(drawn) = s.browser.bounds(cx, row_selector(&tab)) else {
+            continue;
+        };
+        let drawn = f32::from(drawn.origin.y);
+        checked.compared.push(tab.clone());
+        if (recorded - drawn).abs() > 0.5 {
+            checked.misplaced.push(format!(
+                "{frame}: {tab:?} recorded at y={recorded:.1} but drawn at y={drawn:.1}"
+            ));
+        }
+    }
+    checked
+}
+
+fn paging(s: &Spaces) -> bool {
+    crate::sidebar::pager::paging(s.browser.window.as_str())
+}
+
+fn unchecked_spaces(s: &Spaces, leg: &str, compared: &[TabId]) -> Vec<String> {
+    [("home", &s.home_rows), ("work", &s.work_rows)]
+        .into_iter()
+        .filter(|(_, rows)| !compared.contains(&rows[0]))
+        .map(|(space, rows)| {
+            format!(
+                "{leg}: the {space} space's selected row {:?} was never compared while the pager slid, so its rows and the pill went unchecked",
+                rows[0]
+            )
         })
         .collect()
 }
@@ -155,17 +198,25 @@ fn film(
     let mut wrong: Vec<String> = pill(&s, cx, "at rest").into_iter().collect();
     for (leg, target) in [("to work", s.work.clone()), ("back home", s.home.clone())] {
         switch(&s.browser, cx, &target);
-        for f in 0..36 {
-            s.browser.redraw(cx);
+        let mut compared_while_paging = Vec::new();
+        for f in 0..=36 {
+            if f > 0 {
+                motion_clock::advance(Duration::from_millis(16));
+                s.browser.redraw(cx);
+            }
             let frame = format!("{leg} frame {f}");
+            let checked = check_rows(&s, cx, &frame);
+            if paging(&s) {
+                compared_while_paging.extend(checked.compared);
+            }
+            wrong.extend(checked.misplaced.into_iter().map(|m| format!("{case} {m}")));
             wrong.extend(pill(&s, cx, &frame));
-            wrong.extend(
-                misplaced_rows(&s, cx, &frame)
-                    .into_iter()
-                    .map(|m| format!("{case} {m}")),
-            );
-            motion_clock::advance(Duration::from_millis(16));
         }
+        wrong.extend(
+            unchecked_spaces(&s, leg, &compared_while_paging)
+                .into_iter()
+                .map(|m| format!("{case} {m}")),
+        );
     }
     motion_clock::run_freely();
     wrong
@@ -196,7 +247,7 @@ fn look(pairs: &[(&'static str, &'static str)]) -> Vec<(&'static str, serde_json
 fn assert_clean(wrong: Vec<String>) {
     assert!(
         wrong.is_empty(),
-        "a space switch drew sidebar rows somewhere other than where it recorded them:\n{}",
+        "a space switch misplaced sidebar rows or left them unchecked:\n{}",
         wrong.join("\n")
     );
 }
