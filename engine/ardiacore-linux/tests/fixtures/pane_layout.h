@@ -279,7 +279,7 @@ struct NativeViewHolder {
     clip_installed = !parent_local.IsEmpty() && !holder_bounds.IsEmpty() && holder_bounds != parent_local;
     clip_rect = clip_installed ? parent_local : gfx::Rect();
   }
-  aura::Window* GetNativeViewContainer() { return manages_layers ? nullptr : &container_; }
+  aura::Window* GetNativeViewContainer() { return native_; }
   gfx::NativeView native_view() const { return native_; }
   bool layer_managed_by_views() const { return manages_layers; }
   ui::Layer* layer() { return native_ ? &layer_ : nullptr; }
@@ -303,7 +303,6 @@ struct NativeViewHolder {
   const View* owner_ = nullptr;
   gfx::NativeView native_ = nullptr;
   ui::Layer layer_;
-  aura::Window container_;
   gfx::Rect holder_bounds;
   gfx::Rect clip_rect;
   gfx::Size native_size;
