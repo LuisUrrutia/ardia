@@ -163,9 +163,7 @@ fn a_page_that_came_back_with_a_new_view_takes_focus_on_that_view(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(
-    cx: &mut TestAppContext,
-) {
+fn a_page_ready_under_the_close_prompt_takes_focus_once_the_prompt_closes(cx: &mut TestAppContext) {
     let (browser, tabs) = opened(cx, 4);
     let tab = tabs[1].clone();
     browser.act(cx, Action::ActivateTab { tab: tab.clone() });
