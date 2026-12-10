@@ -21,6 +21,20 @@ fn is_blank(url: &str) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn retired_plugin_pages(&self) -> &std::collections::HashSet<String> {
+        self.retired_plugin_pages.get_or_init(|| {
+            self.config
+                .data_dir
+                .as_deref()
+                .map(|dir| {
+                    crate::plugins::records::read_records(dir)
+                        .into_keys()
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
     pub fn internal_page_of(&self, tab: &TabId) -> Option<InternalPage> {
         let state = self.store.snapshot();
         let listed = state.tab(tab.as_str())?;

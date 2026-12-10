@@ -40,12 +40,12 @@ const BLOCKED_RESTORE_CHROME_HOSTS: &[&str] = &[
     "webuijserror",
 ];
 
-fn engine_restore_url(url: &str) -> String {
+fn engine_restore_url(url: &str, retired_plugin_pages: &HashSet<String>) -> String {
     let target = ardia_state::omnibox::url::to_engine_url(url);
     let lower = target.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("chrome://") {
         let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-        if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) {
+        if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) || retired_plugin_pages.contains(host) {
             return String::new();
         }
     }
@@ -2414,7 +2414,7 @@ impl AppCoordinator {
         let url = if internal.is_some() {
             String::new()
         } else {
-            engine_restore_url(&url)
+            engine_restore_url(&url, self.retired_plugin_pages())
         };
         match engine.open_tab(
             engine_window,
@@ -2560,7 +2560,7 @@ impl AppCoordinator {
         let engine_tab = match restored {
             Some(engine_tab) => {
                 if let Some(url) = navigation.as_deref() {
-                    let target = engine_restore_url(url);
+                    let target = engine_restore_url(url, self.retired_plugin_pages());
                     if !target.is_empty()
                         && let Err(problem) = engine.load_url(engine_tab, &target, true)
                     {
@@ -2573,9 +2573,10 @@ impl AppCoordinator {
                 engine_window,
                 OpenTab {
                     url: match &internal {
-                        None => {
-                            engine_restore_url(&navigation.unwrap_or_else(|| listed.url.clone()))
-                        }
+                        None => engine_restore_url(
+                            &navigation.unwrap_or_else(|| listed.url.clone()),
+                            self.retired_plugin_pages(),
+                        ),
                         Some(_) => String::new(),
                     },
                     profile,
@@ -6396,7 +6397,8 @@ mod tests {
     }
 
     #[test]
-    fn engine_restore_url_blocks_destructive_chrome_commands_but_keeps_pages() {
+    fn engine_restore_url_blocks_destructive_chrome_commands_and_retired_plugin_pages() {
+        let retired: HashSet<String> = ["notes".to_owned()].into();
         for blocked in [
             "ardia://restart",
             "ARDIA://Restart/now",
@@ -6406,17 +6408,22 @@ mod tests {
             "ardia://crash",
             "chrome://kill",
             "chrome://inducebrowsercrashforrealz",
+            "ardia://notes",
+            "ardia://Notes/folder?q=1",
         ] {
-            assert_eq!(engine_restore_url(blocked), "", "{blocked}");
+            assert_eq!(engine_restore_url(blocked, &retired), "", "{blocked}");
         }
-        assert_eq!(engine_restore_url("ardia://flags"), "chrome://flags");
         assert_eq!(
-            engine_restore_url("chrome://extensions"),
+            engine_restore_url("ardia://flags", &retired),
+            "chrome://flags"
+        );
+        assert_eq!(
+            engine_restore_url("chrome://extensions", &retired),
             "chrome://extensions"
         );
         assert_eq!(
-            engine_restore_url("https://example.com"),
-            "https://example.com"
+            engine_restore_url("https://notes.example/notes", &retired),
+            "https://notes.example/notes"
         );
     }
 }
