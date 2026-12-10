@@ -525,9 +525,17 @@ fn profile_scope(sync_id: &str) -> String {
     format!("p:{sync_id}")
 }
 
+fn history_scope(sync_id: &str) -> String {
+    format!("p:{sync_id}:h")
+}
+
 fn live_scopes(doc: &SyncDoc) -> HashSet<String> {
     std::iter::once(APP_SCOPE.to_owned())
-        .chain(doc.profiles.values().map(|l| profile_scope(&l.sync_id)))
+        .chain(
+            doc.profiles
+                .values()
+                .flat_map(|l| [profile_scope(&l.sync_id), history_scope(&l.sync_id)]),
+        )
         .collect()
 }
 
@@ -774,10 +782,9 @@ pub fn enabled_generation(
     let mut sgens = BTreeMap::new();
     let names: Vec<String> = scopes.keys().cloned().collect();
     for name in &names {
-        let link = doc
-            .profiles
-            .values_mut()
-            .find(|link| profile_scope(&link.sync_id) == *name);
+        let link = doc.profiles.values_mut().find(|link| {
+            profile_scope(&link.sync_id) == *name || history_scope(&link.sync_id) == *name
+        });
         let sgen = match link {
             Some(link) => {
                 let named = link
