@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(settled.opacity(), 1.0);
         assert_eq!(settled.scale(), 1.0);
         assert_eq!(settled.rays_alpha, 0.0);
-        assert!(IDEA_LIGHT_AT + IDEA_RAYS_MS <= IDEA_SETTLED);
+        const { assert!(IDEA_LIGHT_AT + IDEA_RAYS_MS <= IDEA_SETTLED) };
         let mut previous = 0.0;
         for ms in 0..IDEA_SETTLED as i32 {
             let opacity = idea_frame(ms as f32).opacity();
