@@ -2003,6 +2003,7 @@ impl AppCoordinator {
                         tab,
                         &state_window,
                         opener.as_ref(),
+                        container.as_ref(),
                         disposition,
                         &info.url,
                         None,
@@ -2307,14 +2308,29 @@ impl AppCoordinator {
         let container = opener
             .and_then(|opener| self.store.snapshot().tab(opener.as_str()).cloned())
             .and_then(|opener| opener.container_id.clone());
-        if container.is_none() {
+        if container.is_some() {
+            self.list_in_container(tab, container);
+        }
+    }
+
+    pub(crate) fn list_in_container(
+        &self,
+        tab: &TabId,
+        container: Option<ardia_state::ContainerId>,
+    ) {
+        let listed = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .and_then(|listed| listed.container_id.clone());
+        if listed == container {
             return;
         }
         if let Err(problem) = self.store.dispatch(Action::MoveTabToContainer {
             tab: tab.clone(),
             container,
         }) {
-            log::warn!("{tab} opened from a container page but can't carry it: {problem}");
+            log::warn!("{tab} can't be listed in its page's container: {problem}");
         }
     }
 
@@ -2456,6 +2472,7 @@ impl AppCoordinator {
                 tab,
                 window,
                 opener.as_ref(),
+                container.as_ref(),
                 disposition,
                 &original,
                 rewrite.as_deref(),

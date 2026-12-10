@@ -131,6 +131,7 @@ impl AppCoordinator {
         engine_tab: EngineTabId,
         window: &WindowId,
         opener: Option<&TabId>,
+        container: Option<&ardia_state::ContainerId>,
         disposition: &str,
         url: &str,
         rewrite: Option<&str>,
@@ -156,6 +157,7 @@ impl AppCoordinator {
                 match opened.ok().and_then(|outcome| outcome.tab) {
                     Some(peek) => {
                         log::info!("a {disposition} link from {opener} opens in a peek");
+                        self.list_in_container(&peek, container.cloned());
                         self.bridge
                             .lock()
                             .link_peeks
@@ -214,7 +216,7 @@ impl AppCoordinator {
                     return false;
                 };
                 log::info!("a new-tab link from {opener} opens in Little Ardia");
-                self.give_opener_container(&placeholder, Some(opener));
+                self.list_in_container(&placeholder, container.cloned());
                 {
                     let mut bridge = self.bridge.lock();
                     bridge
