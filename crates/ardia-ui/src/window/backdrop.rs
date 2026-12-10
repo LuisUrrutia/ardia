@@ -21,7 +21,7 @@ pub struct BackdropDriver {
     size: Option<[f32; 4]>,
     gradients: BackdropGradients,
     gradients_shown: Option<BackdropGradients>,
-    gradient_fade: Option<(BackdropGradients, BackdropLayerSpec, Instant)>,
+    fade_gradients: BackdropGradients,
     gradient_override: Option<BackdropGradients>,
     raster: Option<(FallbackRaster, Arc<RenderImage>)>,
     grain: Option<(GrainKey, Arc<RenderImage>)>,
@@ -235,19 +235,66 @@ fn blend_premultiplied(
     ))
 }
 
+fn display_p3(color: Rgba) -> Rgba {
+    use ardia_theme::color::RgbaColor;
+
+    crate::primitives::theme_bridge::rgba(
+        RgbaColor::new(color.r, color.g, color.b, color.a).srgb_to_display_p3(),
+    )
+}
+
+fn look_in_display_p3(
+    (spec, gradients): (&BackdropLayerSpec, &BackdropGradients),
+) -> (BackdropLayerSpec, BackdropGradients) {
+    if spec.display_p3 {
+        return (*spec, *gradients);
+    }
+    (
+        BackdropLayerSpec {
+            top: display_p3(spec.top),
+            mid: display_p3(spec.mid),
+            bottom: display_p3(spec.bottom),
+            display_p3: true,
+            ..*spec
+        },
+        BackdropGradients {
+            base: gradients.base.as_ref().map(|g| recolored(g, display_p3)),
+            overlay: gradients.overlay.as_ref().map(|g| recolored(g, display_p3)),
+            opacity: gradients.opacity,
+        },
+    )
+}
+
 pub fn blend_looks(
     from: (&BackdropLayerSpec, &BackdropGradients),
     to: (&BackdropLayerSpec, &BackdropGradients),
     t: f32,
     size: [f32; 2],
-) -> BackdropGradients {
-    let t = t.clamp(0.0, 1.0);
+    color_managed: bool,
+) -> (BackdropLayerSpec, BackdropGradients) {
     if t <= 0.0 {
-        return *from.1;
+        return (*from.0, *from.1);
     }
     if t >= 1.0 {
-        return *to.1;
+        return (*to.0, *to.1);
     }
+    let (from, to) = if color_managed && from.0.display_p3 != to.0.display_p3 {
+        (look_in_display_p3(from), look_in_display_p3(to))
+    } else {
+        ((*from.0, *from.1), (*to.0, *to.1))
+    };
+    (
+        blend_backdrops(&from.0, &to.0, t),
+        blend_look_gradients((&from.0, &from.1), (&to.0, &to.1), t, size),
+    )
+}
+
+fn blend_look_gradients(
+    from: (&BackdropLayerSpec, &BackdropGradients),
+    to: (&BackdropLayerSpec, &BackdropGradients),
+    t: f32,
+    size: [f32; 2],
+) -> BackdropGradients {
     if from.1.base.is_some() == to.1.base.is_some() {
         return blend_gradients(from.1, to.1, t);
     }
@@ -305,23 +352,15 @@ impl BackdropDriver {
             (true, Some(shown)) => Some((shown, now)),
             _ => None,
         };
+        self.fade_gradients = self.gradients_shown.unwrap_or(self.gradients);
         self.target = Some(spec);
     }
 
     pub fn aim_gradients(&mut self, gradients: BackdropGradients) {
-        if gradients != self.gradients
-            && let Some((from_spec, start)) = self.fade
-        {
-            let from = self.gradients_shown.unwrap_or(self.gradients);
-            self.gradient_fade = Some((from, from_spec, start));
-        }
         self.gradients = gradients;
     }
 
     pub fn override_gradients(&mut self, gradients: Option<BackdropGradients>) {
-        if gradients.is_none() && self.gradient_override.is_some() {
-            self.gradient_fade = None;
-        }
         self.gradient_override = gradients;
     }
 
@@ -368,54 +407,39 @@ impl BackdropDriver {
         let Some(target) = self.target else {
             return false;
         };
-        let (spec, running) = match self.fade {
+        let ((spec, gradients), running) = match self.fade {
             Some((from, start)) => {
                 let t =
                     now.saturating_duration_since(start).as_secs_f32() / CROSS_FADE.as_secs_f32();
                 if t >= 1.0 {
                     self.fade = None;
-                    (target, false)
+                    ((target, self.gradients), false)
                 } else {
                     (
-                        blend_backdrops(&from, &target, Curve::EaseOut.apply(t)),
+                        blend_looks(
+                            (&from, &self.fade_gradients),
+                            (&target, &self.gradients),
+                            Curve::EaseOut.apply(t),
+                            self.frame_size(),
+                            window.composites_visual_effects(),
+                        ),
                         true,
                     )
                 }
             }
-            None => (target, false),
+            None => ((target, self.gradients), false),
         };
         let layer_changed = self.shown != Some(spec);
         if layer_changed {
             window.set_backdrop_layer(Some(spec));
             self.shown = Some(spec);
         }
-        let (gradients, gradients_running) = match (self.gradient_override, self.gradient_fade) {
-            (Some(gradients), _) => (gradients, false),
-            (None, Some((from, from_spec, start))) => {
-                let t =
-                    now.saturating_duration_since(start).as_secs_f32() / CROSS_FADE.as_secs_f32();
-                if t >= 1.0 {
-                    self.gradient_fade = None;
-                    (self.gradients, false)
-                } else {
-                    (
-                        blend_looks(
-                            (&from_spec, &from),
-                            (&target, &self.gradients),
-                            Curve::EaseOut.apply(t),
-                            self.frame_size(),
-                        ),
-                        true,
-                    )
-                }
-            }
-            (None, None) => (self.gradients, false),
-        };
+        let gradients = self.gradient_override.unwrap_or(gradients);
         if layer_changed || self.gradients_shown != Some(gradients) {
             window.set_backdrop_gradients(gradients);
             self.gradients_shown = Some(gradients);
         }
-        running || gradients_running
+        running
     }
 
     pub fn place_lights(&mut self, origin: Point<Pixels>, window: &mut Window) {
@@ -647,9 +671,10 @@ mod gradient_tests {
         t: f32,
         at: [f32; 2],
     ) -> Rgba {
+        let (spec, gradients) = blend_looks((&from.0, &from.1), (&to.0, &to.1), t, WINDOW, false);
         FallbackBackdrop {
-            spec: blend_backdrops(&from.0, &to.0, t),
-            gradients: blend_looks((&from.0, &from.1), (&to.0, &to.1), t, WINDOW),
+            spec,
+            gradients,
             active: true,
         }
         .color_at(at, WINDOW)
@@ -663,13 +688,13 @@ mod gradient_tests {
         const STEPS: usize = 120;
         const GRID: usize = 16;
         assert_eq!(
-            blend_looks((&from.0, &from.1), (&to.0, &to.1), 0.0, WINDOW),
-            from.1,
+            blend_looks((&from.0, &from.1), (&to.0, &to.1), 0.0, WINDOW, false),
+            *from,
             "{name}: starts on its own gradients"
         );
         assert_eq!(
-            blend_looks((&from.0, &from.1), (&to.0, &to.1), 1.0, WINDOW),
-            to.1,
+            blend_looks((&from.0, &from.1), (&to.0, &to.1), 1.0, WINDOW, false),
+            *to,
             "{name}: settles on its own gradients"
         );
         let settled = |look: &(BackdropLayerSpec, BackdropGradients), at: [f32; 2]| {
@@ -761,6 +786,25 @@ mod gradient_tests {
             ] {
                 assert_smooth(&format!("{name} dark={dark}"), from, to);
             }
+        }
+    }
+
+    #[test]
+    fn a_mixed_native_gradient_preserves_each_endpoints_color_space() {
+        let preset = look(&inbuilt(ardia_theme::ProfileColor::Green, true));
+        let custom = look(&custom(true, [[0.6, 0.15, 0.45]; 3]));
+        let (_, custom_p3) = look_in_display_p3((&custom.0, &custom.1));
+        let expected = custom_p3.base.unwrap().colors()[0];
+        assert_ne!(expected, custom.1.base.unwrap().colors()[0]);
+
+        for (from, to, t) in [(&preset, &custom, 0.9999), (&custom, &preset, 0.0001)] {
+            let (spec, gradients) =
+                blend_looks((&from.0, &from.1), (&to.0, &to.1), t, WINDOW, true);
+            assert!(spec.display_p3);
+            let actual = gradients.base.unwrap().colors()[0];
+            assert!((actual.r - expected.r).abs() < 0.001);
+            assert!((actual.g - expected.g).abs() < 0.001);
+            assert!((actual.b - expected.b).abs() < 0.001);
         }
     }
 }

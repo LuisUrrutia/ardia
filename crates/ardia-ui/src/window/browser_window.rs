@@ -39,9 +39,7 @@ use crate::popovers::extensions::extension_popup;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
 use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
-use crate::primitives::theme_bridge::{
-    blend_backdrops, hsla, traffic_light_origin, tucked_traffic_lights,
-};
+use crate::primitives::theme_bridge::{hsla, traffic_light_origin, tucked_traffic_lights};
 use crate::sidebar::model::{Sections, clearable, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
 use crate::store_link::{StoreChange, StoreLink};
@@ -2909,15 +2907,15 @@ impl BrowserWindowView {
         ) else {
             return;
         };
-        self.backdrop
-            .aim(blend_backdrops(&from.0, &to.0, fraction), false, now);
-        self.backdrop
-            .override_gradients(Some(crate::window::backdrop::blend_looks(
-                (&from.0, &from.1),
-                (&to.0, &to.1),
-                fraction,
-                viewport,
-            )));
+        let (spec, gradients) = crate::window::backdrop::blend_looks(
+            (&from.0, &from.1),
+            (&to.0, &to.1),
+            fraction,
+            viewport,
+            window.composites_visual_effects(),
+        );
+        self.backdrop.aim(spec, false, now);
+        self.backdrop.override_gradients(Some(gradients));
     }
 
     fn page_look(
