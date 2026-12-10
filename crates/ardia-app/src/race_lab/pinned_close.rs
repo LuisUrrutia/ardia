@@ -1,7 +1,7 @@
 use ardia_engine::EngineTabId;
 use ardia_state::TabId;
 use ardia_state::actions::Action;
-use ardia_state::model::TabPin;
+use ardia_state::model::{PageKind, TabPin};
 use ardia_state::settings::SettingsPatch;
 
 use super::{Lab, LabOptions};
@@ -120,8 +120,20 @@ fn cmd_w_closes_a_pin_woken_from_sleep() {
         tabs: vec![tab.clone()],
     });
     lab.settle();
+    assert!(
+        lab.state()
+            .tab(tab.as_str())
+            .is_some_and(|t| t.page.kind == PageKind::Asleep),
+        "Sleep Tab put the pin to sleep"
+    );
     lab.activate(&tab);
     lab.settle();
+    assert!(
+        lab.state()
+            .tab(tab.as_str())
+            .is_some_and(|t| !t.page.is_asleep()),
+        "showing the pin wakes it"
+    );
     let before = lab.app.engine_tab(&tab).expect("the woken pin has a page");
     closes_its_page(&lab, &tab, before);
 }
