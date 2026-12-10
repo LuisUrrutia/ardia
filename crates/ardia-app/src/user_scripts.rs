@@ -2084,20 +2084,16 @@ async fn run_job(
 }
 
 fn start_stream(shared: &Shared, watcher: &FolderWatcher) -> bool {
-    let _ = open_scripts(&shared.data_dir);
-    watcher.watch(watch_roots(&shared.data_dir));
-    watcher.flush();
     #[cfg(test)]
     {
         let scripted = shared.scripted_starts.lock().pop_front();
         if let Some(live) = scripted {
-            if !live {
-                watcher.stop();
-                log::warn!("[scripts] the Scripts folder watcher didn't start");
-            }
             return live;
         }
     }
+    let _ = open_scripts(&shared.data_dir);
+    watcher.watch(watch_roots(&shared.data_dir));
+    watcher.flush();
     let live = watcher.watching();
     if !live {
         log::warn!("[scripts] the Scripts folder watcher didn't start");
