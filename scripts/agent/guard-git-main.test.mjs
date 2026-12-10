@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { shared, guardOf, quietEnv, rustGit, gitResult, rustFixture, launch, guardsOff } from "./guard-git-fixtures.mjs";
+import { existsSync, readFileSync } from "node:fs";
+import { shared, guardOf, quietEnv, rustGit, gitResult, rustFixture, launch, guardsOff, commonOf } from "./guard-git-fixtures.mjs";
 const zeroSha = "0".repeat(40);
 const mainHint = /git branch --unset-upstream && git push -u origin HEAD:feat\/test/;
 
@@ -28,6 +29,12 @@ test("a branch made from origin/main tracks it, so a bare push would update main
   const { side } = trackingMainFixture();
   assert.equal(rustGit(side, "config", "--get", "branch.feat/test.merge"), "refs/heads/main");
   assert.equal(rustGit(side, "rev-parse", "--symbolic-full-name", "@{push}"), "refs/remotes/origin/main");
+  for (const args of [[], ["origin"], ["origin", "feat/test"]]) {
+    const dryRun = gitResult(side, ["push", "--dry-run", "--porcelain", "--no-verify", ...args], guardsOff);
+    assert.match(dryRun.stdout, /\trefs\/heads\/feat\/test:refs\/heads\/main\t/, `git push ${args.join(" ")}`);
+  }
+  const named = gitResult(side, ["push", "--dry-run", "--porcelain", "--no-verify", "origin", "HEAD"], guardsOff);
+  assert.match(named.stdout, /\t(HEAD|refs\/heads\/feat\/test):refs\/heads\/feat\/test\t/);
 });
 
 test("a push that would land another branch on main is refused with how to push it under its own name", () => {
@@ -61,7 +68,8 @@ test("a push that would land another branch on main is refused with how to push 
   const other = mainCommandRun(side, "git push origin feat/other:main");
   assert.equal(other.verdict, "blocked");
   assert.match(other.message, /from branch feat\/other/);
-  assert.match(other.message, /git branch --unset-upstream && git push -u origin feat\/other:feat\/other/);
+  assert.match(other.message, /`git push -u origin feat\/other:feat\/other`/);
+  assert.doesNotMatch(other.message, /unset-upstream/);
   for (const command of ["git push origin --delete feat/test", "git push --dry-run origin --delete main"]) {
     assert.equal(mainCommandRun(side, command).verdict, "allowed", command);
   }
@@ -80,6 +88,10 @@ test("a push under the branch's own name, or from main, is not held by the main 
   }
   rustGit(side, "branch", "--unset-upstream");
   assert.equal(mainCommandRun(side, "git push").verdict, "allowed");
+  const untracked = mainCommandRun(side, "git push origin HEAD:main");
+  assert.equal(untracked.verdict, "blocked");
+  assert.match(untracked.message, /Push the branch under its own name: `git push -u origin HEAD:feat\/test`/);
+  assert.doesNotMatch(untracked.message, /unset-upstream/);
 });
 
 test("the pre-push hook refuses any local ref but main going to main", () => {
@@ -140,4 +152,55 @@ test("with the hook installed, a real bare git push from a branch tracking main 
   const own = gitResult(side, ["push", "-q", "-u", "origin", "HEAD:feat/test"], guardsOff);
   assert.equal(own.status, 0, own.stderr);
   assert.equal(execFileSync("git", ["--git-dir", origin, "rev-parse", "main"], { encoding: "utf8", env: quietEnv() }).trim(), before);
+});
+
+test("command mode refuses what would slip past the hook: --no-verify, built refspecs, --tags, a bare --delete", () => {
+  const { tree, side } = trackingMainFixture();
+  for (const command of ["git push --no-verify", "git push --no-verify -u origin HEAD:feat/test"]) {
+    const { verdict, message } = mainCommandRun(side, command);
+    assert.equal(verdict, "blocked", command);
+    assert.match(message, /`git push --no-verify` skips the pre-push hook/, command);
+  }
+  const skipped = mainCommandRun(side, "git push --no-verify -u origin HEAD:feat/test", { ARDIA_SKIP_PUSH_CHECKS: "1" });
+  assert.equal(skipped.verdict, "allowed");
+  assert.match(readFileSync(join(commonOf(side), "ardia-skipped-push-checks.log"), "utf8"), /--no-verify/);
+
+  for (const command of ["m=main; git push origin HEAD:$m", 'm=main; git push origin "HEAD:$m"', "git push origin HEAD:ma$(echo in)", "git push origin HEAD:ma`echo in`", "m=main; git push --no-verify origin HEAD:$m"]) {
+    const { verdict, message } = mainCommandRun(side, command);
+    assert.equal(verdict, "blocked", command);
+    assert.match(message, /is built by the shell|--no-verify/, command);
+  }
+  assert.match(mainCommandRun(side, "m=main; git push origin HEAD:$m").message, /comes from feat\/test, not main\. Write the destination out: `git push -u origin HEAD:feat\/test`/);
+
+  const tagged = mainCommandRun(side, "git push origin --tags HEAD:main");
+  assert.equal(tagged.verdict, "blocked");
+  assert.match(tagged.message, /main from branch feat\/test/);
+  const bareDelete = mainCommandRun(side, "git push --delete main");
+  assert.equal(bareDelete.verdict, "blocked");
+  assert.match(bareDelete.message, /update the remote's main from a delete/);
+
+  rustGit(tree, "switch", "-q", "main");
+  assert.equal(mainCommandRun(tree, "b=main; git push origin HEAD:$b").verdict, "allowed");
+  assert.equal(mainCommandRun(side, "b=feat/test; git push --dry-run origin HEAD:$b").verdict, "allowed");
+});
+
+test("a push can't grant itself the main override, and the owner's override is logged", () => {
+  const { side } = trackingMainFixture();
+  for (const command of ["ARDIA_ALLOW_PUSH_TO_MAIN=1 git push", "export ARDIA_ALLOW_PUSH_TO_MAIN=1 && git push origin HEAD:main", "v=1; ARDIA_ALLOW_PUSH_TO_MAIN=$v git push -u origin HEAD:feat/test", "env ARDIA_ALLOW_PUSH_TO_MAIN=1 git push"]) {
+    for (const extra of [{}, { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }]) {
+      const { verdict, message } = mainCommandRun(side, command, extra);
+      assert.equal(verdict, "blocked", command);
+      assert.match(message, /this push sets ARDIA_ALLOW_PUSH_TO_MAIN itself/, command);
+    }
+  }
+  const log = join(commonOf(side), "ardia-main-push-overrides.log");
+  assert.equal(existsSync(log), false);
+  assert.equal(mainCommandRun(side, "git push origin HEAD:main", { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }).verdict, "allowed");
+  assert.match(readFileSync(log, "utf8"), /\tgit push origin HEAD:main\n$/);
+  const head = rustGit(side, "rev-parse", "HEAD");
+  const remoteMain = rustGit(side, "rev-parse", "origin/main");
+  assert.equal(mainPrePush(side, [`refs/heads/feat/test ${head} refs/heads/main ${remoteMain}`], { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }).status, 0);
+  assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
+  assert.equal(mainCommandRun(side, "git push -u origin HEAD:feat/test", { ARDIA_ALLOW_PUSH_TO_MAIN: "1" }).verdict, "allowed");
+  assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
 });
