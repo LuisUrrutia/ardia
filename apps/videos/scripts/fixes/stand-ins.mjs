@@ -60,6 +60,15 @@ function mediaFiles(cache, name, media) {
   if (!existsSync(tone)) execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", `sine=frequency=${media.tone}:duration=240`, "-af", "volume=-38dB", "-c:a", "aac", "-b:a", "48k", tone]);
 }
 
+export function rangeOf(header, length) {
+  const asked = /^bytes=(\d+)-(\d*)$/.exec(header ?? "");
+  if (!asked) return null;
+  const start = Number(asked[1]);
+  const end = Math.min(asked[2] ? Number(asked[2]) : length - 1, length - 1);
+  if (start >= length || start > end) return "unsatisfiable";
+  return { start, end };
+}
+
 export function serveStandIns(port, cache) {
   for (const [name, site] of Object.entries(SITES)) {
     iconFile(cache, name, site.tint);
@@ -75,10 +84,10 @@ export function serveStandIns(port, cache) {
     if (file && existsSync(join(cache, file[1]))) {
       const bytes = readFileSync(join(cache, file[1]));
       const type = file[3] === "png" ? "image/png" : "audio/mp4";
-      const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
+      const range = rangeOf(req.headers.range, bytes.length);
+      if (range === "unsatisfiable") return res.writeHead(416, { "content-range": `bytes */${bytes.length}` }).end();
       if (range) {
-        const start = Number(range[1]);
-        const end = range[2] ? Number(range[2]) : bytes.length - 1;
+        const { start, end } = range;
         return res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${bytes.length}`, "content-length": end - start + 1 }).end(bytes.subarray(start, end + 1));
       }
       return res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": bytes.length }).end(bytes);

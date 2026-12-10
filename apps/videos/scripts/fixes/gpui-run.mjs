@@ -55,7 +55,8 @@ function filmOf(tap, frame) {
   const main = sized.filter((s) => s.size[0] >= frame[2] - 2 && s.size[1] >= frame[3] - 2).sort((a, b) => b.bytes - a.bytes)[0] ?? sized.sort((a, b) => b.bytes - a.bytes)[0];
   if (!main) throw new Error(`no film in ${tap}`);
   const log = join(tap, main.f.replace(/\.mp4$/, ".frames.txt"));
-  return { file: join(tap, main.f), size: main.size, t0: statSync(log).birthtimeMs };
+  const scale = Math.max(1, Math.round(main.size[0] / frame[2]));
+  return { file: join(tap, main.f), size: main.size, scale, t0: statSync(log).birthtimeMs };
 }
 
 function context(sock, side, window) {
@@ -190,16 +191,16 @@ async function shoot(scene, name, side) {
 async function film(scene, name, side) {
   const frame = JSON.parse(readFileSync(join(scratch, scene.session), "utf8")).windows[0].frame;
   const { data, ctx } = await shoot(scene, name, side);
-  const { file, size, t0 } = filmOf(join(data, "tap"), frame);
+  const { file, size, scale, t0 } = filmOf(join(data, "tap"), frame);
   const dest = join(scratch, "footage", side);
   mkdirSync(dest, { recursive: true });
   copyFileSync(file, join(dest, `${name}.mov`));
   const seconds = (at) => Math.round(at - t0) / 1000;
   const events = ctx.events.map(({ at, ...e }) => ({ t: seconds(at), ...e }));
   const callouts = ctx.callouts.map(({ at, untilAt, ...c }) => ({ t: seconds(at), ...(untilAt ? { until: seconds(untilAt) } : {}), ...c }));
-  writeFileSync(join(dest, `${name}.json`), JSON.stringify({ events, callouts, rect: [0, 0, size[0], size[1]], scale: 1 }, null, 1));
+  writeFileSync(join(dest, `${name}.json`), JSON.stringify({ events, callouts, rect: [0, 0, Math.round(size[0] / scale), Math.round(size[1] / scale)], scale }, null, 1));
   const go = events.find((e) => e.mark === "go");
-  console.log(`${name} ${side}: ${join(dest, `${name}.mov`)} ${size.join("x")}, ${events.length} events, go at ${go?.t ?? "never"}`);
+  console.log(`${name} ${side}: ${join(dest, `${name}.mov`)} ${size.join("x")} at ${scale}x, ${events.length} events, go at ${go?.t ?? "never"}`);
 }
 
 const server = await serveStandIns(sitesPort, join(scratch, "stand-ins"));
