@@ -2048,7 +2048,9 @@ mod mac {
                 return;
             }
             let weak = Weak::new(self);
+            let carried = crate::counted::carried();
             let completion = RcBlock::new(move || {
+                let _counting = carried.enter();
                 if let Some(web) = weak.load() {
                     web.presented(showing);
                 }
