@@ -705,9 +705,7 @@ pub fn site_controls_panel(
                 )),
             ));
         }
-        if model::adaptive_dark_offered(url, c.look.app_dark(c.state), webkit_page)
-            && !tab.profile_id.is_incognito()
-        {
+        if model::adaptive_dark_offered(c.state, tab, c.look.app_dark(c.state)) {
             let on = ardia_state::adaptive_dark::chosen_for(c.state, url);
             body.push(setting_row(
                 c,
@@ -716,7 +714,10 @@ pub fn site_controls_panel(
                 "Adaptive Dark Mode",
                 if on { "On" } else { "Off" },
                 on,
-                Some(emit_click(c, model::toggle_adaptive_dark(c.state, url))),
+                Some(emit_click(
+                    c,
+                    vec![Msg::Site(SiteMsg::ToggleAdaptiveDarkMode(tab.id.clone()))],
+                )),
             ));
         }
         if engine_choice && switchable {

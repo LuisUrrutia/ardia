@@ -863,6 +863,7 @@ impl Command {
                 | Command::OpenInApp
                 | Command::PrintWithSystemDialog
                 | Command::ToggleReader
+                | Command::ToggleAdaptiveDarkModeForSite
                 | Command::FindInPage
                 | Command::FindAndReplace
                 | Command::UseSelectionForFind

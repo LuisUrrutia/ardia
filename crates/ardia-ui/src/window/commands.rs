@@ -306,7 +306,9 @@ impl BrowserWindowView {
             .is_some_and(|w| w.kind == WindowKind::Incognito);
         let settings = &self.state.settings;
         match command {
-            Command::SetBookmarksBar | Command::ToggleBookmarksBar => incognito,
+            Command::SetBookmarksBar
+            | Command::ToggleBookmarksBar
+            | Command::ToggleAdaptiveDarkModeForSite => incognito,
             Command::ToggleCompactToolbar => {
                 settings.minimalism_mode
                     || (self.state.tab_layout(self.window_id.as_str()) == TabLayout::Sidebar
@@ -1562,13 +1564,12 @@ impl BrowserWindowView {
                 }
             }
             Command::ToggleAdaptiveDarkModeForSite => {
-                let url = tab
-                    .as_ref()
-                    .and_then(|tab| self.state.tab(tab.as_str()))
-                    .map(|tab| tab.url.clone())
-                    .unwrap_or_default();
-                for msg in crate::site::model::toggle_adaptive_dark(&self.state, &url) {
-                    self.handle(msg, window, cx);
+                if let Some(tab) = tab {
+                    self.site_msg(
+                        crate::site::SiteMsg::ToggleAdaptiveDarkMode(tab),
+                        window,
+                        cx,
+                    );
                 }
             }
             Command::TogglePageEngine => {

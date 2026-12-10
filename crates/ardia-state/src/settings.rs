@@ -629,7 +629,7 @@ impl Settings {
             return settings;
         };
         for (key, value) in fields {
-            match settings.assign(key, value) {
+            match settings.set_one(key, value) {
                 Ok(()) | Err(SettingError::Invalid(_)) => {}
                 Err(SettingError::Unknown(_)) => {
                     if !RETIRED_SETTING_KEYS.contains(&key.as_str()) {
@@ -638,8 +638,6 @@ impl Settings {
                 }
             }
         }
-        settings.custom_search_engines = custom_engines_from(&settings.custom_search_engines);
-        settings.custom_site_searches = custom_site_searches_from(&settings.custom_site_searches);
         settings.keep_site_shortcuts_off_engines();
         if fields.get("hideBookmarksBarImport") == Some(&Value::Bool(true)) {
             settings.bookmarks_import_dismissed = true;
@@ -658,11 +656,19 @@ impl Settings {
 
     fn set_one(&mut self, key: &str, value: &Value) -> Result<(), SettingError> {
         self.assign(key, value)?;
-        if key == "customSearchEngines" {
-            self.custom_search_engines = custom_engines_from(&self.custom_search_engines);
-        }
-        if key == "customSiteSearches" {
-            self.custom_site_searches = custom_site_searches_from(&self.custom_site_searches);
+        match key {
+            "customSearchEngines" => {
+                self.custom_search_engines = custom_engines_from(&self.custom_search_engines);
+            }
+            "customSiteSearches" => {
+                self.custom_site_searches = custom_site_searches_from(&self.custom_site_searches);
+            }
+            crate::adaptive_dark::SITES_KEY => {
+                self.adaptive_dark_mode_sites = crate::adaptive_dark::normalize_sites(
+                    std::mem::take(&mut self.adaptive_dark_mode_sites),
+                );
+            }
+            _ => {}
         }
         Ok(())
     }

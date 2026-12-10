@@ -30,6 +30,7 @@ const PRIVATE_WINDOW_OFF: &[&str] = &[
     "previousProfile",
     "setBookmarksBar",
     "toggleBookmarksBar",
+    "toggleAdaptiveDarkModeForSite",
 ];
 
 const SPLIT_PANE_MOVES: &[(&str, PaneDirection)] = &[

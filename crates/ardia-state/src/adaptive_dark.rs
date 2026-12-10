@@ -15,6 +15,12 @@ pub enum SiteChoice {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToggleSiteError {
+    InvalidSite,
+    LimitReached,
+}
+
 pub fn site_of(url: &str) -> Option<String> {
     let lower = url.trim().to_ascii_lowercase();
     let rest = lower
@@ -82,15 +88,18 @@ pub fn sites_with(
     next
 }
 
-pub fn toggle_site_patch(state: &BrowserState, url: &str) -> Option<(SettingsPatch, bool)> {
-    let site = site_of(url)?;
+pub fn toggle_site_patch(
+    state: &BrowserState,
+    url: &str,
+) -> Result<(SettingsPatch, bool), ToggleSiteError> {
+    let site = site_of(url).ok_or(ToggleSiteError::InvalidSite)?;
     let on = !chosen_for(state, url);
     let settings = &state.settings;
     if on != settings.adaptive_dark_mode
         && !settings.adaptive_dark_mode_sites.contains_key(&site)
         && settings.adaptive_dark_mode_sites.len() >= MAX_SITES
     {
-        return None;
+        return Err(ToggleSiteError::LimitReached);
     }
     let sites = sites_with(
         &settings.adaptive_dark_mode_sites,
@@ -98,7 +107,21 @@ pub fn toggle_site_patch(state: &BrowserState, url: &str) -> Option<(SettingsPat
         on,
         settings.adaptive_dark_mode,
     );
-    Some((SettingsPatch::new().set(SITES_KEY, sites), on))
+    Ok((SettingsPatch::new().set(SITES_KEY, sites), on))
+}
+
+pub(crate) fn normalize_sites(sites: IndexMap<String, bool>) -> IndexMap<String, bool> {
+    let mut normalized = IndexMap::new();
+    for (mut site, on) in sites {
+        if !valid_site(&site) {
+            continue;
+        }
+        site.make_ascii_lowercase();
+        if normalized.len() < MAX_SITES || normalized.contains_key(&site) {
+            normalized.insert(site, on);
+        }
+    }
+    normalized
 }
 
 pub fn engine_sites(sites: &IndexMap<String, bool>) -> IndexMap<String, bool> {
@@ -113,7 +136,7 @@ pub fn engine_sites(sites: &IndexMap<String, bool>) -> IndexMap<String, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
+    use crate::settings::{Settings, SettingsMeta};
 
     fn state_with(everywhere: bool, sites: &[(&str, bool)]) -> BrowserState {
         BrowserState {
@@ -183,7 +206,10 @@ mod tests {
         let (patch, on) = toggle_site_patch(&chosen, "https://news.example/").unwrap();
         assert!(on);
         assert_eq!(patch.get(SITES_KEY), Some(&serde_json::json!({})));
-        assert!(toggle_site_patch(&state, "ardia://settings").is_none());
+        assert_eq!(
+            toggle_site_patch(&state, "ardia://settings"),
+            Err(ToggleSiteError::InvalidSite)
+        );
     }
 
     #[test]
@@ -193,8 +219,39 @@ mod tests {
             .collect();
         let refs: Vec<(&str, bool)> = sites.iter().map(|(s, on)| (s.as_str(), *on)).collect();
         let full = state_with(false, &refs);
-        assert!(toggle_site_patch(&full, "https://new.example/").is_none());
-        assert!(toggle_site_patch(&full, "https://s1.example/").is_some());
+        assert_eq!(
+            toggle_site_patch(&full, "https://new.example/"),
+            Err(ToggleSiteError::LimitReached)
+        );
+        assert!(toggle_site_patch(&full, "https://s1.example/").is_ok());
+    }
+
+    #[test]
+    fn saved_and_synced_site_lists_are_normalized_before_use() {
+        let mut sites = IndexMap::from([
+            ("bad host/".to_owned(), true),
+            ("UPPER.EXAMPLE".to_owned(), false),
+            ("upper.example".to_owned(), true),
+        ]);
+        sites.extend((1..MAX_SITES).map(|i| (format!("s{i}.example"), true)));
+        sites.insert("overflow.example".to_owned(), false);
+        let raw = serde_json::json!({ (SITES_KEY): sites });
+        let loaded = Settings::from_value(Some(&raw));
+        let mut patched = Settings::default();
+        let patch = SettingsPatch::new().set(SITES_KEY, &raw[SITES_KEY]);
+        assert!(
+            patched
+                .apply(&mut SettingsMeta::default(), &patch, true, false)
+                .rejected
+                .is_empty()
+        );
+        let sites = &loaded.adaptive_dark_mode_sites;
+        assert_eq!(sites, &patched.adaptive_dark_mode_sites);
+        assert_eq!(sites, &engine_sites(sites));
+        assert_eq!(sites.len(), MAX_SITES);
+        assert_eq!(sites.get("upper.example"), Some(&true));
+        assert!(!sites.contains_key("UPPER.EXAMPLE"));
+        assert!(!sites.contains_key("overflow.example"));
     }
 
     #[test]
