@@ -126,6 +126,10 @@ mod tests {
     fn every_port_fields_file_is_in_the_built_lists() {
         let parsed: PortFields =
             serde_json::from_str(PORT_FIELDS).expect("the built port fields parse");
+        assert!(
+            !std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/port-fields")).exists(),
+            "nothing reads crates/ardia-telemetry/port-fields/; add each entry to port-fields.json instead"
+        );
         assert!(!parsed.not_applicable.is_empty());
         assert!(!parsed.port_only.is_empty());
         assert!(
