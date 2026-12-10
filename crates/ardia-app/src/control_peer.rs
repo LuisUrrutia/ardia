@@ -394,10 +394,17 @@ struct ElectronFuses {
 }
 
 #[cfg(unix)]
+impl ElectronFuses {
+    fn runs_as_node(&self) -> bool {
+        self.runs_as_node || self.unread.starts_with(&ELECTRON_FUSE_SENTINEL)
+    }
+}
+
+#[cfg(unix)]
 impl std::io::Write for ElectronFuses {
     fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
         if self.runs_as_node {
-            return Ok(chunk.len());
+            return Err(std::io::Error::other("RunAsNode is on"));
         }
         self.unread.extend_from_slice(chunk);
         let mut from = 0;
@@ -416,7 +423,7 @@ impl std::io::Write for ElectronFuses {
             {
                 self.runs_as_node = true;
                 self.unread = Vec::new();
-                return Ok(chunk.len());
+                return Err(std::io::Error::other("RunAsNode is on"));
             }
             from = start + 1;
         }
@@ -445,7 +452,7 @@ fn framework_runs_as_node(path: &std::path::Path) -> bool {
     };
     let mut fuses = ElectronFuses::default();
     match std::io::copy(&mut file.take(EXECUTABLE_HASH_LIMIT + 1), &mut fuses) {
-        Ok(read) => read > EXECUTABLE_HASH_LIMIT || fuses.runs_as_node,
+        Ok(read) => read > EXECUTABLE_HASH_LIMIT || fuses.runs_as_node(),
         Err(_) => true,
     }
 }
@@ -850,7 +857,7 @@ mod linux {
         if named_path(link).as_deref() != Some(path) || !same_file(&running, path) {
             return Identity::Unverified;
         }
-        if fuses.runs_as_node {
+        if fuses.runs_as_node() {
             return Identity::NeverRemembered;
         }
         let Ok(meta) = running.metadata() else {
@@ -1725,7 +1732,7 @@ pub(crate) mod tests {
                 ),
                 true,
             ),
-            ("Cut", Some(ELECTRON_FUSE_SENTINEL.to_vec()), false),
+            ("Cut", Some(ELECTRON_FUSE_SENTINEL.to_vec()), true),
         ];
         for (name, framework, expected) in cases {
             let app = dir.path().join(format!("{name}.app/Contents"));
