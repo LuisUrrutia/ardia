@@ -1368,6 +1368,8 @@ struct Shared {
     #[cfg(test)]
     manual_now: Mutex<Option<Instant>>,
     #[cfg(test)]
+    refused_publishes: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
     before_publish: Mutex<Option<Hook>>,
     #[cfg(test)]
     after_publish_lock: Mutex<Option<Hook>>,
@@ -1427,6 +1429,8 @@ impl Shared {
             scripted_starts: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
             manual_now: Mutex::new(None),
+            #[cfg(test)]
+            refused_publishes: std::sync::atomic::AtomicU32::new(0),
             #[cfg(test)]
             before_publish: Mutex::new(None),
             #[cfg(test)]
@@ -1642,6 +1646,18 @@ impl Shared {
         #[cfg(test)]
         if let Some(hook) = self.before_publish.lock().as_mut() {
             hook();
+        }
+        #[cfg(test)]
+        if self
+            .refused_publishes
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return Published::Retry;
         }
         let scripts = match open_scripts(&self.data_dir) {
             Opened::Scripts(current) => current,
@@ -3768,21 +3784,6 @@ mod tests {
             });
             pump_scripts_until(&rig, &scripts, "settled", true, || settled(&scripts));
             assert!(scripts.shared.scripted_starts.lock().is_empty());
-            let publish_refusals = Arc::new(AtomicUsize::new(1));
-            {
-                let refusals = Arc::clone(&publish_refusals);
-                let status_path = scripts_dir(dir.path()).join(STATUS_FILE);
-                let mut blocked = false;
-                *scripts.shared.before_publish.lock() = Some(Box::new(move || {
-                    if std::mem::take(&mut blocked) {
-                        std::fs::remove_dir(&status_path).unwrap();
-                    } else if take_one(&refusals) {
-                        std::fs::remove_file(&status_path).unwrap();
-                        std::fs::create_dir(&status_path).unwrap();
-                        blocked = true;
-                    }
-                }));
-            }
             {
                 let mut inner = scripts.shared.inner.lock();
                 if spent {
@@ -3792,6 +3793,10 @@ mod tests {
                 }
             }
             *scripts.shared.scripted_starts.lock() = starts.into();
+            scripts
+                .shared
+                .refused_publishes
+                .store(1, std::sync::atomic::Ordering::Release);
             scripts.wake();
             step_scripted_starts(&rig, &scripts);
             pump_scripts_until(&rig, &scripts, "armed again", true, || {
@@ -3801,7 +3806,13 @@ mod tests {
                 };
                 armed && settled(&scripts)
             });
-            assert_eq!(publish_refusals.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                scripts
+                    .shared
+                    .refused_publishes
+                    .load(std::sync::atomic::Ordering::Acquire),
+                0
+            );
             assert_eq!(scripts.shared.inner.lock().attempts, 0);
             write_generation(dir.path(), 2, "two");
             scripts.notice();
