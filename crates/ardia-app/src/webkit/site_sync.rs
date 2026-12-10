@@ -1824,6 +1824,7 @@ mod tests {
                 &cr,
                 String::clone,
                 |_, _| true,
+                |_| false,
                 |_| f.has(origin, Z),
                 |_| true,
             )

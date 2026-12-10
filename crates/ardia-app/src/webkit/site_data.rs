@@ -147,9 +147,13 @@ impl SourceWins {
 
     fn decides(&self, source: Option<&PageCookie>, dest: Option<&PageCookie>) -> bool {
         match (source, dest) {
-            (Some(source), Some(_)) => covered_by(&source.domain, &self.both_present_within),
+            (Some(source), Some(_)) => self.overrides(source),
             _ => self.one_side_missing,
         }
+    }
+
+    fn overrides(&self, source: &PageCookie) -> bool {
+        covered_by(&source.domain, &self.both_present_within)
     }
 }
 
@@ -200,6 +204,7 @@ pub(super) fn merge_site_cookies(
         base,
         cookie_fingerprint,
         |source, dest| source_wins.decides(source, dest),
+        |source| source_wins.overrides(source),
         |key| to == PageEngine::Webkit || webkit_drops_count(key),
         |key| to == PageEngine::Chromium || webkit_drops_count(key),
     )
@@ -261,12 +266,14 @@ pub struct Merged<T> {
     pub held: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn merge_into<T: Clone>(
     source: &BTreeMap<String, T>,
     dest: &BTreeMap<String, T>,
     base: &Base,
     fingerprint: impl Fn(&T) -> String,
     source_wins: impl Fn(Option<&T>, Option<&T>) -> bool,
+    source_overrides: impl Fn(&T) -> bool,
     source_drops_count: impl Fn(&str) -> bool,
     dest_drops_count: impl Fn(&str) -> bool,
 ) -> Merged<T> {
@@ -302,7 +309,8 @@ pub fn merge_into<T: Clone>(
             continue;
         }
         let restore_dest = s.is_some() && d.is_none() && bf.is_some() && !dest_drops_count(key);
-        if !restore_dest && sf == bf {
+        let overridden = matches!((s, d), (Some(s), Some(_)) if source_overrides(s));
+        if !restore_dest && !overridden && sf == bf {
             continue;
         }
         if s.is_none() && !source_drops_count(key) {
@@ -311,7 +319,7 @@ pub fn merge_into<T: Clone>(
         }
         if restore_dest {
             merged.held += 1;
-        } else if df != bf {
+        } else if df != bf && sf != bf {
             merged.conflicts += 1;
             if !source_wins(s, d) {
                 continue;
@@ -348,6 +356,7 @@ pub(super) fn merge_site_storage(
         base,
         |value| storage_fingerprint(value),
         |_, _| wins,
+        |_| false,
         |_| to == PageEngine::Webkit || webkit_can_drop,
         |_| to == PageEngine::Chromium || webkit_can_drop,
     )
@@ -3805,7 +3814,16 @@ mod tests {
             let now = now_ms() / 1000.0;
             let (w, c) = (cookie_map(&wk, now), cookie_map(&ch, now));
             let fp = cookie_fingerprint;
-            let cs = merge_into(&w, &c, &Base::new(), fp, |_, _| true, |_| false, |_| true);
+            let cs = merge_into(
+                &w,
+                &c,
+                &Base::new(),
+                fp,
+                |_, _| true,
+                |_| false,
+                |_| false,
+                |_| true,
+            );
             if rec {
                 self.touch_webkit(s, None);
             }
@@ -5491,7 +5509,16 @@ mod tests {
             cs.iter().map(|c| (cookie_key(c), c.clone())).collect()
         };
         let run = |s: &BTreeMap<_, _>, d: &BTreeMap<_, _>, b: &Base, n, del| {
-            merge_into(s, d, b, fp, move |_, _| n, move |_| del, |_| true)
+            merge_into(
+                s,
+                d,
+                b,
+                fp,
+                move |_, _| n,
+                |_| false,
+                move |_| del,
+                |_| true,
+            )
         };
         let (source, dest) = (map(&[a.clone(), b.clone()]), map(&[b]));
         let merged = run(&source, &dest, &Base::new(), true, true);
@@ -5633,6 +5660,47 @@ mod tests {
         });
     }
 
+    fn shared_sign_in_webkit_since_lost(h: &Harness) -> PageCookie {
+        let (session, secure) = signed_out_webkit_copy();
+        h.set_cookies(vec![session.clone(), secure]);
+        h.ledger(|e| e.cookies.extend(cookie_base(from_ref(&session))));
+        session
+    }
+
+    #[test]
+    fn moving_a_page_into_webkit_replaces_a_shared_sign_in_webkit_since_lost() {
+        let h = Harness::new("move-over-drifted-webkit-copy");
+        let session = shared_sign_in_webkit_since_lost(&h);
+        let sent = capture_webkit_writes();
+        let move_page = h
+            .app
+            .carry_sign_in(&h.tab, "https://app.test", Webkit, None);
+        assert_eq!(block_on(move_page), 2);
+        let values: BTreeMap<String, String> = sent
+            .borrow()
+            .iter()
+            .map(|c| (c.name.clone(), c.value.clone()))
+            .collect();
+        assert_eq!(values["NetflixId"], "signed-in-session");
+        h.ledger(|e| {
+            assert_eq!(
+                e.cookies.get(&cookie_key(&session)),
+                Some(&cookie_fingerprint(&session))
+            );
+        });
+    }
+
+    #[test]
+    fn a_sync_carry_leaves_a_webkit_copy_that_drifted_from_a_shared_sign_in() {
+        let h = Harness::new("sync-keeps-drifted-webkit-copy");
+        shared_sign_in_webkit_since_lost(&h);
+        let sent = capture_webkit_writes();
+        let carried = block_on(h.carry("app.test", Webkit, Some("https://app.test".into())));
+        assert_eq!(carried.cookies, 1);
+        let names: Vec<String> = sent.borrow().iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, vec!["SecureNetflixId".to_owned()]);
+    }
+
     #[test]
     fn a_sync_carry_to_webkit_keeps_a_copy_both_engines_hold_and_carries_the_rest() {
         let h = Harness::new("sync-keeps-webkit-rotation");
@@ -5681,21 +5749,23 @@ mod tests {
             (".hop.test", false),
         ] {
             let (chromium, webkit) = (on(domain, "signed-in"), on(domain, "signed-out"));
-            let m = merge_site_cookies(
-                from_ref(&chromium),
-                from_ref(&webkit),
-                &Base::new(),
-                now_ms() / 1000.0,
-                wins.clone(),
-                Webkit,
-                |_| false,
-            );
-            let put = if carried {
-                vec![(cookie_key(&chromium), chromium)]
-            } else {
-                vec![]
-            };
-            assert_eq!((m.put, m.conflicts), (put, 1), "{domain}");
+            for (base, conflicts) in [(Base::new(), 1), (cookie_base(from_ref(&chromium)), 0)] {
+                let m = merge_site_cookies(
+                    from_ref(&chromium),
+                    from_ref(&webkit),
+                    &base,
+                    now_ms() / 1000.0,
+                    wins.clone(),
+                    Webkit,
+                    |_| false,
+                );
+                let put = if carried {
+                    vec![(cookie_key(&chromium), chromium.clone())]
+                } else {
+                    vec![]
+                };
+                assert_eq!((m.put, m.conflicts), (put, conflicts), "{domain}");
+            }
         }
     }
 
